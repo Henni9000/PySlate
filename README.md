@@ -96,7 +96,7 @@ This application was engineered and developed with the assistance of **Google AI
 ### Steps
 1. Clone the repository:
    ```bash
-   git clone https://github.com/your-username/pyslate.git
+   git clone https://github.com/henni9000/pyslate.git
    cd pyslate
    ```
 2. Build the debug APK with Gradle:
