@@ -1,0 +1,827 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.RocketLaunch
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.model.BottomPaneTab
+import com.example.model.EditorTab
+import com.example.model.WorkspaceFileNode
+import com.example.ui.components.BottomToolPane
+import com.example.ui.components.CodingToolbar
+import com.example.ui.components.EditorBridge
+import com.example.ui.components.SidebarDrawerContent
+import com.example.ui.components.SoraEditorView
+import com.example.ui.theme.SlateBg
+import com.example.ui.theme.SlateBorder
+import com.example.ui.theme.SlateDimGray
+import com.example.ui.theme.SlateLightGray
+import com.example.ui.theme.SlateMutedGray
+import com.example.ui.theme.SlateSurface
+import com.example.ui.theme.SlateSurfaceContainer
+import com.example.ui.theme.SlateWhite
+import com.example.viewmodel.IdeUiState
+import com.example.viewmodel.IdeViewModel
+import kotlinx.coroutines.launch
+
+private enum class ActiveInputModal {
+    NONE, NEW_FILE, NEW_FOLDER, NEW_PROJECT, RENAME_NODE
+}
+
+@Composable
+fun IdeWorkspaceScreen(
+    viewModel: IdeViewModel,
+    userEmail: String?,
+    onGoogleSignInClicked: () -> Unit,
+    onSignOutClicked: () -> Unit
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val bgStatus by viewModel.backgroundStatus.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val snackbarHostState = remember { SnackbarHostState() }
+    val editorBridge = remember { EditorBridge() }
+
+    var activeModal by remember { mutableStateOf(ActiveInputModal.NONE) }
+    var nodeToRename by remember { mutableStateOf<WorkspaceFileNode?>(null) }
+
+    val safLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            viewModel.openSafFolder(uri)
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.runActiveScript(debug = false, background = true)
+    }
+
+    fun launchBackgroundExecution() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                viewModel.runActiveScript(debug = false, background = true)
+            } else {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        } else {
+            viewModel.runActiveScript(debug = false, background = true)
+        }
+    }
+
+    LaunchedEffect(state.snackbarMessage) {
+        val msg = state.snackbarMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearSnackbar()
+    }
+
+    if (state.zenMode) {
+        BackHandler { viewModel.toggleZenMode() }
+    }
+
+    if (state.showSettingsScreen) {
+        SettingsScreen(
+            settings = state.settings,
+            gitToken = state.gitToken,
+            onUpdateSettings = viewModel::updateSettings,
+            onUpdateGitToken = viewModel::updateGitToken,
+            onResetToolbarKeys = viewModel::resetToolbarKeysToDefault,
+            onClose = { viewModel.setShowSettings(false) }
+        )
+        return
+    }
+
+    val paletteCommands = remember(state.activeTab, userEmail) {
+        listOf(
+            PaletteCommand("run", "Run Active Script", "Ctrl+R") { viewModel.runActiveScript() },
+            PaletteCommand("debug", "Debug with Breakpoints", "F5") { viewModel.runActiveScript(debug = true) },
+            PaletteCommand("bg", "Run in Background Service", "") { launchBackgroundExecution() },
+            PaletteCommand("save", "Save Active File", "Ctrl+S") { viewModel.saveActiveFile() },
+            PaletteCommand("format", "Format Code (PEP 8)", "") { viewModel.formatActiveFile() },
+            PaletteCommand("search", "Project Search & Replace", "Ctrl+F") {
+                viewModel.selectBottomPaneTab(BottomPaneTab.SEARCH)
+            },
+            PaletteCommand("zen", "Toggle Zen Mode", "") { viewModel.toggleZenMode() },
+            PaletteCommand("sync", "Open Cloud Sync Center", "") { viewModel.setShowSyncSheet(true) },
+            PaletteCommand("settings", "Open IDE Settings", "") { viewModel.setShowSettings(true) },
+            PaletteCommand("newfile", "Create New File", "") { activeModal = ActiveInputModal.NEW_FILE }
+        )
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SlateBg)
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) {
+                    when {
+                        event.isCtrlPressed && event.key == Key.S -> {
+                            viewModel.saveActiveFile(); true
+                        }
+                        event.isCtrlPressed && event.key == Key.R -> {
+                            viewModel.runActiveScript(); true
+                        }
+                        event.isCtrlPressed && event.key == Key.P -> {
+                            viewModel.setShowCommandPalette(true); true
+                        }
+                        event.isCtrlPressed && event.key == Key.F -> {
+                            viewModel.selectBottomPaneTab(BottomPaneTab.SEARCH); true
+                        }
+                        event.key == Key.F5 -> {
+                            viewModel.runActiveScript(debug = true); true
+                        }
+                        else -> false
+                    }
+                } else false
+            }
+    ) {
+        val isWideScreen = maxWidth >= 720.dp
+
+        @Composable
+        fun renderSidebar(onNodeOpened: () -> Unit) {
+            SidebarDrawerContent(
+                state = state,
+                onSelectSection = viewModel::selectSidebarSection,
+                onOpenFile = { node ->
+                    viewModel.openFileNode(node)
+                    onNodeOpened()
+                },
+                onRequestNewFile = { activeModal = ActiveInputModal.NEW_FILE },
+                onRequestNewFolder = { activeModal = ActiveInputModal.NEW_FOLDER },
+                onRequestNewProject = { activeModal = ActiveInputModal.NEW_PROJECT },
+                onSwitchProject = viewModel::switchOrCreateProject,
+                onOpenSafFolder = { safLauncher.launch(null) },
+                onRequestRenameNode = { node ->
+                    nodeToRename = node
+                    activeModal = ActiveInputModal.RENAME_NODE
+                },
+                onDeleteNode = viewModel::deleteFile,
+                onSwitchEnvironment = viewModel::switchEnvironment,
+                onCreateVenv = viewModel::createVirtualEnv,
+                onInstallPackage = viewModel::installPackageByName,
+                onUninstallPackage = viewModel::uninstallPackage,
+                onExportRequirements = viewModel::exportRequirementsTxt,
+                onInitGit = viewModel::initGitRepo,
+                onCloneGit = viewModel::cloneGitRepo,
+                onRefreshGit = viewModel::refreshGitStatus,
+                onCommitGit = viewModel::commitGitChanges,
+                onPullGit = viewModel::pullGitChanges,
+                onPushGit = viewModel::pushGitChanges,
+                onSelectGitDiff = viewModel::selectGitDiff,
+                onToggleExtension = viewModel::toggleExtension
+            )
+        }
+
+        @Composable
+        fun WorkspaceBody(onMenuClick: () -> Unit) {
+            Scaffold(
+                containerColor = SlateBg,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    if (!state.zenMode) {
+                        IdeTopBar(
+                            state = state,
+                            isSignedIn = userEmail != null,
+                            onMenuClick = onMenuClick,
+                            onRun = { viewModel.runActiveScript(debug = false, background = false) },
+                            onDebug = { viewModel.runActiveScript(debug = true, background = false) },
+                            onRunBackground = { launchBackgroundExecution() },
+                            onCommandPalette = { viewModel.setShowCommandPalette(true) },
+                            onToggleZen = viewModel::toggleZenMode,
+                            onOpenSync = { viewModel.setShowSyncSheet(true) },
+                            onOpenSettings = { viewModel.setShowSettings(true) }
+                        )
+                    }
+                },
+                bottomBar = {
+                    CodingToolbar(
+                        toolbarKeyIds = state.settings.toolbarKeyIds,
+                        tabWidth = state.settings.tabWidth,
+                        onAction = { action, insert ->
+                            editorBridge.applyToolbarAction(action, insert, state.settings.tabWidth)
+                        },
+                        onToggleKeyboard = { isImeVisible ->
+                            editorBridge.toggleSoftKeyboard(isImeVisible)
+                        },
+                        onOpenCustomize = { viewModel.setShowSettings(true) }
+                    )
+                }
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (isWideScreen && !state.zenMode && state.activeSidebarExpandedOnTablet) {
+                        Box(
+                            modifier = Modifier
+                                .width(280.dp)
+                                .fillMaxHeight()
+                        ) {
+                            renderSidebar(onNodeOpened = {})
+                        }
+                        VerticalDivider(thickness = 0.5.dp, color = SlateBorder)
+                    }
+
+                    if (isWideScreen && !state.zenMode) {
+                        // Tablet / Foldable split-view: Editor on left, BottomToolPane on right
+                        Column(modifier = Modifier.weight(1.35f).fillMaxHeight()) {
+                            EditorTabStrip(
+                                tabs = state.openTabs,
+                                activeIndex = state.activeTabIndex,
+                                onSelectTab = viewModel::selectTab,
+                                onCloseTab = viewModel::closeTab
+                            )
+                            ActiveEditorArea(
+                                state = state,
+                                editorBridge = editorBridge,
+                                viewModel = viewModel,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (state.isBottomPaneExpanded) {
+                            VerticalDivider(thickness = 0.5.dp, color = SlateBorder)
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.95f)
+                                    .fillMaxHeight()
+                            ) {
+                                BottomToolPane(
+                                    state = state,
+                                    backgroundStatus = bgStatus,
+                                    onSelectTab = viewModel::selectBottomPaneTab,
+                                    onToggleExpanded = viewModel::toggleBottomPaneExpanded,
+                                    onSubmitRepl = viewModel::submitReplCommand,
+                                    onClearTerminal = viewModel::clearTerminal,
+                                    onStopBackground = viewModel::stopBackgroundScript,
+                                    onDebugCommand = viewModel::sendDebugCommand,
+                                    onAddWatch = viewModel::addWatchExpression,
+                                    onJumpToLine = { line, col -> editorBridge.jumpToLine(line, col) },
+                                    onUpdateSearch = viewModel::updateSearchParams,
+                                    onReplaceAll = viewModel::replaceAllInProject,
+                                    onOpenSearchMatch = { match ->
+                                        viewModel.openFileNode(
+                                            WorkspaceFileNode(
+                                                name = match.fileName,
+                                                relativePath = match.relativePath,
+                                                absolutePath = match.absolutePath,
+                                                isDirectory = false,
+                                                isSafUri = match.safUriString != null,
+                                                safUriString = match.safUriString
+                                            ),
+                                            targetLine = match.lineNumber
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    } else {
+                        // Phone / Zen vertical layout
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (state.zenMode) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .statusBarsPadding()
+                                        .background(SlateBg)
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = state.activeTab?.relativePath ?: state.activeProjectName,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = SlateLightGray
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        IconButton(onClick = { viewModel.runActiveScript() }, modifier = Modifier.size(36.dp)) {
+                                            Icon(Icons.Outlined.PlayArrow, contentDescription = "Run script", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                        IconButton(onClick = viewModel::toggleZenMode, modifier = Modifier.size(36.dp)) {
+                                            Icon(Icons.Outlined.FullscreenExit, contentDescription = "Exit Zen mode", tint = SlateMutedGray)
+                                        }
+                                    }
+                                }
+                            } else {
+                                EditorTabStrip(
+                                    tabs = state.openTabs,
+                                    activeIndex = state.activeTabIndex,
+                                    onSelectTab = viewModel::selectTab,
+                                    onCloseTab = viewModel::closeTab
+                                )
+                            }
+
+                            ActiveEditorArea(
+                                state = state,
+                                editorBridge = editorBridge,
+                                viewModel = viewModel,
+                                modifier = Modifier
+                                    .weight(if (!state.zenMode && state.isBottomPaneExpanded) 0.58f else 1f)
+                                    .fillMaxWidth()
+                            )
+
+                            if (!state.zenMode) {
+                                BottomToolPane(
+                                    state = state,
+                                    backgroundStatus = bgStatus,
+                                    onSelectTab = viewModel::selectBottomPaneTab,
+                                    onToggleExpanded = viewModel::toggleBottomPaneExpanded,
+                                    onSubmitRepl = viewModel::submitReplCommand,
+                                    onClearTerminal = viewModel::clearTerminal,
+                                    onStopBackground = viewModel::stopBackgroundScript,
+                                    onDebugCommand = viewModel::sendDebugCommand,
+                                    onAddWatch = viewModel::addWatchExpression,
+                                    onJumpToLine = { line, col -> editorBridge.jumpToLine(line, col) },
+                                    onUpdateSearch = viewModel::updateSearchParams,
+                                    onReplaceAll = viewModel::replaceAllInProject,
+                                    onOpenSearchMatch = { match ->
+                                        viewModel.openFileNode(
+                                            WorkspaceFileNode(
+                                                name = match.fileName,
+                                                relativePath = match.relativePath,
+                                                absolutePath = match.absolutePath,
+                                                isDirectory = false,
+                                                isSafUri = match.safUriString != null,
+                                                safUriString = match.safUriString
+                                            ),
+                                            targetLine = match.lineNumber
+                                        )
+                                    },
+                                    modifier = if (state.isBottomPaneExpanded) {
+                                        Modifier.weight(0.42f).fillMaxWidth()
+                                    } else {
+                                        Modifier.wrapContentHeight().fillMaxWidth()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isWideScreen) {
+            WorkspaceBody(onMenuClick = viewModel::toggleTabletSidebar)
+        } else {
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                gesturesEnabled = !state.zenMode,
+                drawerContent = {
+                    ModalDrawerSheet(
+                        drawerContainerColor = SlateSurface,
+                        modifier = Modifier
+                            .width(310.dp)
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                    ) {
+                        renderSidebar(onNodeOpened = { scope.launch { drawerState.close() } })
+                    }
+                }
+            ) {
+                WorkspaceBody(onMenuClick = { scope.launch { drawerState.open() } })
+            }
+        }
+    }
+
+    // Modals & Dialogs
+    if (state.showSyncSheet) {
+        SyncCenterDialog(
+            userEmail = userEmail,
+            syncState = state.syncState,
+            cloudProjects = state.cloudProjects,
+            onSignInClicked = onGoogleSignInClicked,
+            onSignOutClicked = onSignOutClicked,
+            onSyncNow = viewModel::syncNowWithCloud,
+            onRestoreSettings = viewModel::pullSettingsFromCloud,
+            onResolveConflict = viewModel::resolveSyncConflict,
+            onClose = { viewModel.setShowSyncSheet(false) }
+        )
+    }
+
+    if (state.showCommandPalette) {
+        CommandPaletteModal(
+            commands = paletteCommands,
+            onDismiss = { viewModel.setShowCommandPalette(false) }
+        )
+    }
+
+    state.missingImportPrompt?.let { prompt ->
+        MissingImportDialog(
+            prompt = prompt,
+            onInstallAndRun = { viewModel.confirmInstallMissingImports(prompt) },
+            onSkipAndRun = { viewModel.skipMissingImportsAndRun(prompt) },
+            onDismiss = viewModel::dismissMissingImportPrompt
+        )
+    }
+
+    state.quickDocEntry?.let { doc ->
+        QuickDocDialog(
+            doc = doc,
+            onDismiss = viewModel::dismissQuickDoc
+        )
+    }
+
+    when (activeModal) {
+        ActiveInputModal.NEW_FILE -> TextInputDialog(
+            title = "New File",
+            placeholder = "e.g. app.py or utils/helpers.py",
+            confirmLabel = "Create",
+            onConfirm = { path ->
+                viewModel.createNewFile(path)
+                activeModal = ActiveInputModal.NONE
+            },
+            onDismiss = { activeModal = ActiveInputModal.NONE }
+        )
+        ActiveInputModal.NEW_FOLDER -> TextInputDialog(
+            title = "New Folder",
+            placeholder = "e.g. tests or core/models",
+            confirmLabel = "Create",
+            onConfirm = { path ->
+                viewModel.createNewFolder(path)
+                activeModal = ActiveInputModal.NONE
+            },
+            onDismiss = { activeModal = ActiveInputModal.NONE }
+        )
+        ActiveInputModal.NEW_PROJECT -> TextInputDialog(
+            title = "New Python Workspace",
+            placeholder = "e.g. api_service",
+            confirmLabel = "Create",
+            onConfirm = { name ->
+                viewModel.switchOrCreateProject(name)
+                activeModal = ActiveInputModal.NONE
+            },
+            onDismiss = { activeModal = ActiveInputModal.NONE }
+        )
+        ActiveInputModal.RENAME_NODE -> nodeToRename?.let { node ->
+            TextInputDialog(
+                title = "Rename ${node.name}",
+                placeholder = "New file or folder name",
+                initialValue = node.name,
+                confirmLabel = "Rename",
+                onConfirm = { newName ->
+                    viewModel.renameFile(node, newName)
+                    activeModal = ActiveInputModal.NONE
+                },
+                onDismiss = { activeModal = ActiveInputModal.NONE }
+            )
+        }
+        ActiveInputModal.NONE -> Unit
+    }
+}
+
+@Composable
+private fun ActiveEditorArea(
+    state: IdeUiState,
+    editorBridge: EditorBridge,
+    viewModel: IdeViewModel,
+    modifier: Modifier = Modifier
+) {
+    val activeTab = state.activeTab
+    if (activeTab == null) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(SlateBg)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Outlined.Terminal, contentDescription = null, tint = SlateMutedGray, modifier = Modifier.size(34.dp))
+                Text(state.runtimeBanner, style = MaterialTheme.typography.bodyMedium, color = SlateLightGray)
+                Text("Open or create a Python file from the sidebar.", style = MaterialTheme.typography.bodySmall, color = SlateMutedGray)
+            }
+        }
+    } else {
+        SoraEditorView(
+            tab = activeTab,
+            settings = state.settings,
+            diagnostics = state.diagnostics,
+            pausedLine = state.debuggerState.pausedLine,
+            installedPackageNames = state.activeEnv?.packages?.map { it.name } ?: emptyList(),
+            bridge = editorBridge,
+            onContentChange = viewModel::onActiveContentChanged,
+            onCursorMoved = viewModel::onCursorMoved,
+            onToggleBreakpoint = viewModel::toggleBreakpoint,
+            onInspectDocs = viewModel::inspectSymbolDocs,
+            onFormatCode = viewModel::formatActiveFile,
+            onSaveFile = { viewModel.saveActiveFile() },
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
+private fun IdeTopBar(
+    state: IdeUiState,
+    isSignedIn: Boolean,
+    onMenuClick: () -> Unit,
+    onRun: () -> Unit,
+    onDebug: () -> Unit,
+    onRunBackground: () -> Unit,
+    onCommandPalette: () -> Unit,
+    onToggleZen: () -> Unit,
+    onOpenSync: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    var overflowExpanded by remember { mutableStateOf(false) }
+    val accent = MaterialTheme.colorScheme.primary
+    val onAccent = MaterialTheme.colorScheme.onPrimary
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(SlateSurface)
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onMenuClick,
+                modifier = Modifier.size(48.dp).testTag("workspace_drawer_button")
+            ) {
+                Icon(Icons.Outlined.Menu, contentDescription = "Toggle sidebar", tint = SlateLightGray)
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+            ) {
+                Text(
+                    text = state.activeProjectName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = SlateWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val envLabel = state.activeEnv?.name ?: "py3.13"
+                val branchLabel = if (state.gitState.isInitialized) " · ${state.gitState.currentBranch}" else ""
+                Text(
+                    text = "$envLabel$branchLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateDimGray,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Clean Primary Run pill
+                Row(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(accent)
+                        .clickable(onClick = onRun)
+                        .padding(horizontal = 12.dp)
+                        .testTag("run_script_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Outlined.PlayArrow, contentDescription = "Run Python script", tint = onAccent, modifier = Modifier.size(17.dp))
+                    Text("Run", style = MaterialTheme.typography.labelLarge, color = onAccent)
+                }
+
+                IconButton(
+                    onClick = onDebug,
+                    modifier = Modifier.size(44.dp).testTag("debug_script_button")
+                ) {
+                    Icon(Icons.Outlined.BugReport, contentDescription = "Debug script", tint = SlateLightGray, modifier = Modifier.size(20.dp))
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { overflowExpanded = true },
+                        modifier = Modifier.size(44.dp).testTag("top_overflow_menu_button")
+                    ) {
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Icon(Icons.Outlined.MoreVert, contentDescription = "More actions", tint = SlateLightGray, modifier = Modifier.size(20.dp))
+                            if (isSignedIn) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(accent)
+                                )
+                            }
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = overflowExpanded,
+                        onDismissRequest = { overflowExpanded = false },
+                        containerColor = SlateSurfaceContainer
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Command Palette", color = SlateWhite) },
+                            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = SlateLightGray) },
+                            onClick = { overflowExpanded = false; onCommandPalette() },
+                            modifier = Modifier.testTag("command_palette_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Run in Background", color = SlateWhite) },
+                            leadingIcon = { Icon(Icons.Outlined.RocketLaunch, contentDescription = null, tint = SlateLightGray) },
+                            onClick = { overflowExpanded = false; onRunBackground() },
+                            modifier = Modifier.testTag("run_background_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Zen Mode", color = SlateWhite) },
+                            leadingIcon = { Icon(Icons.Outlined.Fullscreen, contentDescription = null, tint = SlateLightGray) },
+                            onClick = { overflowExpanded = false; onToggleZen() },
+                            modifier = Modifier.testTag("zen_mode_button")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isSignedIn) "Cloud Sync · Connected" else "Cloud Sync",
+                                    color = if (isSignedIn) accent else SlateWhite
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.CloudSync,
+                                    contentDescription = null,
+                                    tint = if (isSignedIn) accent else SlateLightGray
+                                )
+                            },
+                            onClick = { overflowExpanded = false; onOpenSync() },
+                            modifier = Modifier.testTag("cloud_sync_button")
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
+                        DropdownMenuItem(
+                            text = { Text("Settings", color = SlateWhite) },
+                            leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null, tint = SlateLightGray) },
+                            onClick = { overflowExpanded = false; onOpenSettings() },
+                            modifier = Modifier.testTag("settings_button")
+                        )
+                    }
+                }
+            }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
+    }
+}
+
+@Composable
+private fun EditorTabStrip(
+    tabs: List<EditorTab>,
+    activeIndex: Int,
+    onSelectTab: (Int) -> Unit,
+    onCloseTab: (Int) -> Unit
+) {
+    if (tabs.isEmpty()) return
+    val accent = MaterialTheme.colorScheme.primary
+    Column(modifier = Modifier.fillMaxWidth().background(SlateSurface)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEachIndexed { idx, tab ->
+                val selected = idx == activeIndex
+                Column(
+                    modifier = Modifier
+                        .background(if (selected) SlateBg else SlateSurface)
+                        .clickable { onSelectTab(idx) },
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .padding(start = 12.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (tab.isDirty) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                            )
+                        }
+                        Text(
+                            text = tab.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) SlateWhite else SlateMutedGray
+                        )
+                        IconButton(
+                            onClick = { onCloseTab(idx) },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Close ${tab.name}",
+                                tint = if (selected) SlateMutedGray else SlateDimGray,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(if (selected) accent else SlateSurface)
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "PySlate",
+  "description": "Minimalist monochrome dark-gray Python IDE for Android with code editing, interactive REPL, visual debugger, Git, background execution, and Firebase cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

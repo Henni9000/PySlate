@@ -1,0 +1,1074 @@
+package com.example.viewmodel
+
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.editor.PythonDiagnosticsEngine
+import com.example.editor.PythonDocEntry
+import com.example.git.GitRepositoryManager
+import com.example.model.BottomPaneTab
+import com.example.model.CloudProject
+import com.example.model.ConflictResolutionChoice
+import com.example.model.DEFAULT_TOOLBAR_KEYS
+import com.example.model.DebugRunState
+import com.example.model.DebuggerState
+import com.example.model.DiagnosticIssue
+import com.example.model.EditorTab
+import com.example.model.GitRepoState
+import com.example.model.IdeExtension
+import com.example.model.IdeSettings
+import com.example.model.MissingImportInfo
+import com.example.model.MissingImportPrompt
+import com.example.model.PythonEnvironment
+import com.example.model.SearchMatch
+import com.example.model.SettingsDataStore
+import com.example.model.SidebarSection
+import com.example.model.SyncConflict
+import com.example.model.SyncState
+import com.example.model.TerminalEntry
+import com.example.model.WorkspaceFileNode
+import com.example.runtime.DebugSessionController
+import com.example.runtime.DebugStepCommand
+import com.example.runtime.ImportResolver
+import com.example.runtime.PythonInterpreter
+import com.example.runtime.PythonRuntimeManager
+import com.example.service.BackgroundRunStatus
+import com.example.service.PythonRunnerService
+import com.example.sync.CloudSyncRepository
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class IdeUiState(
+    val isInitialized: Boolean = false,
+    val runtimeBanner: String = "Initializing Python 3.13.2...",
+    val localProjects: List<String> = emptyList(),
+    val activeProjectName: String = "pyslate_starter",
+    val activeProjectDir: File? = null,
+    val isSafWorkspace: Boolean = false,
+    val safTreeUriString: String? = null,
+    val fileTree: List<WorkspaceFileNode> = emptyList(),
+    val openTabs: List<EditorTab> = emptyList(),
+    val activeTabIndex: Int = 0,
+    val diagnostics: List<DiagnosticIssue> = emptyList(),
+    val terminalEntries: List<TerminalEntry> = listOf(
+        TerminalEntry(text = "PySlate Python 3.13.2 REPL ready. Type expressions below or tap Run.", isSystemInfo = true)
+    ),
+    val isScriptRunning: Boolean = false,
+    val debuggerState: DebuggerState = DebuggerState(),
+    val environments: List<PythonEnvironment> = emptyList(),
+    val activeEnvId: String = "base-py313",
+    val extensions: List<IdeExtension> = defaultExtensions(),
+    val gitState: GitRepoState = GitRepoState(),
+    val settings: IdeSettings = IdeSettings(),
+    val gitToken: String = "",
+    val sidebarSection: SidebarSection = SidebarSection.FILES,
+    val bottomPaneTab: BottomPaneTab = BottomPaneTab.TERMINAL,
+    val isBottomPaneExpanded: Boolean = true,
+    val zenMode: Boolean = false,
+    val showSettingsScreen: Boolean = false,
+    val showSyncSheet: Boolean = false,
+    val showCommandPalette: Boolean = false,
+    val missingImportPrompt: MissingImportPrompt? = null,
+    val quickDocEntry: PythonDocEntry? = null,
+    val searchQuery: String = "",
+    val replaceQuery: String = "",
+    val searchUseRegex: Boolean = false,
+    val searchCaseSensitive: Boolean = false,
+    val searchResults: List<SearchMatch> = emptyList(),
+    val syncState: SyncState = SyncState(),
+    val cloudProjects: List<CloudProject> = emptyList(),
+    val snackbarMessage: String? = null,
+    val activeSidebarExpandedOnTablet: Boolean = true
+) {
+    val activeTab: EditorTab? get() = openTabs.getOrNull(activeTabIndex)
+    val activeEnv: PythonEnvironment? get() = environments.firstOrNull { it.id == activeEnvId } ?: environments.firstOrNull()
+}
+
+private fun defaultExtensions(): List<IdeExtension> = listOf(
+    IdeExtension("ruff-lint", "Ruff Lint Engine", "0.9.4", "Real-time PEP 8 & unused-import diagnostics", true),
+    IdeExtension("black-fmt", "Black Style Formatter", "25.1.0", "Opinionated 4-space Python code formatting", true),
+    IdeExtension("pytest-runner", "PyTest Inline Runner", "8.3.4", "Detects test_*.py assertions and reports pass/fail", true),
+    IdeExtension("doc-hover", "Stdlib & AST Docstrings", "1.4.0", "Inline function signatures and docstring inspector", true),
+    IdeExtension("manifest-watch", "Manifest Inspector", "1.2.0", "Validates requirements.txt and pyproject.toml", true)
+)
+
+class IdeViewModel(
+    private val appContext: Context,
+    private val currentUserId: String?,
+    private val settingsStore: SettingsDataStore,
+    private val workspaceRepo: com.example.workspace.WorkspaceRepository,
+    private val runtimeManager: PythonRuntimeManager,
+    private val gitManager: GitRepositoryManager,
+    private val syncRepository: CloudSyncRepository?
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(IdeUiState())
+    val uiState: StateFlow<IdeUiState> = _uiState.asStateFlow()
+
+    val backgroundStatus: StateFlow<BackgroundRunStatus> = PythonRunnerService.status
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), BackgroundRunStatus())
+
+    private val debugController = DebugSessionController()
+    private var replInterpreter: PythonInterpreter? = null
+    private var activeRunJob: Job? = null
+    private var autoSaveJob: Job? = null
+
+    init {
+        bootstrap()
+        observePreferences()
+        if (currentUserId != null && syncRepository != null) {
+            observeCloudProjects()
+        }
+    }
+
+    private fun bootstrap() {
+        viewModelScope.launch {
+            val (banner, envs) = runtimeManager.bootstrapRuntime()
+            settingsStore.markRuntimeBootstrapped()
+            val projectDir = workspaceRepo.ensureStarterProject()
+            val projectNames = workspaceRepo.listLocalProjects().map { it.name }
+            val tree = workspaceRepo.buildLocalTree(projectDir)
+            val git = gitManager.loadState(projectDir)
+            val savedSettings = settingsStore.settingsFlow.first()
+            val activeEnv = settingsStore.activeEnvIdFlow.first()
+
+            val starterNode = tree.firstOrNull { it.name == "main.py" } ?: tree.firstOrNull { !it.isDirectory }
+            val initialTabs = if (starterNode != null) {
+                val content = workspaceRepo.readFile(starterNode)
+                listOf(
+                    EditorTab(
+                        id = starterNode.relativePath,
+                        name = starterNode.name,
+                        relativePath = starterNode.relativePath,
+                        absolutePath = starterNode.absolutePath,
+                        content = content,
+                        savedContent = content
+                    )
+                )
+            } else emptyList()
+
+            val initialDiags = initialTabs.firstOrNull()?.let {
+                PythonDiagnosticsEngine.lintPython(it.relativePath, it.content, isExtensionEnabled("ruff-lint"))
+            } ?: emptyList()
+
+            _uiState.update {
+                it.copy(
+                    isInitialized = true,
+                    runtimeBanner = banner,
+                    localProjects = projectNames,
+                    activeProjectName = projectDir.name,
+                    activeProjectDir = projectDir,
+                    fileTree = tree,
+                    openTabs = initialTabs,
+                    activeTabIndex = 0,
+                    diagnostics = initialDiags,
+                    environments = envs,
+                    activeEnvId = activeEnv,
+                    gitState = git,
+                    zenMode = savedSettings.zenModeByDefault
+                )
+            }
+            resetReplInterpreter(projectDir, envs.firstOrNull { it.id == activeEnv }?.packages?.map { it.name }?.toSet() ?: emptySet())
+        }
+    }
+
+    private fun observePreferences() {
+        viewModelScope.launch {
+            settingsStore.settingsFlow.collect { s ->
+                _uiState.update { it.copy(settings = s) }
+            }
+        }
+        viewModelScope.launch {
+            settingsStore.gitTokenFlow.collect { token ->
+                _uiState.update { it.copy(gitToken = token) }
+            }
+        }
+        viewModelScope.launch {
+            settingsStore.disabledExtensionsFlow.collect { disabled ->
+                _uiState.update { state ->
+                    state.copy(extensions = state.extensions.map { ext -> ext.copy(enabled = ext.id !in disabled) })
+                }
+            }
+        }
+    }
+
+    private fun observeCloudProjects() {
+        val repo = syncRepository ?: return
+        viewModelScope.launch {
+            repo.observeCloudProjects()
+                .catch { error ->
+                    _uiState.update {
+                        it.copy(syncState = it.syncState.copy(errorMessage = error.message ?: "Cloud projects unavailable"))
+                    }
+                }
+                .collect { projects ->
+                    _uiState.update { it.copy(cloudProjects = projects) }
+                }
+        }
+    }
+
+    private fun resetReplInterpreter(projectDir: File?, pkgs: Set<String>) {
+        replInterpreter = PythonInterpreter(
+            workspaceDir = projectDir,
+            installedPackages = pkgs,
+            onPrint = { msg, err -> appendTerminal(msg, isError = err) }
+        )
+    }
+
+    fun selectSidebarSection(section: SidebarSection) {
+        _uiState.update { it.copy(sidebarSection = section, activeSidebarExpandedOnTablet = true) }
+    }
+
+    fun toggleTabletSidebar() {
+        _uiState.update { it.copy(activeSidebarExpandedOnTablet = !it.activeSidebarExpandedOnTablet) }
+    }
+
+    fun selectBottomPaneTab(tab: BottomPaneTab) {
+        _uiState.update { it.copy(bottomPaneTab = tab, isBottomPaneExpanded = true) }
+    }
+
+    fun toggleBottomPaneExpanded() {
+        _uiState.update { it.copy(isBottomPaneExpanded = !it.isBottomPaneExpanded) }
+    }
+
+    fun toggleZenMode() {
+        _uiState.update { it.copy(zenMode = !it.zenMode) }
+    }
+
+    fun setShowSettings(show: Boolean) {
+        _uiState.update { it.copy(showSettingsScreen = show) }
+    }
+
+    fun setShowSyncSheet(show: Boolean) {
+        _uiState.update { it.copy(showSyncSheet = show) }
+    }
+
+    fun setShowCommandPalette(show: Boolean) {
+        _uiState.update { it.copy(showCommandPalette = show) }
+    }
+
+    fun clearSnackbar() {
+        _uiState.update { it.copy(snackbarMessage = null) }
+    }
+
+    fun openFileNode(node: WorkspaceFileNode, targetLine: Int? = null) {
+        if (node.isDirectory) return
+        val existingIdx = _uiState.value.openTabs.indexOfFirst { it.relativePath == node.relativePath }
+        if (existingIdx != -1) {
+            _uiState.update { state ->
+                val tabs = state.openTabs.toMutableList()
+                if (targetLine != null) {
+                    tabs[existingIdx] = tabs[existingIdx].copy(cursorLine = targetLine, cursorColumn = 1)
+                }
+                val active = tabs[existingIdx]
+                val diags = if (state.settings.realTimeLinting) {
+                    PythonDiagnosticsEngine.lintPython(active.relativePath, active.content, isExtensionEnabled("ruff-lint"))
+                } else emptyList()
+                state.copy(openTabs = tabs, activeTabIndex = existingIdx, diagnostics = diags)
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            val content = workspaceRepo.readFile(node)
+            val tab = EditorTab(
+                id = node.relativePath,
+                name = node.name,
+                relativePath = node.relativePath,
+                absolutePath = node.absolutePath,
+                safUriString = node.safUriString,
+                content = content,
+                savedContent = content,
+                cursorLine = targetLine ?: 1
+            )
+            _uiState.update { state ->
+                val updated = state.openTabs + tab
+                val diags = if (state.settings.realTimeLinting) {
+                    PythonDiagnosticsEngine.lintPython(tab.relativePath, tab.content, isExtensionEnabled("ruff-lint"))
+                } else emptyList()
+                state.copy(
+                    openTabs = updated,
+                    activeTabIndex = updated.lastIndex,
+                    diagnostics = diags
+                )
+            }
+        }
+    }
+
+    fun selectTab(index: Int) {
+        _uiState.update { state ->
+            if (index !in state.openTabs.indices) return@update state
+            val active = state.openTabs[index]
+            val diags = if (state.settings.realTimeLinting) {
+                PythonDiagnosticsEngine.lintPython(active.relativePath, active.content, isExtensionEnabled("ruff-lint"))
+            } else emptyList()
+            state.copy(activeTabIndex = index, diagnostics = diags)
+        }
+    }
+
+    fun closeTab(index: Int) {
+        _uiState.update { state ->
+            if (index !in state.openTabs.indices) return@update state
+            val updated = state.openTabs.toMutableList().apply { removeAt(index) }
+            val nextIdx = (index.coerceAtMost(updated.lastIndex)).coerceAtLeast(0)
+            val nextDiags = updated.getOrNull(nextIdx)?.let {
+                if (state.settings.realTimeLinting) PythonDiagnosticsEngine.lintPython(it.relativePath, it.content, isExtensionEnabled("ruff-lint")) else emptyList()
+            } ?: emptyList()
+            state.copy(openTabs = updated, activeTabIndex = nextIdx, diagnostics = nextDiags)
+        }
+    }
+
+    fun onActiveContentChanged(newContent: String) {
+        val state = _uiState.value
+        val idx = state.activeTabIndex
+        val tab = state.openTabs.getOrNull(idx) ?: return
+        if (tab.content == newContent) return
+
+        val updatedTabs = state.openTabs.toMutableList()
+        updatedTabs[idx] = tab.copy(content = newContent)
+        val diags = if (state.settings.realTimeLinting) {
+            PythonDiagnosticsEngine.lintPython(tab.relativePath, newContent, isExtensionEnabled("ruff-lint"))
+        } else emptyList()
+        _uiState.update { it.copy(openTabs = updatedTabs, diagnostics = diags) }
+
+        if (state.settings.autoSaveEnabled) {
+            autoSaveJob?.cancel()
+            autoSaveJob = viewModelScope.launch {
+                kotlinx.coroutines.delay(900L)
+                workspaceRepo.writeFile(tab.absolutePath, tab.safUriString, newContent)
+                _uiState.update { cur ->
+                    val currentTabs = cur.openTabs.toMutableList()
+                    val matchIdx = currentTabs.indexOfFirst { it.id == tab.id }
+                    if (matchIdx != -1 && currentTabs[matchIdx].content == newContent) {
+                        currentTabs[matchIdx] = currentTabs[matchIdx].copy(savedContent = newContent)
+                    }
+                    cur.copy(openTabs = currentTabs)
+                }
+            }
+        }
+    }
+
+    fun onCursorMoved(line: Int, column: Int) {
+        val state = _uiState.value
+        val idx = state.activeTabIndex
+        val tab = state.openTabs.getOrNull(idx) ?: return
+        if (tab.cursorLine == line && tab.cursorColumn == column) return
+        val updatedTabs = state.openTabs.toMutableList()
+        updatedTabs[idx] = tab.copy(cursorLine = line, cursorColumn = column)
+        _uiState.update { it.copy(openTabs = updatedTabs) }
+    }
+
+    fun toggleBreakpoint(line: Int) {
+        val state = _uiState.value
+        val idx = state.activeTabIndex
+        val tab = state.openTabs.getOrNull(idx) ?: return
+        val nextBps = if (line in tab.breakpoints) tab.breakpoints - line else tab.breakpoints + line
+        val updatedTabs = state.openTabs.toMutableList()
+        updatedTabs[idx] = tab.copy(breakpoints = nextBps)
+        debugController.breakpoints = nextBps
+        _uiState.update { it.copy(openTabs = updatedTabs) }
+    }
+
+    fun saveActiveFile(onComplete: (() -> Unit)? = null) {
+        val state = _uiState.value
+        val idx = state.activeTabIndex
+        val tab = state.openTabs.getOrNull(idx) ?: return
+        viewModelScope.launch {
+            var contentToSave = tab.content
+            if (state.settings.formatOnSave && isExtensionEnabled("black-fmt") && tab.name.endsWith(".py")) {
+                contentToSave = PythonDiagnosticsEngine.formatPythonCode(contentToSave, state.settings.tabWidth)
+            }
+            workspaceRepo.writeFile(tab.absolutePath, tab.safUriString, contentToSave)
+            _uiState.update { cur ->
+                val tabs = cur.openTabs.toMutableList()
+                if (idx in tabs.indices) {
+                    tabs[idx] = tabs[idx].copy(content = contentToSave, savedContent = contentToSave)
+                }
+                cur.copy(openTabs = tabs, snackbarMessage = "Saved ${tab.name}")
+            }
+            refreshGitStatus()
+            onComplete?.invoke()
+        }
+    }
+
+    fun formatActiveFile() {
+        val state = _uiState.value
+        val tab = state.activeTab ?: return
+        val formatted = PythonDiagnosticsEngine.formatPythonCode(tab.content, state.settings.tabWidth)
+        onActiveContentChanged(formatted)
+        _uiState.update { it.copy(snackbarMessage = "Formatted ${tab.name} (PEP 8)") }
+    }
+
+    fun inspectSymbolDocs(symbol: String) {
+        val source = _uiState.value.activeTab?.content ?: ""
+        val doc = PythonDiagnosticsEngine.getSymbolDocumentation(symbol, source)
+        if (doc != null) {
+            _uiState.update { it.copy(quickDocEntry = doc) }
+        } else {
+            _uiState.update { it.copy(snackbarMessage = "No docstring found for '$symbol'") }
+        }
+    }
+
+    fun dismissQuickDoc() {
+        _uiState.update { it.copy(quickDocEntry = null) }
+    }
+
+    fun createNewFile(relativePath: String) {
+        val state = _uiState.value
+        if (state.isSafWorkspace) {
+            _uiState.update { it.copy(snackbarMessage = "Create files inside local workspaces or pick a subfolder") }
+            return
+        }
+        val dir = state.activeProjectDir ?: return
+        viewModelScope.launch {
+            val initial = if (relativePath.endsWith(".py")) "\"\"\"${relativePath.substringAfterLast('/')}\"\"\"\n\n" else ""
+            val node = workspaceRepo.createLocalFile(dir, relativePath, initial)
+            val tree = workspaceRepo.buildLocalTree(dir)
+            _uiState.update { it.copy(fileTree = tree, snackbarMessage = "Created ${node.name}") }
+            openFileNode(node)
+            refreshGitStatus()
+        }
+    }
+
+    fun createNewFolder(relativePath: String) {
+        val dir = _uiState.value.activeProjectDir ?: return
+        viewModelScope.launch {
+            workspaceRepo.createLocalFolder(dir, relativePath)
+            _uiState.update { it.copy(fileTree = workspaceRepo.buildLocalTree(dir)) }
+        }
+    }
+
+    fun renameFile(node: WorkspaceFileNode, newName: String) {
+        val dir = _uiState.value.activeProjectDir ?: return
+        if (node.isSafUri) return
+        viewModelScope.launch {
+            val renamed = workspaceRepo.renameLocalFile(dir, node.absolutePath, newName)
+            if (renamed != null) {
+                val tree = workspaceRepo.buildLocalTree(dir)
+                _uiState.update { cur ->
+                    val tabs = cur.openTabs.map { tab ->
+                        if (tab.absolutePath == node.absolutePath) {
+                            tab.copy(
+                                id = renamed.relativePath,
+                                name = renamed.name,
+                                relativePath = renamed.relativePath,
+                                absolutePath = renamed.absolutePath
+                            )
+                        } else tab
+                    }
+                    cur.copy(fileTree = tree, openTabs = tabs, snackbarMessage = "Renamed to ${renamed.name}")
+                }
+                refreshGitStatus()
+            }
+        }
+    }
+
+    fun deleteFile(node: WorkspaceFileNode) {
+        val dir = _uiState.value.activeProjectDir ?: return
+        if (node.isSafUri) return
+        viewModelScope.launch {
+            if (workspaceRepo.deleteLocalFile(node.absolutePath)) {
+                val tree = workspaceRepo.buildLocalTree(dir)
+                _uiState.update { cur ->
+                    val tabs = cur.openTabs.filterNot { it.absolutePath == node.absolutePath }
+                    cur.copy(
+                        fileTree = tree,
+                        openTabs = tabs,
+                        activeTabIndex = cur.activeTabIndex.coerceAtMost((tabs.lastIndex).coerceAtLeast(0)),
+                        snackbarMessage = "Deleted ${node.name}"
+                    )
+                }
+                refreshGitStatus()
+            }
+        }
+    }
+
+    fun switchOrCreateProject(name: String) {
+        viewModelScope.launch {
+            val dir = workspaceRepo.createLocalProject(name)
+            val projects = workspaceRepo.listLocalProjects().map { it.name }
+            val tree = workspaceRepo.buildLocalTree(dir)
+            val git = gitManager.loadState(dir)
+            _uiState.update {
+                it.copy(
+                    localProjects = projects,
+                    activeProjectName = dir.name,
+                    activeProjectDir = dir,
+                    isSafWorkspace = false,
+                    safTreeUriString = null,
+                    fileTree = tree,
+                    openTabs = emptyList(),
+                    activeTabIndex = 0,
+                    gitState = git,
+                    snackbarMessage = "Switched to ${dir.name}"
+                )
+            }
+            tree.firstOrNull { !it.isDirectory }?.let { openFileNode(it) }
+            resetReplInterpreter(dir, _uiState.value.activeEnv?.packages?.map { it.name }?.toSet() ?: emptySet())
+        }
+    }
+
+    fun openSafFolder(uri: Uri) {
+        viewModelScope.launch {
+            val nodes = workspaceRepo.listSafTree(uri)
+            settingsStore.saveSafTreeUri(uri.toString())
+            _uiState.update {
+                it.copy(
+                    isSafWorkspace = true,
+                    safTreeUriString = uri.toString(),
+                    activeProjectName = uri.lastPathSegment?.substringAfterLast(':') ?: "External SAF",
+                    fileTree = nodes,
+                    openTabs = emptyList(),
+                    activeTabIndex = 0,
+                    snackbarMessage = "Opened external SAF workspace"
+                )
+            }
+            nodes.firstOrNull { !it.isDirectory }?.let { openFileNode(it) }
+        }
+    }
+
+    fun runActiveScript(debug: Boolean = false, background: Boolean = false) {
+        val state = _uiState.value
+        val tab = state.activeTab ?: return
+        viewModelScope.launch {
+            // Save first
+            workspaceRepo.writeFile(tab.absolutePath, tab.safUriString, tab.content)
+            val envPkgs = state.activeEnv?.packages ?: emptyList()
+            val missing = ImportResolver.findMissingImports(tab.content, state.activeProjectDir, envPkgs)
+            if (missing.isNotEmpty()) {
+                if (state.settings.autoInstallMissingImports) {
+                    installMissingImports(missing) {
+                        executeResolvedScript(tab, debug, background)
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            missingImportPrompt = MissingImportPrompt(
+                                scriptPath = tab.relativePath,
+                                missingImports = missing,
+                                runAsDebug = debug,
+                                runInBackground = background
+                            )
+                        )
+                    }
+                }
+            } else {
+                executeResolvedScript(tab, debug, background)
+            }
+        }
+    }
+
+    fun confirmInstallMissingImports(prompt: MissingImportPrompt) {
+        _uiState.update { it.copy(missingImportPrompt = null) }
+        val tab = _uiState.value.activeTab ?: return
+        viewModelScope.launch {
+            installMissingImports(prompt.missingImports) {
+                executeResolvedScript(tab, prompt.runAsDebug, prompt.runInBackground)
+            }
+        }
+    }
+
+    fun skipMissingImportsAndRun(prompt: MissingImportPrompt) {
+        _uiState.update { it.copy(missingImportPrompt = null) }
+        val tab = _uiState.value.activeTab ?: return
+        executeResolvedScript(tab, prompt.runAsDebug, prompt.runInBackground)
+    }
+
+    fun dismissMissingImportPrompt() {
+        _uiState.update { it.copy(missingImportPrompt = null) }
+    }
+
+    private suspend fun installMissingImports(missing: List<MissingImportInfo>, onDone: () -> Unit) {
+        val envId = _uiState.value.activeEnvId
+        for (item in missing) {
+            appendTerminal("pip install ${item.pypiPackage} (${item.note})...", isSystemInfo = true)
+            val pkg = ImportResolver.fetchPypiPackageDetails(item.pypiPackage)
+                ?: com.example.model.InstalledPackage(
+                    name = item.pypiPackage,
+                    version = item.latestVersion ?: "1.0.0",
+                    summary = item.note,
+                    isPurePython = item.isPurePython,
+                    arm64WheelSupported = item.arm64Ready
+                )
+            val updatedEnvs = runtimeManager.installPackage(envId, pkg)
+            _uiState.update { it.copy(environments = updatedEnvs) }
+            appendTerminal("Installed ${pkg.name}==${pkg.version}", isSystemInfo = true)
+        }
+        onDone()
+    }
+
+    private fun executeResolvedScript(tab: EditorTab, debug: Boolean, background: Boolean) {
+        val state = _uiState.value
+        if (background) {
+            PythonRunnerService.startScript(
+                context = appContext,
+                scriptName = tab.name,
+                scriptContent = tab.content,
+                workspacePath = state.activeProjectDir?.absolutePath,
+                maxRate = state.settings.watchdogMaxOutputLinesPerSec
+            )
+            appendTerminal("[Background] Dispatched ${tab.name} to Foreground Service", isSystemInfo = true)
+            _uiState.update { it.copy(bottomPaneTab = BottomPaneTab.TERMINAL, isBottomPaneExpanded = true) }
+            return
+        }
+
+        activeRunJob?.cancel()
+        val bps = tab.breakpoints
+        debugController.reset(debugMode = debug, initialBreakpoints = bps)
+        val pkgSet = state.activeEnv?.packages?.map { it.name }?.toSet() ?: emptySet()
+
+        activeRunJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isScriptRunning = true,
+                    bottomPaneTab = if (debug) BottomPaneTab.DEBUGGER else BottomPaneTab.TERMINAL,
+                    isBottomPaneExpanded = true,
+                    debuggerState = if (debug) DebuggerState(runState = DebugRunState.RUNNING) else DebuggerState()
+                )
+            }
+            appendTerminal("$ python3 ${tab.name}" + if (debug) " [debug]" else "", isSystemInfo = true)
+
+            val nativeRan = if (!debug && !state.isSafWorkspace) {
+                runtimeManager.runNativeProcessIfAvailable(File(tab.absolutePath)) { line, isErr ->
+                    appendTerminal(line, isError = isErr)
+                }
+            } else false
+
+            if (!nativeRan) {
+                val interpreter = PythonInterpreter(
+                    workspaceDir = state.activeProjectDir,
+                    installedPackages = pkgSet,
+                    onPrint = { line, isErr -> appendTerminal(line, isError = isErr) },
+                    controller = debugController,
+                    onPaused = { snapshot ->
+                        _uiState.update { cur ->
+                            cur.copy(
+                                bottomPaneTab = BottomPaneTab.DEBUGGER,
+                                isBottomPaneExpanded = true,
+                                debuggerState = cur.debuggerState.copy(
+                                    runState = DebugRunState.PAUSED,
+                                    pausedFilePath = snapshot.fileName,
+                                    pausedLine = snapshot.lineNumber,
+                                    callStack = snapshot.callStack,
+                                    locals = snapshot.locals,
+                                    globals = snapshot.globals
+                                )
+                            )
+                        }
+                    }
+                )
+                replInterpreter = interpreter
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        interpreter.executeScript(tab.name, tab.content)
+                    }
+                    appendTerminal("Process finished with exit code 0", isSystemInfo = true)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: InterruptedException) {
+                    appendTerminal("Execution stopped: ${e.message}", isSystemInfo = true)
+                } catch (e: Exception) {
+                    appendTerminal("Traceback: ${e.message ?: "Runtime error"}", isError = true)
+                }
+            }
+
+            _uiState.update {
+                it.copy(
+                    isScriptRunning = false,
+                    debuggerState = it.debuggerState.copy(runState = DebugRunState.IDLE, pausedLine = null)
+                )
+            }
+        }
+    }
+
+    fun sendDebugCommand(command: DebugStepCommand) {
+        if (command == DebugStepCommand.STOP) {
+            debugController.sendCommand(DebugStepCommand.STOP)
+            activeRunJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    isScriptRunning = false,
+                    debuggerState = DebuggerState(runState = DebugRunState.IDLE)
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(debuggerState = it.debuggerState.copy(runState = DebugRunState.RUNNING))
+            }
+            debugController.sendCommand(command)
+        }
+    }
+
+    fun addWatchExpression(expr: String) {
+        val clean = expr.trim()
+        if (clean.isEmpty()) return
+        val interp = replInterpreter ?: return
+        val value = interp.evaluateWatchExpression(clean, _uiState.value.debuggerState.locals)
+        _uiState.update { cur ->
+            cur.copy(debuggerState = cur.debuggerState.copy(watches = cur.debuggerState.watches + (clean to value)))
+        }
+    }
+
+    fun stopBackgroundScript() {
+        PythonRunnerService.stopScript(appContext)
+    }
+
+    fun submitReplCommand(command: String) {
+        val clean = command.trim()
+        if (clean.isEmpty()) return
+        appendTerminal(">>> $clean", isInputEcho = true)
+        viewModelScope.launch {
+            val interp = replInterpreter ?: PythonInterpreter(
+                workspaceDir = _uiState.value.activeProjectDir,
+                installedPackages = emptySet(),
+                onPrint = { msg, err -> appendTerminal(msg, isError = err) }
+            ).also { replInterpreter = it }
+            try {
+                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    interp.evaluateReplLine(clean)
+                }
+                if (res != null) appendTerminal(res)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                appendTerminal("Error: ${e.message}", isError = true)
+            }
+        }
+    }
+
+    fun clearTerminal() {
+        _uiState.update { it.copy(terminalEntries = emptyList()) }
+    }
+
+    private fun appendTerminal(text: String, isError: Boolean = false, isInputEcho: Boolean = false, isSystemInfo: Boolean = false) {
+        _uiState.update { state ->
+            val updated = (state.terminalEntries + TerminalEntry(text = text, isError = isError, isInputEcho = isInputEcho, isSystemInfo = isSystemInfo)).takeLast(300)
+            state.copy(terminalEntries = updated)
+        }
+    }
+
+    // Environments & Packages
+    fun switchEnvironment(envId: String) {
+        viewModelScope.launch {
+            settingsStore.saveActiveEnvId(envId)
+            _uiState.update { it.copy(activeEnvId = envId, snackbarMessage = "Activated environment $envId") }
+        }
+    }
+
+    fun createVirtualEnv(name: String) {
+        viewModelScope.launch {
+            val envs = runtimeManager.createVirtualEnv(name)
+            val newest = envs.lastOrNull()?.id ?: _uiState.value.activeEnvId
+            settingsStore.saveActiveEnvId(newest)
+            _uiState.update { it.copy(environments = envs, activeEnvId = newest, snackbarMessage = "Created venv '$name'") }
+        }
+    }
+
+    fun installPackageByName(packageName: String) {
+        val clean = packageName.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(snackbarMessage = "Resolving $clean on PyPI...") }
+            val resolvedName = ImportResolver.IMPORT_TO_PYPI_MAP[clean] ?: clean
+            val pkg = ImportResolver.fetchPypiPackageDetails(resolvedName)
+                ?: com.example.model.InstalledPackage(
+                    name = resolvedName,
+                    version = "latest",
+                    summary = "Installed in active PySlate environment",
+                    isPurePython = !ImportResolver.NATIVE_EXTENSION_PACKAGES.contains(resolvedName),
+                    arm64WheelSupported = true
+                )
+            val envs = runtimeManager.installPackage(_uiState.value.activeEnvId, pkg)
+            _uiState.update { it.copy(environments = envs, snackbarMessage = "Installed ${pkg.name} ${pkg.version}") }
+        }
+    }
+
+    fun uninstallPackage(pkgName: String) {
+        viewModelScope.launch {
+            val envs = runtimeManager.uninstallPackage(_uiState.value.activeEnvId, pkgName)
+            _uiState.update { it.copy(environments = envs, snackbarMessage = "Removed $pkgName") }
+        }
+    }
+
+    fun exportRequirementsTxt() {
+        val dir = _uiState.value.activeProjectDir ?: return
+        val pkgs = _uiState.value.activeEnv?.packages?.filter { it.name != "pip" && it.name != "setuptools" } ?: emptyList()
+        viewModelScope.launch {
+            val content = pkgs.joinToString("\n") { "${it.name}==${it.version}" } + "\n"
+            workspaceRepo.createLocalFile(dir, "requirements.txt", "")
+            workspaceRepo.writeFile(File(dir, "requirements.txt").absolutePath, null, content)
+            _uiState.update { it.copy(fileTree = workspaceRepo.buildLocalTree(dir), snackbarMessage = "Exported requirements.txt") }
+        }
+    }
+
+    fun toggleExtension(id: String) {
+        viewModelScope.launch {
+            val updated = _uiState.value.extensions.map { if (it.id == id) it.copy(enabled = !it.enabled) else it }
+            val disabledIds = updated.filterNot { it.enabled }.map { it.id }.toSet()
+            settingsStore.saveDisabledExtensions(disabledIds)
+            _uiState.update { it.copy(extensions = updated) }
+        }
+    }
+
+    private fun isExtensionEnabled(id: String): Boolean =
+        _uiState.value.extensions.firstOrNull { it.id == id }?.enabled ?: true
+
+    // Search & Replace
+    fun updateSearchParams(query: String? = null, replace: String? = null, regex: Boolean? = null, caseSensitive: Boolean? = null) {
+        _uiState.update {
+            it.copy(
+                searchQuery = query ?: it.searchQuery,
+                replaceQuery = replace ?: it.replaceQuery,
+                searchUseRegex = regex ?: it.searchUseRegex,
+                searchCaseSensitive = caseSensitive ?: it.searchCaseSensitive
+            )
+        }
+        runProjectSearch()
+    }
+
+    fun runProjectSearch() {
+        val state = _uiState.value
+        viewModelScope.launch {
+            val results = workspaceRepo.searchInWorkspace(
+                state.fileTree,
+                state.searchQuery,
+                state.searchUseRegex,
+                state.searchCaseSensitive
+            )
+            _uiState.update { it.copy(searchResults = results) }
+        }
+    }
+
+    fun replaceAllInProject() {
+        val state = _uiState.value
+        viewModelScope.launch {
+            val count = workspaceRepo.replaceInWorkspace(
+                state.fileTree,
+                state.searchQuery,
+                state.replaceQuery,
+                state.searchUseRegex,
+                state.searchCaseSensitive
+            )
+            val tree = state.activeProjectDir?.let { workspaceRepo.buildLocalTree(it) } ?: state.fileTree
+            _uiState.update { it.copy(fileTree = tree, snackbarMessage = "Replaced matches in $count file(s)") }
+            runProjectSearch()
+        }
+    }
+
+    // Git Operations
+    fun refreshGitStatus() {
+        val dir = _uiState.value.activeProjectDir ?: return
+        if (_uiState.value.isSafWorkspace) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(gitState = gitManager.loadState(dir)) }
+        }
+    }
+
+    fun initGitRepo() {
+        val dir = _uiState.value.activeProjectDir ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(gitState = it.gitState.copy(isBusy = true)) }
+            val res = gitManager.initRepository(dir)
+            res.onSuccess { git -> _uiState.update { it.copy(gitState = git, fileTree = workspaceRepo.buildLocalTree(dir)) } }
+            res.onFailure { e -> _uiState.update { it.copy(gitState = it.gitState.copy(isBusy = false, statusMessage = e.message)) } }
+        }
+    }
+
+    fun cloneGitRepo(remoteUrl: String, folderName: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(gitState = it.gitState.copy(isBusy = true)) }
+            val res = gitManager.cloneRepository(workspaceRepo.workspacesRoot, remoteUrl, folderName, _uiState.value.gitToken)
+            res.onSuccess { clonedDir ->
+                val projects = workspaceRepo.listLocalProjects().map { it.name }
+                val tree = workspaceRepo.buildLocalTree(clonedDir)
+                val git = gitManager.loadState(clonedDir)
+                _uiState.update {
+                    it.copy(
+                        localProjects = projects,
+                        activeProjectName = clonedDir.name,
+                        activeProjectDir = clonedDir,
+                        isSafWorkspace = false,
+                        fileTree = tree,
+                        openTabs = emptyList(),
+                        gitState = git.copy(statusMessage = "Cloned ${clonedDir.name}"),
+                        snackbarMessage = "Cloned ${clonedDir.name}"
+                    )
+                }
+            }
+            res.onFailure { e ->
+                _uiState.update { it.copy(gitState = it.gitState.copy(isBusy = false, statusMessage = "Clone failed: ${e.localizedMessage}")) }
+            }
+        }
+    }
+
+    fun selectGitDiff(path: String) {
+        _uiState.update { it.copy(gitState = it.gitState.copy(selectedDiffPath = path)) }
+    }
+
+    fun commitGitChanges(message: String) {
+        val dir = _uiState.value.activeProjectDir ?: return
+        val settings = _uiState.value.settings
+        viewModelScope.launch {
+            _uiState.update { it.copy(gitState = it.gitState.copy(isBusy = true)) }
+            val res = gitManager.stageAndCommit(dir, message, settings.gitUserName, settings.gitUserEmail)
+            res.onSuccess { git -> _uiState.update { it.copy(gitState = git, snackbarMessage = "Committed changes") } }
+            res.onFailure { e -> _uiState.update { it.copy(gitState = it.gitState.copy(isBusy = false, statusMessage = e.message)) } }
+        }
+    }
+
+    fun pullGitChanges() {
+        val dir = _uiState.value.activeProjectDir ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(gitState = it.gitState.copy(isBusy = true)) }
+            val res = gitManager.pull(dir, _uiState.value.gitToken)
+            res.onSuccess { git ->
+                _uiState.update { it.copy(gitState = git, fileTree = workspaceRepo.buildLocalTree(dir), snackbarMessage = "Pulled remote updates") }
+            }
+            res.onFailure { e -> _uiState.update { it.copy(gitState = it.gitState.copy(isBusy = false, statusMessage = "Pull failed: ${e.localizedMessage}")) } }
+        }
+    }
+
+    fun pushGitChanges(remoteUrl: String) {
+        val dir = _uiState.value.activeProjectDir ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(gitState = it.gitState.copy(isBusy = true)) }
+            val res = gitManager.push(dir, remoteUrl, _uiState.value.gitToken)
+            res.onSuccess { git -> _uiState.update { it.copy(gitState = git, snackbarMessage = "Pushed to origin") } }
+            res.onFailure { e -> _uiState.update { it.copy(gitState = it.gitState.copy(isBusy = false, statusMessage = "Push failed: ${e.localizedMessage}")) } }
+        }
+    }
+
+    // Settings
+    fun updateSettings(transform: (IdeSettings) -> IdeSettings) {
+        val next = transform(_uiState.value.settings)
+        _uiState.update { it.copy(settings = next) }
+        viewModelScope.launch {
+            settingsStore.saveSettings(next)
+        }
+    }
+
+    fun updateGitToken(token: String) {
+        _uiState.update { it.copy(gitToken = token) }
+        viewModelScope.launch {
+            settingsStore.saveGitToken(token)
+        }
+    }
+
+    fun resetToolbarKeysToDefault() {
+        updateSettings { it.copy(toolbarKeyIds = DEFAULT_TOOLBAR_KEYS.map { k -> k.id }) }
+    }
+
+    // Firebase Cloud Sync (only active when signed in)
+    fun syncNowWithCloud() {
+        val repo = syncRepository
+        val dir = _uiState.value.activeProjectDir
+        if (currentUserId == null || repo == null) {
+            _uiState.update { it.copy(syncState = it.syncState.copy(errorMessage = "Sign in with Google to sync projects")) }
+            return
+        }
+        if (dir == null || _uiState.value.isSafWorkspace) {
+            _uiState.update { it.copy(syncState = it.syncState.copy(errorMessage = "Cloud sync requires a local PySlate workspace")) }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(syncState = it.syncState.copy(isSyncing = true, errorMessage = null, statusMessage = "Syncing source & settings...")) }
+            val settingsRes = repo.pushSettings(_uiState.value.settings)
+            val syncRes = repo.syncProject(
+                projectDir = dir,
+                gitRemoteUrl = _uiState.value.gitState.remoteUrl,
+                pythonVersion = _uiState.value.activeEnv?.pythonVersion ?: "3.13.2"
+            )
+            if (settingsRes.isFailure) {
+                _uiState.update {
+                    it.copy(syncState = it.syncState.copy(isSyncing = false, errorMessage = settingsRes.exceptionOrNull()?.localizedMessage ?: "Settings sync failed"))
+                }
+                return@launch
+            }
+            syncRes.onSuccess { summary ->
+                val timeLabel = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+                val tree = workspaceRepo.buildLocalTree(dir)
+                _uiState.update {
+                    it.copy(
+                        fileTree = tree,
+                        syncState = it.syncState.copy(
+                            isSyncing = false,
+                            lastSyncedLabel = "Synced at $timeLabel",
+                            syncedFilesCount = summary.syncedFiles,
+                            excludedCount = summary.excludedFiles,
+                            conflicts = summary.conflicts,
+                            statusMessage = "Synced ${summary.syncedFiles} files (excluded ${summary.excludedFiles} venv/cache/binaries)"
+                        )
+                    )
+                }
+            }.onFailure { e ->
+                _uiState.update {
+                    it.copy(syncState = it.syncState.copy(isSyncing = false, errorMessage = e.localizedMessage ?: "Project sync failed"))
+                }
+            }
+        }
+    }
+
+    fun pullSettingsFromCloud() {
+        val repo = syncRepository ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(syncState = it.syncState.copy(isSyncing = true, errorMessage = null)) }
+            val res = repo.pullSettings(_uiState.value.settings)
+            res.onSuccess { pulled ->
+                if (pulled != null) {
+                    settingsStore.saveSettings(pulled)
+                    _uiState.update {
+                        it.copy(
+                            settings = pulled,
+                            syncState = it.syncState.copy(isSyncing = false, statusMessage = "Restored settings from cloud")
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(syncState = it.syncState.copy(isSyncing = false, statusMessage = "No cloud settings profile found yet"))
+                    }
+                }
+            }.onFailure { e ->
+                _uiState.update {
+                    it.copy(syncState = it.syncState.copy(isSyncing = false, errorMessage = e.localizedMessage ?: "Failed to restore settings"))
+                }
+            }
+        }
+    }
+
+    fun resolveSyncConflict(conflict: SyncConflict, choice: ConflictResolutionChoice) {
+        val repo = syncRepository ?: return
+        val dir = _uiState.value.activeProjectDir ?: return
+        viewModelScope.launch {
+            val res = repo.resolveConflict(dir, conflict, choice)
+            res.onSuccess {
+                val tree = workspaceRepo.buildLocalTree(dir)
+                _uiState.update { cur ->
+                    cur.copy(
+                        fileTree = tree,
+                        syncState = cur.syncState.copy(
+                            conflicts = cur.syncState.conflicts.filterNot { it.relativePath == conflict.relativePath },
+                            statusMessage = "Resolved ${conflict.relativePath}"
+                        )
+                    )
+                }
+            }.onFailure { e ->
+                _uiState.update { cur ->
+                    cur.copy(syncState = cur.syncState.copy(errorMessage = e.localizedMessage ?: "Conflict resolution failed"))
+                }
+            }
+        }
+    }
+}

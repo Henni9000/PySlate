@@ -1,0 +1,433 @@
+package com.example.editor
+
+import com.example.model.DiagnosticIssue
+import com.example.model.DiagnosticSeverity
+
+data class PythonDocEntry(
+    val symbol: String,
+    val signature: String,
+    val summary: String,
+    val example: String
+)
+
+object PythonDiagnosticsEngine {
+
+    private val stdlibDocs: Map<String, PythonDocEntry> = mapOf(
+        "print" to PythonDocEntry(
+            "print",
+            "print(*objects, sep=' ', end='\\n', file=sys.stdout, flush=False)",
+            "Print objects to the text stream file, separated by sep and followed by end.",
+            "print('Hello', 'PySlate', sep=' | ')"
+        ),
+        "len" to PythonDocEntry(
+            "len",
+            "len(s) -> int",
+            "Return the number of items in a sequence or collection.",
+            "count = len([1, 2, 3])"
+        ),
+        "range" to PythonDocEntry(
+            "range",
+            "range(start, stop[, step]) -> range",
+            "Return an immutable sequence of integers from start (inclusive) to stop (exclusive).",
+            "for i in range(0, 10, 2): print(i)"
+        ),
+        "enumerate" to PythonDocEntry(
+            "enumerate",
+            "enumerate(iterable, start=0) -> iterator",
+            "Yield pairs containing a count and a value yielded by the iterable argument.",
+            "for idx, item in enumerate(items): print(idx, item)"
+        ),
+        "zip" to PythonDocEntry(
+            "zip",
+            "zip(*iterables, strict=False) -> iterator",
+            "Iterate over several iterables in parallel, producing tuples with an item from each one.",
+            "pairs = list(zip(names, scores))"
+        ),
+        "sorted" to PythonDocEntry(
+            "sorted",
+            "sorted(iterable, *, key=None, reverse=False) -> list",
+            "Return a new sorted list from the items in iterable.",
+            "ranked = sorted(users, key=lambda u: u['score'], reverse=True)"
+        ),
+        "sum" to PythonDocEntry(
+            "sum",
+            "sum(iterable, /, start=0)",
+            "Sum start and the items of an iterable from left to right and return the total.",
+            "total = sum(x * x for x in range(5))"
+        ),
+        "map" to PythonDocEntry(
+            "map",
+            "map(function, iterable, ...) -> iterator",
+            "Return an iterator that applies function to every item of iterable, yielding the results.",
+            "doubled = list(map(lambda n: n * 2, nums))"
+        ),
+        "filter" to PythonDocEntry(
+            "filter",
+            "filter(function, iterable) -> iterator",
+            "Construct an iterator from elements of iterable for which function returns true.",
+            "evens = list(filter(lambda n: n % 2 == 0, nums))"
+        ),
+        "open" to PythonDocEntry(
+            "open",
+            "open(file, mode='r', encoding=None) -> file object",
+            "Open file and return a corresponding file object within the workspace.",
+            "with open('data.txt', 'r') as f: content = f.read()"
+        ),
+        "isinstance" to PythonDocEntry(
+            "isinstance",
+            "isinstance(object, classinfo) -> bool",
+            "Return True if the object argument is an instance of classinfo or of a subclass thereof.",
+            "if isinstance(val, (int, float)): process(val)"
+        ),
+        "json.loads" to PythonDocEntry(
+            "json.loads",
+            "json.loads(s) -> Any",
+            "Deserialize a JSON string to a Python object.",
+            "payload = json.loads('{\"ok\": true}')"
+        ),
+        "json.dumps" to PythonDocEntry(
+            "json.dumps",
+            "json.dumps(obj, *, indent=None) -> str",
+            "Serialize obj to a JSON formatted string.",
+            "text = json.dumps({'status': 'ready'}, indent=2)"
+        ),
+        "math.sqrt" to PythonDocEntry(
+            "math.sqrt",
+            "math.sqrt(x) -> float",
+            "Return the square root of x.",
+            "hyp = math.sqrt(a**2 + b**2)"
+        ),
+        "asyncio.run" to PythonDocEntry(
+            "asyncio.run",
+            "asyncio.run(coro) -> T",
+            "Execute the coroutine and return the result, managing the asyncio event loop.",
+            "asyncio.run(main())"
+        )
+    )
+
+    fun getSymbolDocumentation(symbol: String, sourceCode: String = ""): PythonDocEntry? {
+        val clean = symbol.trim()
+        stdlibDocs[clean]?.let { return it }
+        val shortName = clean.substringAfterLast('.')
+        stdlibDocs[shortName]?.let { return it }
+
+        // Look up user-defined function or class docstring inside current source
+        val defRegex = Regex("""(?m)^\s*(?:async\s+)?def\s+${Regex.escape(shortName)}\s*\(([^)]*)\)\s*(?:->\s*([^:]+))?:""")
+        val defMatch = defRegex.find(sourceCode)
+        if (defMatch != null) {
+            val params = defMatch.groupValues[1].trim()
+            val ret = defMatch.groupValues[2].trim().ifBlank { "Any" }
+            val afterHeader = sourceCode.substring(defMatch.range.last + 1)
+            val doc = extractLeadingDocstring(afterHeader) ?: "User-defined function in current file."
+            return PythonDocEntry(
+                symbol = shortName,
+                signature = "def $shortName($params) -> $ret",
+                summary = doc,
+                example = "$shortName(...)"
+            )
+        }
+
+        val classRegex = Regex("""(?m)^\s*class\s+${Regex.escape(shortName)}(?:\(([^)]*)\))?\s*:""")
+        val classMatch = classRegex.find(sourceCode)
+        if (classMatch != null) {
+            val bases = classMatch.groupValues[1].trim()
+            val afterHeader = sourceCode.substring(classMatch.range.last + 1)
+            val doc = extractLeadingDocstring(afterHeader) ?: "User-defined class in current file."
+            return PythonDocEntry(
+                symbol = shortName,
+                signature = if (bases.isEmpty()) "class $shortName" else "class $shortName($bases)",
+                summary = doc,
+                example = "instance = $shortName()"
+            )
+        }
+        return null
+    }
+
+    private fun extractLeadingDocstring(afterColon: String): String? {
+        val docRegex = Regex("""^\s*\n\s*(?:\"\"\"([\s\S]*?)\"\"\"|'''([\s\S]*?)''')""")
+        val match = docRegex.find(afterColon) ?: return null
+        return (match.groupValues[1].ifBlank { match.groupValues[2] }).trim()
+    }
+
+    fun lintPython(filePath: String, source: String, ruffEnabled: Boolean = true): List<DiagnosticIssue> {
+        if (!filePath.endsWith(".py", ignoreCase = true) && !filePath.endsWith(".pyi", ignoreCase = true)) {
+            return emptyList()
+        }
+        val issues = mutableListOf<DiagnosticIssue>()
+        val lines = source.lines()
+
+        // 1. Bracket balance & quote balance check
+        val stack = ArrayDeque<Pair<Char, Int>>()
+        var inTripleQuote: String? = null
+
+        lines.forEachIndexed { idx, rawLine ->
+            val lineNum = idx + 1
+            val trimmed = rawLine.trim()
+
+            // Track triple quotes naively for multi-line strings
+            if (inTripleQuote != null) {
+                if (rawLine.contains(inTripleQuote!!)) {
+                    inTripleQuote = null
+                }
+                return@forEachIndexed
+            }
+            if (trimmed.startsWith("\"\"\"") && trimmed.indexOf("\"\"\"", 3) == -1) {
+                inTripleQuote = "\"\"\""
+                return@forEachIndexed
+            }
+            if (trimmed.startsWith("'''") && trimmed.indexOf("'''", 3) == -1) {
+                inTripleQuote = "'''"
+                return@forEachIndexed
+            }
+
+            // Mixed tabs and spaces
+            if (rawLine.startsWith("\t") || (rawLine.takeWhile { it == ' ' || it == '\t' }.contains('\t'))) {
+                issues.add(
+                    DiagnosticIssue(
+                        filePath = filePath,
+                        line = lineNum,
+                        column = 1,
+                        message = "Tab indentation detected (PEP 8 recommends 4 spaces)",
+                        code = "W191",
+                        severity = DiagnosticSeverity.WARNING
+                    )
+                )
+            }
+
+            // Missing colon on block header
+            val codeWithoutComment = stripCommentOutsideQuotes(trimmed)
+            val headerMatch = Regex("""^(?:async\s+)?(def|class|if|elif|else|for|while|try|except|finally|with)\b.*""").matches(codeWithoutComment)
+            if (headerMatch && !codeWithoutComment.endsWith(":") && !codeWithoutComment.endsWith("\\") && !hasOpenBracketOnLine(codeWithoutComment)) {
+                issues.add(
+                    DiagnosticIssue(
+                        filePath = filePath,
+                        line = lineNum,
+                        column = rawLine.length.coerceAtLeast(1),
+                        message = "Expected ':' at end of block header",
+                        code = "E999",
+                        severity = DiagnosticSeverity.ERROR
+                    )
+                )
+            }
+
+            if (ruffEnabled) {
+                if (Regex("""^except\s*:""").matches(codeWithoutComment)) {
+                    issues.add(
+                        DiagnosticIssue(
+                            filePath = filePath,
+                            line = lineNum,
+                            column = 1,
+                            message = "Bare 'except:' catches BaseException; specify Exception",
+                            code = "E722",
+                            severity = DiagnosticSeverity.WARNING
+                        )
+                    )
+                }
+                if (Regex("""\b(==|!=)\s*(None|True|False)\b""").containsMatchIn(codeWithoutComment)) {
+                    issues.add(
+                        DiagnosticIssue(
+                            filePath = filePath,
+                            line = lineNum,
+                            column = 1,
+                            message = "Use 'is' or 'is not' when comparing to None/True/False",
+                            code = "E711",
+                            severity = DiagnosticSeverity.INFO
+                        )
+                    )
+                }
+                if (rawLine.length > 100) {
+                    issues.add(
+                        DiagnosticIssue(
+                            filePath = filePath,
+                            line = lineNum,
+                            column = 101,
+                            message = "Line exceeds 100 characters (${rawLine.length})",
+                            code = "E501",
+                            severity = DiagnosticSeverity.INFO
+                        )
+                    )
+                }
+            }
+
+            // Bracket stack check outside quotes/comments
+            var inSingle = false
+            var inDouble = false
+            var escaped = false
+            for (cIdx in rawLine.indices) {
+                val ch = rawLine[cIdx]
+                if (escaped) {
+                    escaped = false
+                    continue
+                }
+                if (ch == '\\') {
+                    escaped = true
+                    continue
+                }
+                if (ch == '#' && !inSingle && !inDouble) break
+                if (ch == '\'' && !inDouble) {
+                    inSingle = !inSingle
+                    continue
+                }
+                if (ch == '"' && !inSingle) {
+                    inDouble = !inDouble
+                    continue
+                }
+                if (!inSingle && !inDouble) {
+                    when (ch) {
+                        '(', '[', '{' -> stack.addLast(ch to lineNum)
+                        ')', ']', '}' -> {
+                            val expectedOpen = when (ch) {
+                                ')' -> '('
+                                ']' -> '['
+                                else -> '{'
+                            }
+                            if (stack.isEmpty() || stack.last().first != expectedOpen) {
+                                issues.add(
+                                    DiagnosticIssue(
+                                        filePath = filePath,
+                                        line = lineNum,
+                                        column = cIdx + 1,
+                                        message = "Unmatched closing '$ch'",
+                                        code = "E999",
+                                        severity = DiagnosticSeverity.ERROR
+                                    )
+                                )
+                            } else {
+                                stack.removeLast()
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (inSingle || inDouble) {
+                issues.add(
+                    DiagnosticIssue(
+                        filePath = filePath,
+                        line = lineNum,
+                        column = rawLine.length.coerceAtLeast(1),
+                        message = "Unterminated string literal",
+                        code = "E999",
+                        severity = DiagnosticSeverity.ERROR
+                    )
+                )
+            }
+        }
+
+        while (stack.isNotEmpty()) {
+            val (openChar, openLine) = stack.removeLast()
+            issues.add(
+                DiagnosticIssue(
+                    filePath = filePath,
+                    line = openLine,
+                    column = 1,
+                    message = "Unclosed '$openChar'",
+                    code = "E999",
+                    severity = DiagnosticSeverity.ERROR
+                )
+            )
+        }
+
+        // Unused import hints (Ruff F401 style)
+        if (ruffEnabled) {
+            val importRegex = Regex("""^(?:import\s+([a-zA-Z_]\w*)(?:\s+as\s+([a-zA-Z_]\w*))?|from\s+\S+\s+import\s+([a-zA-Z_]\w*)(?:\s+as\s+([a-zA-Z_]\w*))?)""")
+            lines.forEachIndexed { idx, line ->
+                val trimmed = line.trim()
+                val match = importRegex.find(trimmed) ?: return@forEachIndexed
+                val symbol = match.groupValues[2].ifBlank {
+                    match.groupValues[1].ifBlank {
+                        match.groupValues[4].ifBlank { match.groupValues[3] }
+                    }
+                }
+                if (symbol.isNotBlank() && !symbol.startsWith("_")) {
+                    val remainingText = lines.filterIndexed { i, _ -> i != idx }.joinToString("\n")
+                    if (!Regex("""\b${Regex.escape(symbol)}\b""").containsMatchIn(remainingText)) {
+                        issues.add(
+                            DiagnosticIssue(
+                                filePath = filePath,
+                                line = idx + 1,
+                                column = 1,
+                                message = "'$symbol' imported but unused",
+                                code = "F401",
+                                severity = DiagnosticSeverity.WARNING
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        return issues.sortedWith(compareBy({ it.severity.ordinal }, { it.line }))
+    }
+
+    fun formatPythonCode(source: String, tabWidth: Int = 4): String {
+        val spaces = " ".repeat(tabWidth.coerceIn(2, 8))
+        val rawLines = source.replace("\r\n", "\n").lines()
+        val formatted = mutableListOf<String>()
+        var blankRun = 0
+
+        for (rawLine in rawLines) {
+            val normalizedIndent = buildString {
+                var i = 0
+                while (i < rawLine.length && (rawLine[i] == ' ' || rawLine[i] == '\t')) {
+                    if (rawLine[i] == '\t') append(spaces) else append(' ')
+                    i++
+                }
+                append(rawLine.substring(i).trimEnd())
+            }
+            if (normalizedIndent.isBlank()) {
+                blankRun++
+                if (blankRun <= 2) formatted.add("")
+            } else {
+                blankRun = 0
+                val isTopLevelDef = Regex("""^(?:def |class |async def )""").containsMatchIn(normalizedIndent)
+                if (isTopLevelDef && formatted.isNotEmpty() && formatted.last().isNotBlank()) {
+                    // PEP 8: ensure clean separation before top-level definitions
+                    formatted.add("")
+                }
+                formatted.add(normalizedIndent)
+            }
+        }
+        while (formatted.isNotEmpty() && formatted.last().isBlank()) {
+            formatted.removeAt(formatted.lastIndex)
+        }
+        return if (formatted.isEmpty()) "" else formatted.joinToString("\n") + "\n"
+    }
+
+    fun extractSymbols(source: String): List<String> {
+        val symbols = linkedSetOf<String>()
+        val defRegex = Regex("""(?m)^\s*(?:async\s+)?(?:def|class)\s+([a-zA-Z_]\w*)""")
+        val varRegex = Regex("""(?m)^([a-zA-Z_]\w*)\s*=""")
+        val importRegex = Regex("""(?m)^(?:import|from\s+\S+\s+import)\s+([a-zA-Z_]\w*)""")
+        defRegex.findAll(source).forEach { symbols.add(it.groupValues[1]) }
+        varRegex.findAll(source).forEach { symbols.add(it.groupValues[1]) }
+        importRegex.findAll(source).forEach { symbols.add(it.groupValues[1]) }
+        return symbols.toList()
+    }
+
+    private fun stripCommentOutsideQuotes(line: String): String {
+        var inS = false
+        var inD = false
+        var esc = false
+        for (i in line.indices) {
+            val c = line[i]
+            if (esc) { esc = false; continue }
+            if (c == '\\') { esc = true; continue }
+            if (c == '\'' && !inD) inS = !inS
+            else if (c == '"' && !inS) inD = !inD
+            else if (c == '#' && !inS && !inD) return line.substring(0, i).trimEnd()
+        }
+        return line
+    }
+
+    private fun hasOpenBracketOnLine(line: String): Boolean {
+        var balance = 0
+        for (c in line) {
+            when (c) {
+                '(', '[', '{' -> balance++
+                ')', ']', '}' -> balance--
+            }
+        }
+        return balance > 0
+    }
+}

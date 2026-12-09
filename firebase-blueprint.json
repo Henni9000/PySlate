@@ -1,0 +1,111 @@
+{
+  "entities": {
+    "CloudUserSettings": {
+      "title": "CloudUserSettings",
+      "description": "Synced PySlate IDE editor, toolbar, and linting preferences for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of owner" },
+        "fontSizeSp": { "type": "integer", "description": "Editor font size in sp" },
+        "tabWidth": { "type": "integer", "description": "Spaces per indent level" },
+        "softWrap": { "type": "boolean", "description": "Wrap long lines in editor" },
+        "showLineNumbers": { "type": "boolean", "description": "Show editor line number gutter" },
+        "autoIndent": { "type": "boolean", "description": "Auto-indent Python blocks on newline" },
+        "autoCloseBrackets": { "type": "boolean", "description": "Auto-pair brackets and quotes" },
+        "formatOnSave": { "type": "boolean", "description": "Format Python files on save" },
+        "realTimeLinting": { "type": "boolean", "description": "Enable live PEP 8 and syntax diagnostics" },
+        "ligaturesEnabled": { "type": "boolean", "description": "Enable monospace ligatures" },
+        "autoInstallMissingImports": { "type": "boolean", "description": "Auto-install missing PyPI modules" },
+        "toolbarKeyIds": { "type": "array", "description": "Ordered toolbar key identifiers" },
+        "syntaxThemeId": { "type": "string", "description": "Active syntax highlighting theme preset ID" },
+        "customSyntaxSpec": { "type": "string", "description": "Custom token color overrides spec" },
+        "accentColorHex": { "type": "string", "description": "Custom UI accent hex color" },
+        "showIndentGuides": { "type": "boolean", "description": "Display vertical indent guide lines" },
+        "showWhitespace": { "type": "boolean", "description": "Display whitespace markers in editor" },
+        "boldKeywords": { "type": "boolean", "description": "Render Python keywords in bold weight" },
+        "italicComments": { "type": "boolean", "description": "Render Python comments in italic style" },
+        "autoSaveEnabled": { "type": "boolean", "description": "Auto-save modified files after typing pause" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": [
+        "userId",
+        "fontSizeSp",
+        "tabWidth",
+        "softWrap",
+        "showLineNumbers",
+        "autoIndent",
+        "autoCloseBrackets",
+        "formatOnSave",
+        "realTimeLinting",
+        "ligaturesEnabled",
+        "autoInstallMissingImports",
+        "toolbarKeyIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudProject": {
+      "title": "CloudProject",
+      "description": "Python workspace metadata synced to Firestore (excluding venvs and binaries).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of owner" },
+        "name": { "type": "string", "description": "Workspace project name" },
+        "pythonVersion": { "type": "string", "description": "Python runtime version" },
+        "gitRemoteUrl": { "type": "string", "description": "Optional Git remote URL" },
+        "fileCount": { "type": "integer", "description": "Number of synced source/manifest files" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": [
+        "userId",
+        "name",
+        "pythonVersion",
+        "gitRemoteUrl",
+        "fileCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudProjectFile": {
+      "title": "CloudProjectFile",
+      "description": "Individual source code or manifest file synced under a user project.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of owner" },
+        "projectId": { "type": "string", "description": "Parent project document ID" },
+        "relativePath": { "type": "string", "description": "Relative file path inside workspace" },
+        "content": { "type": "string", "description": "Text source content" },
+        "sha256Hash": { "type": "string", "description": "SHA-256 hash of content for conflict detection" },
+        "isManifest": { "type": "boolean", "description": "Whether file is requirements.txt or pyproject.toml" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": [
+        "userId",
+        "projectId",
+        "relativePath",
+        "content",
+        "sha256Hash",
+        "isManifest",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/CloudUserSettings" },
+      "description": "User-isolated PySlate IDE preferences."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/CloudProject" },
+      "description": "User-isolated Python workspace metadata."
+    },
+    "/users/{userId}/projects/{projectId}/files/{fileId}": {
+      "schema": { "$ref": "#/entities/CloudProjectFile" },
+      "description": "Source files and dependency manifests belonging to a user project."
+    }
+  }
+}

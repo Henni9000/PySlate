@@ -1,0 +1,149 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserSettings(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.fontSizeSp is int && data.fontSizeSp >= 10 && data.fontSizeSp <= 24 &&
+             data.tabWidth is int && data.tabWidth >= 2 && data.tabWidth <= 8 &&
+             data.softWrap is bool &&
+             data.showLineNumbers is bool &&
+             data.autoIndent is bool &&
+             data.autoCloseBrackets is bool &&
+             data.formatOnSave is bool &&
+             data.realTimeLinting is bool &&
+             data.ligaturesEnabled is bool &&
+             data.autoInstallMissingImports is bool &&
+             data.toolbarKeyIds is list && data.toolbarKeyIds.size() <= 24 &&
+             (data.toolbarKeyIds.size() == 0 || data.toolbarKeyIds[0] is string) &&
+             (!('syntaxThemeId' in data) || (data.syntaxThemeId is string && data.syntaxThemeId.size() <= 40)) &&
+             (!('customSyntaxSpec' in data) || (data.customSyntaxSpec is string && data.customSyntaxSpec.size() <= 512)) &&
+             (!('accentColorHex' in data) || (data.accentColorHex is string && data.accentColorHex.size() <= 16)) &&
+             (!('showIndentGuides' in data) || data.showIndentGuides is bool) &&
+             (!('showWhitespace' in data) || data.showWhitespace is bool) &&
+             (!('boldKeywords' in data) || data.boldKeywords is bool) &&
+             (!('italicComments' in data) || data.italicComments is bool) &&
+             (!('autoSaveEnabled' in data) || data.autoSaveEnabled is bool);
+    }
+
+    function isValidCloudProject(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.pythonVersion is string && data.pythonVersion.size() >= 1 && data.pythonVersion.size() <= 32 &&
+             data.gitRemoteUrl is string && data.gitRemoteUrl.size() <= 300 &&
+             data.fileCount is int && data.fileCount >= 0 && data.fileCount <= 5000;
+    }
+
+    function isValidCloudProjectFile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.projectId is string && data.projectId.size() >= 1 && data.projectId.size() <= 128 &&
+             data.relativePath is string && data.relativePath.size() >= 1 && data.relativePath.size() <= 300 &&
+             data.content is string && data.content.size() <= 300000 &&
+             data.sha256Hash is string && data.sha256Hash.size() >= 1 && data.sha256Hash.size() <= 128 &&
+             data.isManifest is bool;
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(settingId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(settingId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'fontSizeSp', 'tabWidth', 'softWrap', 'showLineNumbers',
+                         'autoIndent', 'autoCloseBrackets', 'formatOnSave', 'realTimeLinting',
+                         'ligaturesEnabled', 'autoInstallMissingImports', 'toolbarKeyIds',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'fontSizeSp', 'tabWidth', 'softWrap', 'showLineNumbers',
+                         'autoIndent', 'autoCloseBrackets', 'formatOnSave', 'realTimeLinting',
+                         'ligaturesEnabled', 'autoInstallMissingImports', 'toolbarKeyIds',
+                         'syntaxThemeId', 'customSyntaxSpec', 'accentColorHex',
+                         'showIndentGuides', 'showWhitespace', 'boldKeywords', 'italicComments',
+                         'autoSaveEnabled', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidUserSettings(incoming());
+      allow update: if isOwner(userId) && isValidId(userId) && isValidId(settingId) &&
+                       isValidUserSettings(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'fontSizeSp', 'tabWidth', 'softWrap', 'showLineNumbers',
+                         'autoIndent', 'autoCloseBrackets', 'formatOnSave', 'realTimeLinting',
+                         'ligaturesEnabled', 'autoInstallMissingImports', 'toolbarKeyIds',
+                         'syntaxThemeId', 'customSyntaxSpec', 'accentColorHex',
+                         'showIndentGuides', 'showWhitespace', 'boldKeywords', 'italicComments',
+                         'autoSaveEnabled', 'updatedAt'
+                       ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(settingId);
+    }
+
+    match /users/{userId}/projects/{projectId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(projectId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(projectId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'name', 'pythonVersion', 'gitRemoteUrl', 'fileCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'pythonVersion', 'gitRemoteUrl', 'fileCount', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidCloudProject(incoming());
+      allow update: if isOwner(userId) && isValidId(userId) && isValidId(projectId) &&
+                       isValidCloudProject(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'pythonVersion', 'gitRemoteUrl', 'fileCount', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(projectId);
+
+      match /files/{fileId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(fileId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(fileId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().projectId == projectId &&
+                         incoming().keys().hasAll(['userId', 'projectId', 'relativePath', 'content', 'sha256Hash', 'isManifest', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'projectId', 'relativePath', 'content', 'sha256Hash', 'isManifest', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidCloudProjectFile(incoming()) &&
+                         exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId));
+        allow update: if isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(fileId) &&
+                         isValidCloudProjectFile(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().projectId == existing().projectId &&
+                         incoming().relativePath == existing().relativePath &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['content', 'sha256Hash', 'isManifest', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(fileId);
+      }
+    }
+  }
+}

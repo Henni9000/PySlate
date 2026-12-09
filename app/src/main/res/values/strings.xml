@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">PySlate</string>
+    <string name="tagline">Minimalist Python IDE for Android</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="continue_local">Continue locally</string>
+    <string name="run_script">Run</string>
+    <string name="debug_script">Debug</string>
+    <string name="run_background">Run in background</string>
+    <string name="stop_script">Stop</string>
+    <string name="sync_now">Sync Now</string>
+    <string name="open_external_folder">Open SAF Folder</string>
+    <string name="fg_channel_name">PySlate Background Execution</string>
+    <string name="fg_channel_desc">Notifications for long-running Python scripts and local servers</string>
+</resources>
