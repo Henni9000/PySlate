@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.FormatAlignLeft
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Save
@@ -88,12 +89,21 @@ class EditorBridge {
     private var suppressContentCallback = false
     private var manualSoftInputOverride: Boolean? = null
 
-    fun applyToolbarAction(actionType: ToolbarActionType, textToInsert: String, tabWidth: Int) {
+    fun applyToolbarAction(
+        actionType: ToolbarActionType,
+        textToInsert: String,
+        tabWidth: Int,
+        commentShortcutAtLineStart: Boolean = true
+    ) {
         val editor = editorRef ?: return
         val cursor = editor.cursor
         when (actionType) {
             ToolbarActionType.INSERT -> {
-                editor.insertText(textToInsert, textToInsert.length)
+                if (textToInsert == "#" && commentShortcutAtLineStart) {
+                    toggleLineStartComments(editor)
+                } else {
+                    editor.insertText(textToInsert, textToInsert.length)
+                }
             }
             ToolbarActionType.PAIR -> {
                 val left = textToInsert.take(1)
@@ -119,10 +129,71 @@ class EditorBridge {
                     editor.text.delete(line, 0, line, removeCount)
                 }
             }
+            ToolbarActionType.DUPLICATE_LINE -> {
+                val line = cursor.leftLine
+                val lineText = editor.text.getLineString(line)
+                val lineLen = editor.text.getColumnCount(line)
+                editor.text.insert(line, lineLen, "\n$lineText")
+                val targetCol = cursor.leftColumn.coerceAtMost(lineText.length)
+                editor.setSelection(line + 1, targetCol, true)
+            }
+            ToolbarActionType.DELETE_LINE -> {
+                val line = cursor.leftLine
+                val lineCount = editor.text.lineCount
+                when {
+                    lineCount <= 1 -> {
+                        val len = editor.text.getColumnCount(0)
+                        if (len > 0) editor.text.delete(0, 0, 0, len)
+                    }
+                    line < lineCount - 1 -> {
+                        editor.text.delete(line, 0, line + 1, 0)
+                    }
+                    else -> {
+                        val prevLen = editor.text.getColumnCount(line - 1)
+                        val curLen = editor.text.getColumnCount(line)
+                        editor.text.delete(line - 1, prevLen, line, curLen)
+                    }
+                }
+            }
             ToolbarActionType.MOVE_LEFT -> editor.moveSelection(SelectionMovement.LEFT)
             ToolbarActionType.MOVE_RIGHT -> editor.moveSelection(SelectionMovement.RIGHT)
             ToolbarActionType.MOVE_UP -> editor.moveSelection(SelectionMovement.UP)
             ToolbarActionType.MOVE_DOWN -> editor.moveSelection(SelectionMovement.DOWN)
+        }
+    }
+
+    private fun toggleLineStartComments(editor: CodeEditor) {
+        val cursor = editor.cursor
+        val startLine = cursor.leftLine
+        val rawEndLine = cursor.rightLine
+        val endLine = if (cursor.isSelected && cursor.rightColumn == 0 && rawEndLine > startLine) {
+            rawEndLine - 1
+        } else {
+            rawEndLine
+        }
+        val lineIndices = (startLine..endLine).toList()
+        val nonBlank = lineIndices.filter { editor.text.getLineString(it).isNotBlank() }
+        val targetLines = nonBlank.ifEmpty { lineIndices }
+        val shouldUncomment = targetLines.all { idx ->
+            editor.text.getLineString(idx).startsWith("#")
+        }
+
+        if (shouldUncomment) {
+            for (idx in targetLines) {
+                val str = editor.text.getLineString(idx)
+                val removeLen = when {
+                    str.startsWith("# ") -> 2
+                    str.startsWith("#") -> 1
+                    else -> 0
+                }
+                if (removeLen > 0) {
+                    editor.text.delete(idx, 0, idx, removeLen)
+                }
+            }
+        } else {
+            for (idx in targetLines) {
+                editor.text.insert(idx, 0, "# ")
+            }
         }
     }
 
@@ -221,6 +292,7 @@ fun SoraEditorView(
     tab: EditorTab,
     settings: IdeSettings,
     diagnostics: List<DiagnosticIssue>,
+    missingAutoImports: List<String> = emptyList(),
     pausedLine: Int?,
     installedPackageNames: List<String>,
     bridge: EditorBridge,
@@ -228,6 +300,7 @@ fun SoraEditorView(
     onCursorMoved: (Int, Int) -> Unit,
     onToggleBreakpoint: (Int) -> Unit,
     onInspectDocs: (String) -> Unit,
+    onAutoAddImports: () -> Unit = {},
     onFormatCode: () -> Unit,
     onSaveFile: () -> Unit,
     modifier: Modifier = Modifier
@@ -403,6 +476,26 @@ fun SoraEditorView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                if (missingAutoImports.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(accent.copy(alpha = 0.16f))
+                            .clickable(onClick = onAutoAddImports)
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                            .testTag("auto_import_chip"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Outlined.AutoFixHigh, contentDescription = "Add missing imports", tint = accent, modifier = Modifier.size(13.dp))
+                        Text(
+                            text = "+import (${missingAutoImports.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
                 EditorActionIcon(
                     icon = Icons.AutoMirrored.Outlined.Undo,
                     contentDescription = "Undo",

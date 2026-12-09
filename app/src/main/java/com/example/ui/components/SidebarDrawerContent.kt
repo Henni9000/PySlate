@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -31,11 +32,14 @@ import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.MergeType
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,6 +87,8 @@ fun SidebarDrawerContent(
     onRequestNewFile: () -> Unit,
     onRequestNewFolder: () -> Unit,
     onRequestNewProject: () -> Unit,
+    onRefreshFiles: () -> Unit,
+    onCreateTemplate: (String) -> Unit,
     onSwitchProject: (String) -> Unit,
     onOpenSafFolder: () -> Unit,
     onRequestRenameNode: (WorkspaceFileNode) -> Unit,
@@ -168,6 +174,8 @@ fun SidebarDrawerContent(
                     onRequestNewFile = onRequestNewFile,
                     onRequestNewFolder = onRequestNewFolder,
                     onRequestNewProject = onRequestNewProject,
+                    onRefreshFiles = onRefreshFiles,
+                    onCreateTemplate = onCreateTemplate,
                     onSwitchProject = onSwitchProject,
                     onOpenSafFolder = onOpenSafFolder,
                     onRequestRenameNode = onRequestRenameNode,
@@ -236,11 +244,16 @@ private fun FilesPanel(
     onRequestNewFile: () -> Unit,
     onRequestNewFolder: () -> Unit,
     onRequestNewProject: () -> Unit,
+    onRefreshFiles: () -> Unit,
+    onCreateTemplate: (String) -> Unit,
     onSwitchProject: (String) -> Unit,
     onOpenSafFolder: () -> Unit,
     onRequestRenameNode: (WorkspaceFileNode) -> Unit,
     onDeleteNode: (WorkspaceFileNode) -> Unit
 ) {
+    var templateMenuExpanded by remember { mutableStateOf(false) }
+    val accent = MaterialTheme.colorScheme.primary
+
     Column(modifier = Modifier.fillMaxSize()) {
         // Project switcher pills
         Row(
@@ -257,11 +270,10 @@ private fun FilesPanel(
                     style = MaterialTheme.typography.labelSmall,
                     color = if (active) MaterialTheme.colorScheme.onPrimary else SlateLightGray,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (active) MaterialTheme.colorScheme.primary else SlateSurfaceContainer)
-                        .border(1.dp, if (active) MaterialTheme.colorScheme.primary else SlateBorder, RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (active) accent else SlateSurfaceContainer)
                         .clickable { onSwitchProject(proj) }
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
         }
@@ -297,29 +309,98 @@ private fun FilesPanel(
 
         Spacer(Modifier.height(6.dp))
 
-        OutlinedButton(
-            onClick = onRequestNewProject,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(38.dp)
-                .testTag("new_project_button"),
-            shape = RoundedCornerShape(8.dp),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = SlateWhite)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("+ New Workspace", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(SlateSurfaceContainer)
+                    .clickable(onClick = onRequestNewProject)
+                    .padding(horizontal = 10.dp)
+                    .testTag("new_project_button"),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("+ Workspace", style = MaterialTheme.typography.labelLarge, color = SlateWhite)
+            }
+
+            Box {
+                Row(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(accent.copy(alpha = 0.14f))
+                        .clickable { templateMenuExpanded = true }
+                        .padding(horizontal = 10.dp)
+                        .testTag("template_menu_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = "New template",
+                        tint = accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text("Templates", style = MaterialTheme.typography.labelMedium, color = accent)
+                }
+
+                DropdownMenu(
+                    expanded = templateMenuExpanded,
+                    onDismissRequest = { templateMenuExpanded = false },
+                    containerColor = SlateSurfaceContainer
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Pygame Bounce Game", color = SlateWhite) },
+                        onClick = { templateMenuExpanded = false; onCreateTemplate("pygame_demo") }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Pillow Image Art", color = SlateWhite) },
+                        onClick = { templateMenuExpanded = false; onCreateTemplate("pillow_art") }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("CSV Report Export", color = SlateWhite) },
+                        onClick = { templateMenuExpanded = false; onCreateTemplate("csv_export") }
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onRefreshFiles,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(SlateSurfaceContainer)
+                    .testTag("refresh_files_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = "Refresh workspace files",
+                    tint = SlateLightGray,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
 
         Spacer(Modifier.height(10.dp))
-        HorizontalDivider(color = SlateBorder)
+        HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
         Spacer(Modifier.height(8.dp))
 
         val flattened = remember(state.fileTree) { flattenTree(state.fileTree, 0) }
         LazyColumn(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             items(flattened, key = { it.first.relativePath }) { (node, depth) ->
                 val isSelected = state.activeTab?.relativePath == node.relativePath
+                val isImage = !node.isDirectory && listOf(".png", ".jpg", ".jpeg", ".webp", ".bmp").any {
+                    node.name.lowercase().endsWith(it)
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -330,9 +411,17 @@ private fun FilesPanel(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = if (node.isDirectory) Icons.Outlined.Folder else Icons.AutoMirrored.Outlined.InsertDriveFile,
+                        imageVector = when {
+                            node.isDirectory -> Icons.Outlined.Folder
+                            isImage -> Icons.Outlined.Image
+                            else -> Icons.AutoMirrored.Outlined.InsertDriveFile
+                        },
                         contentDescription = null,
-                        tint = if (node.isDirectory) SlateLightGray else SlateMutedGray,
+                        tint = when {
+                            isImage -> accent
+                            node.isDirectory -> SlateLightGray
+                            else -> SlateMutedGray
+                        },
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(8.dp))
@@ -347,24 +436,24 @@ private fun FilesPanel(
                     if (!node.isSafUri) {
                         IconButton(
                             onClick = { onRequestRenameNode(node) },
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(28.dp)
                         ) {
                             Icon(
                                 Icons.Outlined.DriveFileRenameOutline,
                                 contentDescription = "Rename ${node.name}",
                                 tint = SlateDimGray,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                         IconButton(
                             onClick = { onDeleteNode(node) },
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(28.dp)
                         ) {
                             Icon(
                                 Icons.Outlined.DeleteOutline,
                                 contentDescription = "Delete ${node.name}",
                                 tint = SlateDimGray,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                     }
@@ -438,11 +527,10 @@ private fun EnvironmentsPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 3.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(if (isSelected) accent.copy(alpha = 0.14f) else SlateSurfaceContainer)
-                        .border(1.dp, if (isSelected) accent else SlateBorder, RoundedCornerShape(8.dp))
                         .clickable { onSwitchEnvironment(env.id) }
-                        .padding(10.dp),
+                        .padding(11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -495,7 +583,7 @@ private fun EnvironmentsPanel(
         }
 
         item {
-            HorizontalDivider(color = SlateBorder)
+            HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
             Spacer(Modifier.height(4.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -510,9 +598,8 @@ private fun EnvironmentsPanel(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .background(SlateSurfaceContainer)
-                        .border(1.dp, SlateBorder, RoundedCornerShape(6.dp))
                         .clickable(onClick = onExportRequirements)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
                 )
             }
             Spacer(Modifier.height(6.dp))
@@ -748,11 +835,10 @@ private fun GitPanel(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(if (selected) SlateSurfaceHigh else SlateSurfaceContainer)
-                        .border(1.dp, if (selected) SlateWhite else SlateBorder, RoundedCornerShape(8.dp))
                         .clickable { onSelectGitDiff(ch.path) }
-                        .padding(8.dp)
+                        .padding(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),

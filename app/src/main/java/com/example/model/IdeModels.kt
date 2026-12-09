@@ -195,7 +195,9 @@ enum class ToolbarActionType {
     MOVE_LEFT,
     MOVE_RIGHT,
     MOVE_UP,
-    MOVE_DOWN
+    MOVE_DOWN,
+    DUPLICATE_LINE,
+    DELETE_LINE
 }
 
 data class SyntaxColorPalette(
@@ -403,6 +405,7 @@ data class IdeSettings(
     val italicComments: Boolean = true,
     val autoIndent: Boolean = true,
     val autoCloseBrackets: Boolean = true,
+    val commentShortcutAtLineStart: Boolean = true,
     val autoSaveEnabled: Boolean = false,
     val formatOnSave: Boolean = false,
     val realTimeLinting: Boolean = true,
@@ -428,6 +431,7 @@ data class IdeSettings(
 val DEFAULT_TOOLBAR_KEYS: List<CodingToolbarKey> = listOf(
     CodingToolbarKey("tab", "TAB", "    ", ToolbarActionType.INDENT),
     CodingToolbarKey("outdent", "<-|", "", ToolbarActionType.OUTDENT),
+    CodingToolbarKey("hash", "#", "#", ToolbarActionType.INSERT),
     CodingToolbarKey("parens", "()", "()", ToolbarActionType.PAIR),
     CodingToolbarKey("brackets", "[]", "[]", ToolbarActionType.PAIR),
     CodingToolbarKey("braces", "{}", "{}", ToolbarActionType.PAIR),
@@ -436,8 +440,9 @@ val DEFAULT_TOOLBAR_KEYS: List<CodingToolbarKey> = listOf(
     CodingToolbarKey("dquote", "\"\"", "\"\"", ToolbarActionType.PAIR),
     CodingToolbarKey("squote", "''", "''", ToolbarActionType.PAIR),
     CodingToolbarKey("equals", "=", "=", ToolbarActionType.INSERT),
-    CodingToolbarKey("hash", "#", "#", ToolbarActionType.INSERT),
     CodingToolbarKey("arrow", "->", " -> ", ToolbarActionType.INSERT),
+    CodingToolbarKey("dup", "DUP", "", ToolbarActionType.DUPLICATE_LINE),
+    CodingToolbarKey("del_line", "DEL", "", ToolbarActionType.DELETE_LINE),
     CodingToolbarKey("left", "<", "", ToolbarActionType.MOVE_LEFT),
     CodingToolbarKey("right", ">", "", ToolbarActionType.MOVE_RIGHT),
     CodingToolbarKey("up", "^", "", ToolbarActionType.MOVE_UP),

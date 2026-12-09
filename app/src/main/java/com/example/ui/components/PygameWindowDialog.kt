@@ -1,0 +1,401 @@
+package com.example.ui.components
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Gamepad
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.runtime.PygameFrameState
+import com.example.runtime.PygameSession
+import com.example.runtime.renderSurfaceOpsOnCanvas
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.SlateBg
+import com.example.ui.theme.SlateBorder
+import com.example.ui.theme.SlateLightGray
+import com.example.ui.theme.SlateMutedGray
+import com.example.ui.theme.SlateSurface
+import com.example.ui.theme.SlateSurfaceContainer
+import com.example.ui.theme.SlateSurfaceHigh
+import com.example.ui.theme.SlateWhite
+import java.io.File
+import kotlin.math.roundToInt
+
+@Composable
+fun PygameWindowDialog(
+    frameState: PygameFrameState,
+    onTouchEvent: (Long, Float, Float) -> Unit,
+    onKeyEvent: (Long, Boolean) -> Unit,
+    onSaveSnapshot: () -> Unit,
+    onCloseWindow: () -> Unit
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    var showGamepad by remember { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = onCloseWindow,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .widthIn(max = 680.dp)
+                .testTag("pygame_window_dialog"),
+            shape = RoundedCornerShape(16.dp),
+            color = SlateSurface
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Clean Window Title Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(accent)
+                        )
+                        Text(
+                            text = frameState.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = SlateWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (frameState.fps > 0f) {
+                            Text(
+                                text = "${frameState.fps.roundToInt()} fps",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = SlateMutedGray
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(
+                            onClick = { showGamepad = !showGamepad },
+                            modifier = Modifier.size(38.dp).testTag("pygame_gamepad_toggle")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Gamepad,
+                                contentDescription = "Toggle virtual controls",
+                                tint = if (showGamepad) accent else SlateMutedGray,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onSaveSnapshot,
+                            modifier = Modifier.size(38.dp).testTag("pygame_snapshot_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CameraAlt,
+                                contentDescription = "Save PNG snapshot to workspace",
+                                tint = SlateLightGray,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onCloseWindow,
+                            modifier = Modifier.size(38.dp).testTag("pygame_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Close Pygame window",
+                                tint = SlateWhite,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
+
+                // Interactive Pygame Viewport Canvas
+                val aspect = (frameState.width.toFloat() / frameState.height.coerceAtLeast(1).toFloat())
+                    .coerceIn(0.45f, 2.2f)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black)
+                        .padding(8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(aspect)
+                            .heightIn(max = 460.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .pointerInput(frameState.width, frameState.height) {
+                                detectTapGestures(
+                                    onPress = { offset ->
+                                        val sx = (offset.x / size.width.coerceAtLeast(1)) * frameState.width
+                                        val sy = (offset.y / size.height.coerceAtLeast(1)) * frameState.height
+                                        onTouchEvent(PygameSession.MOUSEBUTTONDOWN, sx, sy)
+                                        tryAwaitRelease()
+                                        onTouchEvent(PygameSession.MOUSEBUTTONUP, sx, sy)
+                                    }
+                                )
+                            }
+                            .pointerInput(frameState.width, frameState.height) {
+                                detectDragGestures(
+                                    onDragStart = { offset ->
+                                        val sx = (offset.x / size.width.coerceAtLeast(1)) * frameState.width
+                                        val sy = (offset.y / size.height.coerceAtLeast(1)) * frameState.height
+                                        onTouchEvent(PygameSession.MOUSEBUTTONDOWN, sx, sy)
+                                    },
+                                    onDrag = { change, _ ->
+                                        change.consume()
+                                        val sx = (change.position.x / size.width.coerceAtLeast(1)) * frameState.width
+                                        val sy = (change.position.y / size.height.coerceAtLeast(1)) * frameState.height
+                                        onTouchEvent(PygameSession.MOUSEMOTION, sx, sy)
+                                    },
+                                    onDragEnd = {
+                                        onTouchEvent(PygameSession.MOUSEBUTTONUP, 0f, 0f)
+                                    }
+                                )
+                            }
+                    ) {
+                        val sx = size.width / frameState.width.coerceAtLeast(1).toFloat()
+                        val sy = size.height / frameState.height.coerceAtLeast(1).toFloat()
+                        drawIntoCanvas { canvas ->
+                            val nc = canvas.nativeCanvas
+                            nc.save()
+                            nc.scale(sx, sy)
+                            renderSurfaceOpsOnCanvas(nc, frameState.bgColorArgb, frameState.ops)
+                            nc.restore()
+                        }
+                    }
+                }
+
+                if (showGamepad) {
+                    HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SlateBg)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            VirtualKeyButton(
+                                label = null,
+                                icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                contentDescription = "Left Arrow"
+                            ) { down -> onKeyEvent(PygameSession.K_LEFT, down) }
+                            VirtualKeyButton(
+                                label = null,
+                                icon = Icons.Outlined.KeyboardArrowUp,
+                                contentDescription = "Up Arrow"
+                            ) { down -> onKeyEvent(PygameSession.K_UP, down) }
+                            VirtualKeyButton(
+                                label = null,
+                                icon = Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = "Down Arrow"
+                            ) { down -> onKeyEvent(PygameSession.K_DOWN, down) }
+                            VirtualKeyButton(
+                                label = null,
+                                icon = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = "Right Arrow"
+                            ) { down -> onKeyEvent(PygameSession.K_RIGHT, down) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            VirtualKeyButton(label = "SPACE", icon = null, contentDescription = "Space") { down ->
+                                onKeyEvent(PygameSession.K_SPACE, down)
+                            }
+                            VirtualKeyButton(label = "ESC", icon = null, contentDescription = "Escape") { down ->
+                                onKeyEvent(PygameSession.K_ESCAPE, down)
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${frameState.width}×${frameState.height} · Touch canvas or toggle gamepad",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateMutedGray
+                        )
+                        Text(
+                            text = "Stop",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onCloseWindow)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VirtualKeyButton(
+    label: String?,
+    icon: androidx.compose.ui.graphics.vector.ImageVector?,
+    contentDescription: String,
+    onStateChange: (Boolean) -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .height(42.dp)
+            .widthIn(min = 42.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(SlateSurfaceHigh)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        onStateChange(true)
+                        tryAwaitRelease()
+                        onStateChange(false)
+                    }
+                )
+            }
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = contentDescription, tint = SlateWhite, modifier = Modifier.size(20.dp))
+        } else if (label != null) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = SlateWhite)
+        }
+    }
+}
+
+@Composable
+fun ImagePreviewDialog(
+    imageFile: File,
+    onDismiss: () -> Unit
+) {
+    val bitmap = remember(imageFile.absolutePath, imageFile.lastModified()) {
+        runCatching { BitmapFactory.decodeFile(imageFile.absolutePath) }.getOrNull()
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp)
+                .testTag("image_preview_dialog"),
+            shape = RoundedCornerShape(16.dp),
+            color = SlateSurface
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(imageFile.name, style = MaterialTheme.typography.titleSmall, color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (bitmap != null) {
+                            Text(
+                                "${bitmap.width}×${bitmap.height} · ${imageFile.length() / 1024} KB",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateMutedGray
+                            )
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close preview", tint = SlateWhite)
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 200.dp, max = 440.dp)
+                        .background(SlateSurfaceContainer)
+                        .padding(12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap.asImageBitmap(),
+                            contentDescription = imageFile.name,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text("Unable to decode image file.", style = MaterialTheme.typography.bodySmall, color = SlateMutedGray)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -27,6 +27,7 @@ class SettingsDataStore(private val context: Context) {
         val ITALIC_COMMENTS = booleanPreferencesKey("italic_comments")
         val AUTO_INDENT = booleanPreferencesKey("auto_indent")
         val AUTO_BRACKETS = booleanPreferencesKey("auto_close_brackets")
+        val COMMENT_AT_LINE_START = booleanPreferencesKey("comment_shortcut_at_line_start")
         val AUTO_SAVE = booleanPreferencesKey("auto_save_enabled")
         val FORMAT_ON_SAVE = booleanPreferencesKey("format_on_save")
         val REAL_TIME_LINT = booleanPreferencesKey("real_time_linting")
@@ -67,6 +68,7 @@ class SettingsDataStore(private val context: Context) {
             italicComments = prefs[Keys.ITALIC_COMMENTS] ?: true,
             autoIndent = prefs[Keys.AUTO_INDENT] ?: true,
             autoCloseBrackets = prefs[Keys.AUTO_BRACKETS] ?: true,
+            commentShortcutAtLineStart = prefs[Keys.COMMENT_AT_LINE_START] ?: true,
             autoSaveEnabled = prefs[Keys.AUTO_SAVE] ?: false,
             formatOnSave = prefs[Keys.FORMAT_ON_SAVE] ?: false,
             realTimeLinting = prefs[Keys.REAL_TIME_LINT] ?: true,
@@ -105,6 +107,7 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.ITALIC_COMMENTS] = settings.italicComments
             prefs[Keys.AUTO_INDENT] = settings.autoIndent
             prefs[Keys.AUTO_BRACKETS] = settings.autoCloseBrackets
+            prefs[Keys.COMMENT_AT_LINE_START] = settings.commentShortcutAtLineStart
             prefs[Keys.AUTO_SAVE] = settings.autoSaveEnabled
             prefs[Keys.FORMAT_ON_SAVE] = settings.formatOnSave
             prefs[Keys.REAL_TIME_LINT] = settings.realTimeLinting

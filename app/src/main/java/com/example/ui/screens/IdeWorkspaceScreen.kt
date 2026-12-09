@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -81,10 +82,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.BottomPaneTab
 import com.example.model.EditorTab
+import com.example.model.ToolbarActionType
 import com.example.model.WorkspaceFileNode
 import com.example.ui.components.BottomToolPane
 import com.example.ui.components.CodingToolbar
 import com.example.ui.components.EditorBridge
+import com.example.ui.components.ImagePreviewDialog
+import com.example.ui.components.PygameWindowDialog
 import com.example.ui.components.SidebarDrawerContent
 import com.example.ui.components.SoraEditorView
 import com.example.ui.theme.SlateBg
@@ -94,6 +98,7 @@ import com.example.ui.theme.SlateLightGray
 import com.example.ui.theme.SlateMutedGray
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.SlateSurfaceContainer
+import com.example.ui.theme.SlateSurfaceHigh
 import com.example.ui.theme.SlateWhite
 import com.example.viewmodel.IdeUiState
 import com.example.viewmodel.IdeViewModel
@@ -112,6 +117,7 @@ fun IdeWorkspaceScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val bgStatus by viewModel.backgroundStatus.collectAsStateWithLifecycle()
+    val pygameFrame by viewModel.pygameFrameState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -177,16 +183,34 @@ fun IdeWorkspaceScreen(
         return
     }
 
-    val paletteCommands = remember(state.activeTab, userEmail) {
+    val paletteCommands = remember(state.activeTab, userEmail, state.settings.commentShortcutAtLineStart, state.settings.tabWidth) {
         listOf(
             PaletteCommand("run", "Run Active Script", "Ctrl+R") { viewModel.runActiveScript() },
             PaletteCommand("debug", "Debug with Breakpoints", "F5") { viewModel.runActiveScript(debug = true) },
             PaletteCommand("bg", "Run in Background Service", "") { launchBackgroundExecution() },
             PaletteCommand("save", "Save Active File", "Ctrl+S") { viewModel.saveActiveFile() },
+            PaletteCommand("autoimport", "Auto-Add Missing Imports", "") { viewModel.autoAddMissingImports() },
             PaletteCommand("format", "Format Code (PEP 8)", "") { viewModel.formatActiveFile() },
+            PaletteCommand("comment", "Toggle Line Comment (#)", "") {
+                editorBridge.applyToolbarAction(
+                    ToolbarActionType.INSERT,
+                    "#",
+                    state.settings.tabWidth,
+                    state.settings.commentShortcutAtLineStart
+                )
+            },
+            PaletteCommand("dup", "Duplicate Current Line", "") {
+                editorBridge.applyToolbarAction(ToolbarActionType.DUPLICATE_LINE, "", state.settings.tabWidth)
+            },
+            PaletteCommand("delline", "Delete Current Line", "") {
+                editorBridge.applyToolbarAction(ToolbarActionType.DELETE_LINE, "", state.settings.tabWidth)
+            },
             PaletteCommand("search", "Project Search & Replace", "Ctrl+F") {
                 viewModel.selectBottomPaneTab(BottomPaneTab.SEARCH)
             },
+            PaletteCommand("tpl_pygame", "New Pygame Bounce Demo", "") { viewModel.createFileFromTemplate("pygame_demo") },
+            PaletteCommand("tpl_pillow", "New Pillow Art Template", "") { viewModel.createFileFromTemplate("pillow_art") },
+            PaletteCommand("refresh", "Refresh Workspace Files", "") { viewModel.refreshWorkspaceFiles() },
             PaletteCommand("zen", "Toggle Zen Mode", "") { viewModel.toggleZenMode() },
             PaletteCommand("sync", "Open Cloud Sync Center", "") { viewModel.setShowSyncSheet(true) },
             PaletteCommand("settings", "Open IDE Settings", "") { viewModel.setShowSettings(true) },
@@ -235,6 +259,8 @@ fun IdeWorkspaceScreen(
                 onRequestNewFile = { activeModal = ActiveInputModal.NEW_FILE },
                 onRequestNewFolder = { activeModal = ActiveInputModal.NEW_FOLDER },
                 onRequestNewProject = { activeModal = ActiveInputModal.NEW_PROJECT },
+                onRefreshFiles = viewModel::refreshWorkspaceFiles,
+                onCreateTemplate = viewModel::createFileFromTemplate,
                 onSwitchProject = viewModel::switchOrCreateProject,
                 onOpenSafFolder = { safLauncher.launch(null) },
                 onRequestRenameNode = { node ->
@@ -270,6 +296,7 @@ fun IdeWorkspaceScreen(
                             isSignedIn = userEmail != null,
                             onMenuClick = onMenuClick,
                             onRun = { viewModel.runActiveScript(debug = false, background = false) },
+                            onStop = viewModel::stopScriptExecution,
                             onDebug = { viewModel.runActiveScript(debug = true, background = false) },
                             onRunBackground = { launchBackgroundExecution() },
                             onCommandPalette = { viewModel.setShowCommandPalette(true) },
@@ -284,7 +311,12 @@ fun IdeWorkspaceScreen(
                         toolbarKeyIds = state.settings.toolbarKeyIds,
                         tabWidth = state.settings.tabWidth,
                         onAction = { action, insert ->
-                            editorBridge.applyToolbarAction(action, insert, state.settings.tabWidth)
+                            editorBridge.applyToolbarAction(
+                                action,
+                                insert,
+                                state.settings.tabWidth,
+                                state.settings.commentShortcutAtLineStart
+                            )
                         },
                         onToggleKeyboard = { isImeVisible ->
                             editorBridge.toggleSoftKeyboard(isImeVisible)
@@ -381,8 +413,14 @@ fun IdeWorkspaceScreen(
                                         color = SlateLightGray
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        IconButton(onClick = { viewModel.runActiveScript() }, modifier = Modifier.size(36.dp)) {
-                                            Icon(Icons.Outlined.PlayArrow, contentDescription = "Run script", tint = MaterialTheme.colorScheme.primary)
+                                        if (state.isScriptRunning) {
+                                            IconButton(onClick = viewModel::stopScriptExecution, modifier = Modifier.size(36.dp)) {
+                                                Icon(Icons.Outlined.Stop, contentDescription = "Stop script", tint = SlateWhite)
+                                            }
+                                        } else {
+                                            IconButton(onClick = { viewModel.runActiveScript() }, modifier = Modifier.size(36.dp)) {
+                                                Icon(Icons.Outlined.PlayArrow, contentDescription = "Run script", tint = MaterialTheme.colorScheme.primary)
+                                            }
                                         }
                                         IconButton(onClick = viewModel::toggleZenMode, modifier = Modifier.size(36.dp)) {
                                             Icon(Icons.Outlined.FullscreenExit, contentDescription = "Exit Zen mode", tint = SlateMutedGray)
@@ -488,7 +526,25 @@ fun IdeWorkspaceScreen(
     if (state.showCommandPalette) {
         CommandPaletteModal(
             commands = paletteCommands,
+            onJumpToLine = { line -> editorBridge.jumpToLine(line, 1) },
             onDismiss = { viewModel.setShowCommandPalette(false) }
+        )
+    }
+
+    if (pygameFrame.isOpen) {
+        PygameWindowDialog(
+            frameState = pygameFrame,
+            onTouchEvent = viewModel::sendPygameTouch,
+            onKeyEvent = viewModel::sendPygameKey,
+            onSaveSnapshot = viewModel::savePygameSnapshot,
+            onCloseWindow = viewModel::closePygameWindow
+        )
+    }
+
+    state.previewImageFile?.let { imgFile ->
+        ImagePreviewDialog(
+            imageFile = imgFile,
+            onDismiss = viewModel::dismissImagePreview
         )
     }
 
@@ -583,6 +639,7 @@ private fun ActiveEditorArea(
             tab = activeTab,
             settings = state.settings,
             diagnostics = state.diagnostics,
+            missingAutoImports = state.missingAutoImports,
             pausedLine = state.debuggerState.pausedLine,
             installedPackageNames = state.activeEnv?.packages?.map { it.name } ?: emptyList(),
             bridge = editorBridge,
@@ -590,6 +647,7 @@ private fun ActiveEditorArea(
             onCursorMoved = viewModel::onCursorMoved,
             onToggleBreakpoint = viewModel::toggleBreakpoint,
             onInspectDocs = viewModel::inspectSymbolDocs,
+            onAutoAddImports = viewModel::autoAddMissingImports,
             onFormatCode = viewModel::formatActiveFile,
             onSaveFile = { viewModel.saveActiveFile() },
             modifier = modifier
@@ -603,6 +661,7 @@ private fun IdeTopBar(
     isSignedIn: Boolean,
     onMenuClick: () -> Unit,
     onRun: () -> Unit,
+    onStop: () -> Unit,
     onDebug: () -> Unit,
     onRunBackground: () -> Unit,
     onCommandPalette: () -> Unit,
@@ -661,20 +720,37 @@ private fun IdeTopBar(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Clean Primary Run pill
-                Row(
-                    modifier = Modifier
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(accent)
-                        .clickable(onClick = onRun)
-                        .padding(horizontal = 12.dp)
-                        .testTag("run_script_button"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(Icons.Outlined.PlayArrow, contentDescription = "Run Python script", tint = onAccent, modifier = Modifier.size(17.dp))
-                    Text("Run", style = MaterialTheme.typography.labelLarge, color = onAccent)
+                // Clean Primary Run / Stop pill
+                if (state.isScriptRunning) {
+                    Row(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(SlateSurfaceHigh)
+                            .clickable(onClick = onStop)
+                            .padding(horizontal = 12.dp)
+                            .testTag("stop_script_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Outlined.Stop, contentDescription = "Stop Python script", tint = SlateWhite, modifier = Modifier.size(17.dp))
+                        Text("Stop", style = MaterialTheme.typography.labelLarge, color = SlateWhite)
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(accent)
+                            .clickable(onClick = onRun)
+                            .padding(horizontal = 12.dp)
+                            .testTag("run_script_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Outlined.PlayArrow, contentDescription = "Run Python script", tint = onAccent, modifier = Modifier.size(17.dp))
+                        Text("Run", style = MaterialTheme.typography.labelLarge, color = onAccent)
+                    }
                 }
 
                 IconButton(

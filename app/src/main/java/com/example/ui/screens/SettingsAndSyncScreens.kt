@@ -39,7 +39,6 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Colorize
 import androidx.compose.material.icons.outlined.Login
 import androidx.compose.material.icons.outlined.Logout
-import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
@@ -106,6 +105,13 @@ import com.example.ui.theme.SlateSurfaceHigh
 import com.example.ui.theme.SlateWhite
 import kotlin.math.roundToInt
 
+private enum class SettingsTab(val label: String) {
+    APPEARANCE("Appearance"),
+    EDITOR("Editor"),
+    TOOLBAR("Toolbar"),
+    RUNTIME_GIT("Runtime & Git")
+}
+
 private enum class ColorPickerTarget {
     NONE,
     ACCENT,
@@ -133,6 +139,7 @@ fun SettingsScreen(
 ) {
     BackHandler(onBack = onClose)
 
+    var selectedTab by remember { mutableStateOf(SettingsTab.APPEARANCE) }
     var nameInput by remember(settings.gitUserName) { mutableStateOf(settings.gitUserName) }
     var emailInput by remember(settings.gitUserEmail) { mutableStateOf(settings.gitUserEmail) }
     var tokenInput by remember(gitToken) { mutableStateOf(gitToken) }
@@ -142,7 +149,6 @@ fun SettingsScreen(
         settings.resolveSyntaxPalette()
     }
     val accent = MaterialTheme.colorScheme.primary
-    val onAccent = MaterialTheme.colorScheme.onPrimary
 
     Column(
         modifier = Modifier
@@ -151,17 +157,17 @@ fun SettingsScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
+        // Minimalist Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(SlateSurface)
-                .border(1.dp, SlateBorder)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
                 onClick = onClose,
-                modifier = Modifier.testTag("settings_back_button")
+                modifier = Modifier.size(48.dp).testTag("settings_back_button")
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
@@ -169,9 +175,45 @@ fun SettingsScreen(
                     tint = SlateWhite
                 )
             }
-            Spacer(Modifier.width(8.dp))
-            Text("IDE Settings", style = MaterialTheme.typography.titleLarge, color = SlateWhite)
+            Spacer(Modifier.width(4.dp))
+            Text("Settings", style = MaterialTheme.typography.titleMedium, color = SlateWhite)
         }
+
+        // Clean Category Tabs
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SlateSurface)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SettingsTab.entries.forEach { tab ->
+                val isSelected = selectedTab == tab
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                        .clickable { selectedTab = tab }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isSelected) SlateWhite else SlateMutedGray
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(28.dp)
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(if (isSelected) accent else Color.Transparent)
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
 
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -180,385 +222,443 @@ fun SettingsScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 720.dp)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .widthIn(max = 680.dp)
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                // Appearance, Colorful Syntax Themes & Custom UI Accent
-                item {
-                    SettingsSectionCard(title = "Appearance, Syntax Colors & Accent") {
-                        LivePythonPreviewCard(
-                            palette = activePalette,
-                            boldKeywords = settings.boldKeywords,
-                            italicComments = settings.italicComments,
-                            fontSizeSp = settings.fontSizeSp.coerceIn(11, 18)
-                        )
+                when (selectedTab) {
+                    SettingsTab.APPEARANCE -> {
+                        item {
+                            LivePythonPreviewCard(
+                                palette = activePalette,
+                                boldKeywords = settings.boldKeywords,
+                                italicComments = settings.italicComments,
+                                fontSizeSp = settings.fontSizeSp.coerceIn(11, 18)
+                            )
+                        }
 
-                        Spacer(Modifier.height(14.dp))
-                        Text("UI Accent Color", style = MaterialTheme.typography.titleSmall, color = SlateWhite)
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ACCENT_SWATCHES.forEach { swatch ->
-                                val selected = settings.accentColorHex.equals(swatch.hex, ignoreCase = true)
-                                val swatchColor = Color(parseHexColorInt(swatch.hex))
+                        item {
+                            SettingsGroup(title = "UI Accent Color") {
                                 Row(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(if (selected) swatchColor.copy(alpha = 0.22f) else SlateBg)
-                                        .border(1.5.dp, if (selected) swatchColor else SlateBorder, RoundedCornerShape(20.dp))
-                                        .clickable {
-                                            onUpdateSettings { it.copy(accentColorHex = swatch.hex) }
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 7.dp)
-                                        .testTag("accent_swatch_${swatch.name.lowercase()}"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .clip(CircleShape)
-                                            .background(swatchColor)
-                                    )
-                                    Text(swatch.name, style = MaterialTheme.typography.labelSmall, color = SlateWhite)
-                                }
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(SlateSurfaceContainer)
-                                    .border(1.5.dp, accent, RoundedCornerShape(20.dp))
-                                    .clickable { pickerTarget = ColorPickerTarget.ACCENT }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp)
-                                    .testTag("custom_accent_picker_button"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Outlined.Colorize, contentDescription = "Custom accent color", tint = accent, modifier = Modifier.size(15.dp))
-                                Text("Custom ${settings.accentColorHex.uppercase()}", style = MaterialTheme.typography.labelSmall, color = SlateWhite)
-                            }
-                        }
-
-                        Spacer(Modifier.height(14.dp))
-                        HorizontalDivider(color = SlateBorder)
-                        Spacer(Modifier.height(12.dp))
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Outlined.Palette, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
-                            Text("Syntax Color Theme", style = MaterialTheme.typography.titleSmall, color = SlateWhite)
-                        }
-                        Spacer(Modifier.height(8.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            SYNTAX_PRESETS.forEach { preset ->
-                                val selected = settings.syntaxThemeId == preset.id
-                                Column(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (selected) accent.copy(alpha = 0.16f) else SlateBg)
-                                        .border(1.5.dp, if (selected) accent else SlateBorder, RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            onUpdateSettings {
-                                                it.copy(
-                                                    syntaxThemeId = preset.id,
-                                                    customSyntaxSpec = preset.toCustomSpec()
-                                                )
-                                            }
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                                        .testTag("syntax_preset_${preset.id}"),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Text(preset.displayName, style = MaterialTheme.typography.labelLarge, color = if (selected) SlateWhite else SlateLightGray)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        listOf(preset.keywordHex, preset.functionHex, preset.stringHex, preset.numberHex, preset.decoratorHex).forEach { hex ->
+                                    ACCENT_SWATCHES.forEach { swatch ->
+                                        val selected = settings.accentColorHex.equals(swatch.hex, ignoreCase = true)
+                                        val swatchColor = Color(parseHexColorInt(swatch.hex))
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(20.dp))
+                                                .background(if (selected) swatchColor.copy(alpha = 0.18f) else SlateSurfaceContainer)
+                                                .clickable {
+                                                    onUpdateSettings { it.copy(accentColorHex = swatch.hex) }
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                .testTag("accent_swatch_${swatch.name.lowercase()}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(10.dp)
+                                                    .size(12.dp)
                                                     .clip(CircleShape)
-                                                    .background(Color(parseHexColorInt(hex)))
+                                                    .background(swatchColor)
                                             )
+                                            Text(
+                                                swatch.name,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selected) SlateWhite else SlateLightGray
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(accent.copy(alpha = 0.14f))
+                                            .clickable { pickerTarget = ColorPickerTarget.ACCENT }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                                            .testTag("custom_accent_picker_button"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.Colorize, contentDescription = "Custom accent color", tint = accent, modifier = Modifier.size(15.dp))
+                                        Text(settings.accentColorHex.uppercase(), style = MaterialTheme.typography.labelSmall, color = SlateWhite)
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            SettingsGroup(title = "Syntax Color Theme") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SYNTAX_PRESETS.forEach { preset ->
+                                        val selected = settings.syntaxThemeId == preset.id
+                                        Column(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (selected) accent.copy(alpha = 0.16f) else SlateSurfaceContainer)
+                                                .clickable {
+                                                    onUpdateSettings {
+                                                        it.copy(
+                                                            syntaxThemeId = preset.id,
+                                                            customSyntaxSpec = preset.toCustomSpec()
+                                                        )
+                                                    }
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                                                .testTag("syntax_preset_${preset.id}"),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                preset.displayName,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = if (selected) SlateWhite else SlateLightGray
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                listOf(
+                                                    preset.keywordHex,
+                                                    preset.functionHex,
+                                                    preset.stringHex,
+                                                    preset.numberHex,
+                                                    preset.decoratorHex
+                                                ).forEach { hex ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(9.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color(parseHexColorInt(hex)))
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
 
-                        Spacer(Modifier.height(12.dp))
-                        Text("Customize Individual Syntax Tokens", style = MaterialTheme.typography.labelLarge, color = SlateLightGray)
-                        Spacer(Modifier.height(6.dp))
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            TokenColorPill("Keywords", activePalette.keywordHex) { pickerTarget = ColorPickerTarget.TOKEN_KEYWORD }
-                            TokenColorPill("Strings", activePalette.stringHex) { pickerTarget = ColorPickerTarget.TOKEN_STRING }
-                            TokenColorPill("Numbers", activePalette.numberHex) { pickerTarget = ColorPickerTarget.TOKEN_NUMBER }
-                            TokenColorPill("Functions", activePalette.functionHex) { pickerTarget = ColorPickerTarget.TOKEN_FUNCTION }
-                            TokenColorPill("Builtins", activePalette.builtinHex) { pickerTarget = ColorPickerTarget.TOKEN_BUILTIN }
-                            TokenColorPill("Decorators", activePalette.decoratorHex) { pickerTarget = ColorPickerTarget.TOKEN_DECORATOR }
-                            TokenColorPill("self/Bool", activePalette.selfVarHex) { pickerTarget = ColorPickerTarget.TOKEN_SELF_VAR }
-                            TokenColorPill("Operators", activePalette.operatorHex) { pickerTarget = ColorPickerTarget.TOKEN_OPERATOR }
-                            TokenColorPill("Comments", activePalette.commentHex) { pickerTarget = ColorPickerTarget.TOKEN_COMMENT }
-                            TokenColorPill("Editor BG", activePalette.backgroundHex) { pickerTarget = ColorPickerTarget.TOKEN_BACKGROUND }
+                        item {
+                            SettingsGroup(title = "Fine-Tune Token Colors") {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    TokenColorPill("Keywords", activePalette.keywordHex) { pickerTarget = ColorPickerTarget.TOKEN_KEYWORD }
+                                    TokenColorPill("Strings", activePalette.stringHex) { pickerTarget = ColorPickerTarget.TOKEN_STRING }
+                                    TokenColorPill("Numbers", activePalette.numberHex) { pickerTarget = ColorPickerTarget.TOKEN_NUMBER }
+                                    TokenColorPill("Functions", activePalette.functionHex) { pickerTarget = ColorPickerTarget.TOKEN_FUNCTION }
+                                    TokenColorPill("Builtins", activePalette.builtinHex) { pickerTarget = ColorPickerTarget.TOKEN_BUILTIN }
+                                    TokenColorPill("Decorators", activePalette.decoratorHex) { pickerTarget = ColorPickerTarget.TOKEN_DECORATOR }
+                                    TokenColorPill("self / Bool", activePalette.selfVarHex) { pickerTarget = ColorPickerTarget.TOKEN_SELF_VAR }
+                                    TokenColorPill("Operators", activePalette.operatorHex) { pickerTarget = ColorPickerTarget.TOKEN_OPERATOR }
+                                    TokenColorPill("Comments", activePalette.commentHex) { pickerTarget = ColorPickerTarget.TOKEN_COMMENT }
+                                    TokenColorPill("Editor BG", activePalette.backgroundHex) { pickerTarget = ColorPickerTarget.TOKEN_BACKGROUND }
+                                }
+                            }
                         }
                     }
-                }
 
-                item {
-                    SettingsSectionCard(title = "Editor Typography & Visual Guides") {
-                        SliderRow(
-                            label = "Font Size",
-                            valueLabel = "${settings.fontSizeSp} sp",
-                            value = settings.fontSizeSp.toFloat(),
-                            range = 10f..24f,
-                            steps = 13,
-                            onValueChange = { next ->
-                                onUpdateSettings { it.copy(fontSizeSp = next.roundToInt()) }
+                    SettingsTab.EDITOR -> {
+                        item {
+                            SettingsGroup(title = "Typography & Layout") {
+                                SliderRow(
+                                    label = "Font Size",
+                                    valueLabel = "${settings.fontSizeSp} sp",
+                                    value = settings.fontSizeSp.toFloat(),
+                                    range = 10f..24f,
+                                    steps = 13,
+                                    onValueChange = { next ->
+                                        onUpdateSettings { it.copy(fontSizeSp = next.roundToInt()) }
+                                    }
+                                )
+                                SliderRow(
+                                    label = "Tab Width",
+                                    valueLabel = "${settings.tabWidth} spaces",
+                                    value = settings.tabWidth.toFloat(),
+                                    range = 2f..8f,
+                                    steps = 5,
+                                    onValueChange = { next ->
+                                        onUpdateSettings { it.copy(tabWidth = next.roundToInt()) }
+                                    }
+                                )
+                                SliderRow(
+                                    label = "Line Spacing",
+                                    valueLabel = String.format(java.util.Locale.US, "%.2fx", settings.lineHeightScale),
+                                    value = settings.lineHeightScale,
+                                    range = 1.0f..1.8f,
+                                    steps = 7,
+                                    onValueChange = { next ->
+                                        onUpdateSettings { it.copy(lineHeightScale = (next * 20).roundToInt() / 20f) }
+                                    }
+                                )
                             }
-                        )
-                        SliderRow(
-                            label = "Tab Width",
-                            valueLabel = "${settings.tabWidth} spaces",
-                            value = settings.tabWidth.toFloat(),
-                            range = 2f..8f,
-                            steps = 5,
-                            onValueChange = { next ->
-                                onUpdateSettings { it.copy(tabWidth = next.roundToInt()) }
+                        }
+
+                        item {
+                            SettingsGroup(title = "Editing Behavior") {
+                                ToggleSettingRow(
+                                    title = "Hashtag (#) at Line Start",
+                                    subtitle = "Toolbar '#' toggles '# ' at column 0 instead of cursor",
+                                    checked = settings.commentShortcutAtLineStart,
+                                    testTag = "toggle_comment_line_start"
+                                ) { v ->
+                                    onUpdateSettings { it.copy(commentShortcutAtLineStart = v) }
+                                }
+                                HairlineSep()
+                                ToggleSettingRow("Auto-Indent", "Indent automatically after ':' blocks", settings.autoIndent) { v ->
+                                    onUpdateSettings { it.copy(autoIndent = v) }
+                                }
+                                HairlineSep()
+                                ToggleSettingRow("Auto-Close Brackets & Quotes", "Pair (), [], {}, \"\", '' on input", settings.autoCloseBrackets) { v ->
+                                    onUpdateSettings { it.copy(autoCloseBrackets = v) }
+                                }
+                                HairlineSep()
+                                ToggleSettingRow("Soft Word Wrap", "Wrap long lines inside the viewport", settings.softWrap) { v ->
+                                    onUpdateSettings { it.copy(softWrap = v) }
+                                }
+                                HairlineSep()
+                                ToggleSettingRow("Zen Mode by Default", "Launch into distraction-free editor", settings.zenModeByDefault) { v ->
+                                    onUpdateSettings { it.copy(zenModeByDefault = v) }
+                                }
                             }
-                        )
-                        SliderRow(
-                            label = "Line Spacing",
-                            valueLabel = String.format(java.util.Locale.US, "%.2fx", settings.lineHeightScale),
-                            value = settings.lineHeightScale,
-                            range = 1.0f..1.8f,
-                            steps = 7,
-                            onValueChange = { next ->
-                                onUpdateSettings { it.copy(lineHeightScale = (next * 20).roundToInt() / 20f) }
+                        }
+
+                        item {
+                            SettingsGroup(title = "Visual Guides") {
+                                ToggleSettingRow("Bold Keywords", "Render def, class, if, return in bold", settings.boldKeywords) { v ->
+                                    onUpdateSettings { it.copy(boldKeywords = v) }
+                                }
+                                HairlineSep()
+                                ToggleSettingRow("Italic Comments", "Render # comments in italic style", settings.italicComments) { v ->
+                                    onUpdateSettings { it.copy(italicComments = v) }
+                                }
+                                HairlineSep()
+                                ToggleSettingRow("Highlight Active Line", "Subtle highlight on cursor line", settings.highlightCurrentLine) { v ->
+                                    onUpdateSettings { it.copy(highlightCurrentLine = v) }
+                                }
+                                HairlineSep()
+                                ToggleSettingRow("Indent Guides", "Draw vertical block guide lines", settings.showIndentGuides) { v ->
+                                    onUpdateSettings { it.copy(showIndentGuides = v) }
+                                }
+                                HairlineSep()
+                                ToggleSettingRow("Line Numbers", "Pin line gutter on the left edge", settings.showLineNumbers) { v ->
+                                    onUpdateSettings { it.copy(showLineNumbers = v) }
+                                }
+                                HairlineSep()
+                                ToggleSettingRow("JetBrains Mono Ligatures", "Render ->, ==, != ligatures", settings.ligaturesEnabled) { v ->
+                                    onUpdateSettings { it.copy(ligaturesEnabled = v) }
+                                }
+                                HairlineSep()
+                                ToggleSettingRow("Whitespace Dots", "Reveal spaces and tabs visually", settings.showWhitespace) { v ->
+                                    onUpdateSettings { it.copy(showWhitespace = v) }
+                                }
                             }
-                        )
-                        ToggleSettingRow("Bold Keywords", "Render def, class, if, return in bold weight", settings.boldKeywords) { v ->
-                            onUpdateSettings { it.copy(boldKeywords = v) }
-                        }
-                        ToggleSettingRow("Italic Comments", "Render # comments in italic style", settings.italicComments) { v ->
-                            onUpdateSettings { it.copy(italicComments = v) }
-                        }
-                        ToggleSettingRow("Highlight Active Line", "Subtle background highlight on cursor line", settings.highlightCurrentLine) { v ->
-                            onUpdateSettings { it.copy(highlightCurrentLine = v) }
-                        }
-                        ToggleSettingRow("Show Indent Guides", "Draw vertical block structure guides", settings.showIndentGuides) { v ->
-                            onUpdateSettings { it.copy(showIndentGuides = v) }
-                        }
-                        ToggleSettingRow("Show Whitespace Dots", "Reveal spaces and tabs visually", settings.showWhitespace) { v ->
-                            onUpdateSettings { it.copy(showWhitespace = v) }
-                        }
-                        ToggleSettingRow("Soft Word Wrap", "Wrap long lines inside the viewport", settings.softWrap) { v ->
-                            onUpdateSettings { it.copy(softWrap = v) }
-                        }
-                        ToggleSettingRow("Show Line Numbers", "Pin line gutter on the left edge", settings.showLineNumbers) { v ->
-                            onUpdateSettings { it.copy(showLineNumbers = v) }
-                        }
-                        ToggleSettingRow("JetBrains Mono Ligatures", "Render ->, ==, != ligatures", settings.ligaturesEnabled) { v ->
-                            onUpdateSettings { it.copy(ligaturesEnabled = v) }
-                        }
-                        ToggleSettingRow("Auto-Indent", "Indent automatically after ':' blocks", settings.autoIndent) { v ->
-                            onUpdateSettings { it.copy(autoIndent = v) }
-                        }
-                        ToggleSettingRow("Auto-Close Brackets & Quotes", "Pair (), [], {}, \"\", '' on input", settings.autoCloseBrackets) { v ->
-                            onUpdateSettings { it.copy(autoCloseBrackets = v) }
-                        }
-                        ToggleSettingRow("Zen Mode by Default", "Launch into distraction-free editor", settings.zenModeByDefault) { v ->
-                            onUpdateSettings { it.copy(zenModeByDefault = v) }
                         }
                     }
-                }
 
-                item {
-                    SettingsSectionCard(title = "Saving, Linting & Runtime") {
-                        ToggleSettingRow("Auto-Save on Edit", "Automatically write changes after brief pause", settings.autoSaveEnabled) { v ->
-                            onUpdateSettings { it.copy(autoSaveEnabled = v) }
-                        }
-                        ToggleSettingRow("Real-Time Diagnostics", "Run PEP 8 & AST lint checks as you type", settings.realTimeLinting) { v ->
-                            onUpdateSettings { it.copy(realTimeLinting = v) }
-                        }
-                        ToggleSettingRow("Format on Save", "Normalize indentation & trailing whitespace", settings.formatOnSave) { v ->
-                            onUpdateSettings { it.copy(formatOnSave = v) }
-                        }
-                        ToggleSettingRow("Auto-Install Missing Imports", "Install detected PyPI modules automatically", settings.autoInstallMissingImports) { v ->
-                            onUpdateSettings { it.copy(autoInstallMissingImports = v) }
-                        }
-                        SliderRow(
-                            label = "Background Output Rate Limit",
-                            valueLabel = "${settings.watchdogMaxOutputLinesPerSec} lines/s",
-                            value = settings.watchdogMaxOutputLinesPerSec.toFloat(),
-                            range = 100f..2000f,
-                            steps = 18,
-                            onValueChange = { next ->
-                                onUpdateSettings { it.copy(watchdogMaxOutputLinesPerSec = next.roundToInt()) }
-                            }
-                        )
-                    }
-                }
-
-                item {
-                    SettingsSectionCard(title = "Customizable Coding Toolbar") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "Enable, disable, or reorder quick keys shown above your keyboard.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SlateMutedGray,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                onClick = onResetToolbarKeys,
-                                modifier = Modifier.testTag("reset_toolbar_keys_button")
-                            ) {
-                                Icon(Icons.Outlined.RestartAlt, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Reset", color = accent)
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-
-                        val activeIds = settings.toolbarKeyIds
-                        val allOrdered = remember(activeIds) {
-                            val activeSet = activeIds.toSet()
-                            val activeKeys = activeIds.mapNotNull { id -> DEFAULT_TOOLBAR_KEYS.firstOrNull { it.id == id } }
-                            val inactiveKeys = DEFAULT_TOOLBAR_KEYS.filterNot { it.id in activeSet }
-                            activeKeys + inactiveKeys
-                        }
-
-                        allOrdered.forEach { key ->
-                            val enabled = key.id in activeIds
+                    SettingsTab.TOOLBAR -> {
+                        item {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 3.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(SlateBg)
-                                    .border(1.dp, SlateBorder, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = key.label,
-                                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
-                                    color = if (enabled) SlateWhite else SlateDimGray,
-                                    modifier = Modifier.width(64.dp)
-                                )
-                                Text(
-                                    text = key.actionType.name.lowercase().replace('_', ' '),
+                                    "Customize keys shown above your keyboard",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SlateMutedGray,
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (enabled) {
-                                    val idx = activeIds.indexOf(key.id)
-                                    IconButton(
-                                        onClick = {
-                                            if (idx > 0) {
-                                                val mutable = activeIds.toMutableList()
-                                                val moved = mutable.removeAt(idx)
-                                                mutable.add(idx - 1, moved)
-                                                onUpdateSettings { it.copy(toolbarKeyIds = mutable) }
-                                            }
-                                        },
-                                        enabled = idx > 0,
-                                        modifier = Modifier.size(36.dp)
+                                TextButton(
+                                    onClick = onResetToolbarKeys,
+                                    modifier = Modifier.testTag("reset_toolbar_keys_button")
+                                ) {
+                                    Icon(Icons.Outlined.RestartAlt, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Reset", color = accent)
+                                }
+                            }
+                        }
+
+                        item {
+                            val activeIds = settings.toolbarKeyIds
+                            val allOrdered = remember(activeIds) {
+                                val activeSet = activeIds.toSet()
+                                val activeKeys = activeIds.mapNotNull { id -> DEFAULT_TOOLBAR_KEYS.firstOrNull { it.id == id } }
+                                val inactiveKeys = DEFAULT_TOOLBAR_KEYS.filterNot { it.id in activeSet }
+                                activeKeys + inactiveKeys
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(SlateSurface)
+                            ) {
+                                allOrdered.forEachIndexed { idxInAll, key ->
+                                    val enabled = key.id in activeIds
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Outlined.ArrowUpward, contentDescription = "Move ${key.label} up", tint = if (idx > 0) SlateWhite else SlateDimGray, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = key.label,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
+                                            color = if (enabled) SlateWhite else SlateDimGray,
+                                            modifier = Modifier.width(64.dp)
+                                        )
+                                        Text(
+                                            text = key.actionType.name.lowercase().replace('_', ' '),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SlateMutedGray,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (enabled) {
+                                            val idx = activeIds.indexOf(key.id)
+                                            IconButton(
+                                                onClick = {
+                                                    if (idx > 0) {
+                                                        val mutable = activeIds.toMutableList()
+                                                        val moved = mutable.removeAt(idx)
+                                                        mutable.add(idx - 1, moved)
+                                                        onUpdateSettings { it.copy(toolbarKeyIds = mutable) }
+                                                    }
+                                                },
+                                                enabled = idx > 0,
+                                                modifier = Modifier.size(34.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.ArrowUpward,
+                                                    contentDescription = "Move ${key.label} up",
+                                                    tint = if (idx > 0) SlateWhite else SlateDimGray,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    if (idx < activeIds.lastIndex) {
+                                                        val mutable = activeIds.toMutableList()
+                                                        val moved = mutable.removeAt(idx)
+                                                        mutable.add(idx + 1, moved)
+                                                        onUpdateSettings { it.copy(toolbarKeyIds = mutable) }
+                                                    }
+                                                },
+                                                enabled = idx < activeIds.lastIndex,
+                                                modifier = Modifier.size(34.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.ArrowDownward,
+                                                    contentDescription = "Move ${key.label} down",
+                                                    tint = if (idx < activeIds.lastIndex) SlateWhite else SlateDimGray,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                        Switch(
+                                            checked = enabled,
+                                            onCheckedChange = { checked ->
+                                                val nextIds = if (checked) {
+                                                    (activeIds + key.id).distinct()
+                                                } else {
+                                                    activeIds.filterNot { it == key.id }.ifEmpty { listOf(key.id) }
+                                                }
+                                                onUpdateSettings { it.copy(toolbarKeyIds = nextIds) }
+                                            },
+                                            colors = accentSwitchColors()
+                                        )
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            if (idx < activeIds.lastIndex) {
-                                                val mutable = activeIds.toMutableList()
-                                                val moved = mutable.removeAt(idx)
-                                                mutable.add(idx + 1, moved)
-                                                onUpdateSettings { it.copy(toolbarKeyIds = mutable) }
-                                            }
-                                        },
-                                        enabled = idx < activeIds.lastIndex,
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Icon(Icons.Outlined.ArrowDownward, contentDescription = "Move ${key.label} down", tint = if (idx < activeIds.lastIndex) SlateWhite else SlateDimGray, modifier = Modifier.size(16.dp))
+                                    if (idxInAll < allOrdered.lastIndex) {
+                                        HairlineSep()
                                     }
                                 }
-                                Switch(
-                                    checked = enabled,
-                                    onCheckedChange = { checked ->
-                                        val nextIds = if (checked) {
-                                            (activeIds + key.id).distinct()
-                                        } else {
-                                            activeIds.filterNot { it == key.id }.ifEmpty { listOf(key.id) }
-                                        }
-                                        onUpdateSettings { it.copy(toolbarKeyIds = nextIds) }
-                                    },
-                                    colors = accentSwitchColors()
+                            }
+                        }
+                    }
+
+                    SettingsTab.RUNTIME_GIT -> {
+                        item {
+                            SettingsGroup(title = "Python Runtime & Diagnostics") {
+                                ToggleSettingRow("Auto-Save on Edit", "Write changes cleanly after pause", settings.autoSaveEnabled) { v ->
+                                    onUpdateSettings { it.copy(autoSaveEnabled = v) }
+                                }
+                                HairlineSep()
+                                ToggleSettingRow("Real-Time Diagnostics", "PEP 8 & syntax checks as you type", settings.realTimeLinting) { v ->
+                                    onUpdateSettings { it.copy(realTimeLinting = v) }
+                                }
+                                HairlineSep()
+                                ToggleSettingRow("Format on Save", "Normalize indentation on explicit save", settings.formatOnSave) { v ->
+                                    onUpdateSettings { it.copy(formatOnSave = v) }
+                                }
+                                HairlineSep()
+                                ToggleSettingRow("Auto-Install Missing Imports", "Install detected PyPI packages automatically", settings.autoInstallMissingImports) { v ->
+                                    onUpdateSettings { it.copy(autoInstallMissingImports = v) }
+                                }
+                                HairlineSep()
+                                SliderRow(
+                                    label = "Background Output Rate Limit",
+                                    valueLabel = "${settings.watchdogMaxOutputLinesPerSec} lines/s",
+                                    value = settings.watchdogMaxOutputLinesPerSec.toFloat(),
+                                    range = 100f..2000f,
+                                    steps = 18,
+                                    onValueChange = { next ->
+                                        onUpdateSettings { it.copy(watchdogMaxOutputLinesPerSec = next.roundToInt()) }
+                                    }
                                 )
+                            }
+                        }
+
+                        item {
+                            SettingsGroup(title = "Git Identity & HTTPS Token") {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedTextField(
+                                        value = nameInput,
+                                        onValueChange = {
+                                            nameInput = it
+                                            onUpdateSettings { cur -> cur.copy(gitUserName = it) }
+                                        },
+                                        label = { Text("Author Name", color = SlateMutedGray) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = monochromeTextFieldColors()
+                                    )
+                                    OutlinedTextField(
+                                        value = emailInput,
+                                        onValueChange = {
+                                            emailInput = it
+                                            onUpdateSettings { cur -> cur.copy(gitUserEmail = it) }
+                                        },
+                                        label = { Text("Author Email", color = SlateMutedGray) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = monochromeTextFieldColors()
+                                    )
+                                    OutlinedTextField(
+                                        value = tokenInput,
+                                        onValueChange = {
+                                            tokenInput = it
+                                            onUpdateGitToken(it)
+                                        },
+                                        label = { Text("Git Personal Access Token (HTTPS)", color = SlateMutedGray) },
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = monochromeTextFieldColors()
+                                    )
+                                }
                             }
                         }
                     }
                 }
-
-                item {
-                    SettingsSectionCard(title = "Git Identity & HTTPS Token") {
-                        OutlinedTextField(
-                            value = nameInput,
-                            onValueChange = {
-                                nameInput = it
-                                onUpdateSettings { cur -> cur.copy(gitUserName = it) }
-                            },
-                            label = { Text("Author Name", color = SlateMutedGray) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = monochromeTextFieldColors()
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = emailInput,
-                            onValueChange = {
-                                emailInput = it
-                                onUpdateSettings { cur -> cur.copy(gitUserEmail = it) }
-                            },
-                            label = { Text("Author Email", color = SlateMutedGray) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = monochromeTextFieldColors()
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = tokenInput,
-                            onValueChange = {
-                                tokenInput = it
-                                onUpdateGitToken(it)
-                            },
-                            label = { Text("Git Personal Access Token (HTTPS)", color = SlateMutedGray) },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = monochromeTextFieldColors()
-                        )
-                    }
-                }
+                item { Spacer(Modifier.height(12.dp)) }
             }
         }
     }
@@ -614,6 +714,35 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun SettingsGroup(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = title.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            color = SlateMutedGray,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(SlateSurface)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun HairlineSep() {
+    HorizontalDivider(thickness = 0.5.dp, color = SlateBorder.copy(alpha = 0.7f))
+}
+
+@Composable
 private fun LivePythonPreviewCard(
     palette: SyntaxColorPalette,
     boldKeywords: Boolean,
@@ -663,10 +792,9 @@ private fun LivePythonPreviewCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(bgColor)
-            .border(1.dp, SlateBorderStrong, RoundedCornerShape(10.dp))
-            .padding(12.dp)
+            .padding(14.dp)
             .testTag("live_syntax_preview")
     ) {
         Text(
@@ -687,19 +815,17 @@ private fun TokenColorPill(
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(SlateBg)
-            .border(1.dp, SlateBorder, RoundedCornerShape(8.dp))
+            .background(SlateSurfaceContainer)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(12.dp)
+                .size(11.dp)
                 .clip(CircleShape)
                 .background(Color(parseHexColorInt(hex)))
-                .border(1.dp, SlateBorderStrong, CircleShape)
         )
         Text(label, style = MaterialTheme.typography.labelSmall, color = SlateWhite)
     }
@@ -727,7 +853,7 @@ private fun HexColorPickerDialog(
         onDismissRequest = onDismiss,
         containerColor = SlateSurface,
         titleContentColor = SlateWhite,
-        title = { Text(title) },
+        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -820,35 +946,18 @@ private fun RgbChannelSlider(
 }
 
 @Composable
-private fun SettingsSectionCard(
-    title: String,
-    content: @Composable () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(SlateSurface)
-            .border(1.dp, SlateBorder, RoundedCornerShape(12.dp))
-            .padding(14.dp)
-    ) {
-        Text(title, style = MaterialTheme.typography.titleMedium, color = SlateWhite)
-        Spacer(Modifier.height(10.dp))
-        content()
-    }
-}
-
-@Composable
 private fun ToggleSettingRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    testTag: String? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -859,7 +968,8 @@ private fun ToggleSettingRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = accentSwitchColors()
+            colors = accentSwitchColors(),
+            modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier
         )
     }
 }
@@ -922,11 +1032,10 @@ fun SyncCenterDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 540.dp)
-                .heightIn(max = 640.dp),
+                .widthIn(max = 520.dp)
+                .heightIn(max = 620.dp),
             shape = RoundedCornerShape(16.dp),
-            color = SlateSurface,
-            border = androidx.compose.foundation.BorderStroke(1.dp, SlateBorderStrong)
+            color = SlateSurface
         ) {
             Column(
                 modifier = Modifier
@@ -941,7 +1050,7 @@ fun SyncCenterDialog(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = accent)
-                        Text("PySlate Cloud Sync", style = MaterialTheme.typography.titleMedium, color = SlateWhite)
+                        Text("Cloud Sync", style = MaterialTheme.typography.titleMedium, color = SlateWhite)
                     }
                     IconButton(onClick = onClose) {
                         Icon(Icons.Outlined.Close, contentDescription = "Close sync dialog", tint = SlateMutedGray)
@@ -952,21 +1061,20 @@ fun SyncCenterDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(SlateBg)
-                        .border(1.dp, SlateBorder, RoundedCornerShape(10.dp))
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (userEmail != null) "Signed in with Google" else "Local Offline Mode",
+                            text = if (userEmail != null) "Connected" else "Offline Mode",
                             style = MaterialTheme.typography.labelLarge,
                             color = SlateWhite
                         )
                         Text(
-                            text = userEmail ?: "Sign in with Google to sync source files, requirements.txt, and preferences.",
+                            text = userEmail ?: "Sign in with Google to sync code & settings.",
                             style = MaterialTheme.typography.bodySmall,
                             color = SlateMutedGray
                         )
@@ -1000,19 +1108,18 @@ fun SyncCenterDialog(
                     }
                 }
 
-                // Smart Sync Scope Pill
+                // Smart Sync Scope
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(SlateSurfaceContainer)
-                        .border(1.dp, SlateBorder, RoundedCornerShape(10.dp))
                         .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text("Smart Sync Scope", style = MaterialTheme.typography.labelLarge, color = SlateWhite)
+                    Text("Sync Scope", style = MaterialTheme.typography.labelMedium, color = SlateLightGray)
                     Text(
-                        "Synced: .py, .txt, .md, .json, .toml, requirements.txt, pyproject.toml, and IDE settings.\nExcluded: venv/, .venv/, __pycache__/, .git/, *.so, *.whl, binaries.",
+                        "Includes source, manifests & settings. Excludes venv/, caches, .git/ & binaries.",
                         style = MaterialTheme.typography.bodySmall,
                         color = SlateMutedGray
                     )
@@ -1038,7 +1145,7 @@ fun SyncCenterDialog(
                             } else {
                                 Icon(Icons.Outlined.CloudDone, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Sync Workspace")
+                                Text("Sync")
                             }
                         }
                         OutlinedButton(
@@ -1052,7 +1159,7 @@ fun SyncCenterDialog(
                         ) {
                             Icon(Icons.Outlined.CloudDownload, contentDescription = null, tint = SlateWhite, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Pull Settings", color = SlateWhite)
+                            Text("Pull Config", color = SlateWhite)
                         }
                     }
 
@@ -1066,12 +1173,8 @@ fun SyncCenterDialog(
                     }
 
                     if (syncState.conflicts.isNotEmpty()) {
-                        HorizontalDivider(color = SlateBorder)
-                        Text(
-                            "Sync Conflicts (${syncState.conflicts.size})",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = SlateWhite
-                        )
+                        HairlineSep()
+                        Text("Conflicts (${syncState.conflicts.size})", style = MaterialTheme.typography.titleSmall, color = SlateWhite)
                         LazyColumn(
                             modifier = Modifier.heightIn(max = 180.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1083,8 +1186,8 @@ fun SyncCenterDialog(
                     }
 
                     if (cloudProjects.isNotEmpty()) {
-                        HorizontalDivider(color = SlateBorder)
-                        Text("Cloud Projects (${cloudProjects.size})", style = MaterialTheme.typography.labelLarge, color = SlateLightGray)
+                        HairlineSep()
+                        Text("Cloud Workspaces (${cloudProjects.size})", style = MaterialTheme.typography.labelLarge, color = SlateLightGray)
                         LazyColumn(
                             modifier = Modifier.heightIn(max = 120.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1120,7 +1223,6 @@ private fun ConflictCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(SlateBg)
-            .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -1136,14 +1238,14 @@ private fun ConflictCard(
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(6.dp)
             ) {
-                Text("Keep Local", style = MaterialTheme.typography.labelSmall, color = SlateWhite)
+                Text("Local", style = MaterialTheme.typography.labelSmall, color = SlateWhite)
             }
             OutlinedButton(
                 onClick = { onResolve(conflict, ConflictResolutionChoice.KEEP_CLOUD) },
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(6.dp)
             ) {
-                Text("Keep Cloud", style = MaterialTheme.typography.labelSmall, color = SlateWhite)
+                Text("Cloud", style = MaterialTheme.typography.labelSmall, color = SlateWhite)
             }
             OutlinedButton(
                 onClick = { onResolve(conflict, ConflictResolutionChoice.KEEP_BOTH) },
@@ -1168,11 +1270,11 @@ fun MissingImportDialog(
         containerColor = SlateSurface,
         titleContentColor = SlateWhite,
         textContentColor = SlateLightGray,
-        title = { Text("Missing Python Packages") },
+        title = { Text("Missing Packages") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "${prompt.scriptPath} imports modules not present in your active environment:",
+                    "${prompt.scriptPath} requires packages not installed in this environment:",
                     style = MaterialTheme.typography.bodySmall,
                     color = SlateLightGray
                 )
@@ -1182,16 +1284,15 @@ fun MissingImportDialog(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .background(SlateBg)
-                            .border(1.dp, SlateBorder, RoundedCornerShape(8.dp))
-                            .padding(8.dp)
+                            .padding(10.dp)
                     ) {
                         Text(
-                            text = "import ${imp.importName}  ->  pip install ${imp.pypiPackage}",
+                            text = "${imp.importName}  →  ${imp.pypiPackage}",
                             style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
                             color = SlateWhite
                         )
                         Text(
-                            text = "${imp.note} · ${if (imp.arm64Ready) "ARM64 ready" else "Requires wheel check"}",
+                            text = imp.note,
                             style = MaterialTheme.typography.bodySmall,
                             color = SlateMutedGray
                         )
@@ -1242,7 +1343,7 @@ fun QuickDocDialog(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
                         .background(SlateBg)
-                        .padding(8.dp)
+                        .padding(10.dp)
                 )
                 Text(doc.summary, style = MaterialTheme.typography.bodyMedium, color = SlateLightGray)
                 if (doc.example.isNotBlank()) {
@@ -1254,7 +1355,7 @@ fun QuickDocDialog(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .background(SlateBg)
-                            .padding(8.dp)
+                            .padding(10.dp)
                     )
                 }
             }
@@ -1277,12 +1378,17 @@ data class PaletteCommand(
 @Composable
 fun CommandPaletteModal(
     commands: List<PaletteCommand>,
+    onJumpToLine: (Int) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
     var query by remember { mutableStateOf("") }
+    val gotoLine = remember(query) {
+        val t = query.trim()
+        if (t.startsWith(":")) t.drop(1).toIntOrNull()?.takeIf { it > 0 } else null
+    }
     val filtered = remember(query, commands) {
-        if (query.isBlank()) commands
+        if (query.isBlank() || query.trim().startsWith(":")) commands
         else commands.filter { it.title.contains(query, ignoreCase = true) }
     }
 
@@ -1290,17 +1396,16 @@ fun CommandPaletteModal(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 520.dp)
+                .widthIn(max = 500.dp)
                 .heightIn(max = 460.dp),
-            shape = RoundedCornerShape(14.dp),
-            color = SlateSurface,
-            border = androidx.compose.foundation.BorderStroke(1.dp, SlateBorderStrong)
+            shape = RoundedCornerShape(16.dp),
+            color = SlateSurface
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Type a command...", style = MaterialTheme.typography.bodyMedium) },
+                    placeholder = { Text("Command or :line number...", style = MaterialTheme.typography.bodyMedium) },
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     singleLine = true,
                     modifier = Modifier
@@ -1310,6 +1415,26 @@ fun CommandPaletteModal(
                 )
                 Spacer(Modifier.height(10.dp))
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (gotoLine != null) {
+                        item(key = "goto_line") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                                    .clickable {
+                                        onDismiss()
+                                        onJumpToLine(gotoLine)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Go to line $gotoLine", style = MaterialTheme.typography.bodyMedium, color = SlateWhite)
+                                Text(":$gotoLine", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
                     items(filtered, key = { it.id }) { cmd ->
                         Row(
                             modifier = Modifier
@@ -1350,7 +1475,7 @@ fun TextInputDialog(
         onDismissRequest = onDismiss,
         containerColor = SlateSurface,
         titleContentColor = SlateWhite,
-        title = { Text(title) },
+        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
         text = {
             OutlinedTextField(
                 value = text,

@@ -31,6 +31,8 @@ import com.example.model.WorkspaceFileNode
 import com.example.runtime.DebugSessionController
 import com.example.runtime.DebugStepCommand
 import com.example.runtime.ImportResolver
+import com.example.runtime.PygameFrameState
+import com.example.runtime.PygameSession
 import com.example.runtime.PythonInterpreter
 import com.example.runtime.PythonRuntimeManager
 import com.example.service.BackgroundRunStatus
@@ -82,7 +84,9 @@ data class IdeUiState(
     val showSyncSheet: Boolean = false,
     val showCommandPalette: Boolean = false,
     val missingImportPrompt: MissingImportPrompt? = null,
+    val missingAutoImports: List<String> = emptyList(),
     val quickDocEntry: PythonDocEntry? = null,
+    val previewImageFile: File? = null,
     val searchQuery: String = "",
     val replaceQuery: String = "",
     val searchUseRegex: Boolean = false,
@@ -122,6 +126,9 @@ class IdeViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), BackgroundRunStatus())
 
     private val debugController = DebugSessionController()
+    private val pygameSession = PygameSession()
+    val pygameFrameState: StateFlow<PygameFrameState> = pygameSession.frameState
+
     private var replInterpreter: PythonInterpreter? = null
     private var activeRunJob: Job? = null
     private var autoSaveJob: Job? = null
@@ -163,6 +170,9 @@ class IdeViewModel(
             val initialDiags = initialTabs.firstOrNull()?.let {
                 PythonDiagnosticsEngine.lintPython(it.relativePath, it.content, isExtensionEnabled("ruff-lint"))
             } ?: emptyList()
+            val initialAutoImports = initialTabs.firstOrNull()?.let {
+                if (it.name.endsWith(".py", true)) PythonDiagnosticsEngine.detectMissingAutoImports(it.content) else emptyList()
+            } ?: emptyList()
 
             _uiState.update {
                 it.copy(
@@ -175,6 +185,7 @@ class IdeViewModel(
                     openTabs = initialTabs,
                     activeTabIndex = 0,
                     diagnostics = initialDiags,
+                    missingAutoImports = initialAutoImports,
                     environments = envs,
                     activeEnvId = activeEnv,
                     gitState = git,
@@ -224,7 +235,8 @@ class IdeViewModel(
         replInterpreter = PythonInterpreter(
             workspaceDir = projectDir,
             installedPackages = pkgs,
-            onPrint = { msg, err -> appendTerminal(msg, isError = err) }
+            onPrint = { msg, err -> appendTerminal(msg, isError = err) },
+            pygameSession = pygameSession
         )
     }
 
@@ -266,6 +278,11 @@ class IdeViewModel(
 
     fun openFileNode(node: WorkspaceFileNode, targetLine: Int? = null) {
         if (node.isDirectory) return
+        val ext = node.name.substringAfterLast('.', "").lowercase()
+        if (!node.isSafUri && ext in setOf("png", "jpg", "jpeg", "webp", "bmp")) {
+            _uiState.update { it.copy(previewImageFile = File(node.absolutePath)) }
+            return
+        }
         val existingIdx = _uiState.value.openTabs.indexOfFirst { it.relativePath == node.relativePath }
         if (existingIdx != -1) {
             _uiState.update { state ->
@@ -277,7 +294,10 @@ class IdeViewModel(
                 val diags = if (state.settings.realTimeLinting) {
                     PythonDiagnosticsEngine.lintPython(active.relativePath, active.content, isExtensionEnabled("ruff-lint"))
                 } else emptyList()
-                state.copy(openTabs = tabs, activeTabIndex = existingIdx, diagnostics = diags)
+                val autoImps = if (active.name.endsWith(".py", true)) {
+                    PythonDiagnosticsEngine.detectMissingAutoImports(active.content)
+                } else emptyList()
+                state.copy(openTabs = tabs, activeTabIndex = existingIdx, diagnostics = diags, missingAutoImports = autoImps)
             }
             return
         }
@@ -299,13 +319,21 @@ class IdeViewModel(
                 val diags = if (state.settings.realTimeLinting) {
                     PythonDiagnosticsEngine.lintPython(tab.relativePath, tab.content, isExtensionEnabled("ruff-lint"))
                 } else emptyList()
+                val autoImps = if (tab.name.endsWith(".py", true)) {
+                    PythonDiagnosticsEngine.detectMissingAutoImports(tab.content)
+                } else emptyList()
                 state.copy(
                     openTabs = updated,
                     activeTabIndex = updated.lastIndex,
-                    diagnostics = diags
+                    diagnostics = diags,
+                    missingAutoImports = autoImps
                 )
             }
         }
+    }
+
+    fun dismissImagePreview() {
+        _uiState.update { it.copy(previewImageFile = null) }
     }
 
     fun selectTab(index: Int) {
@@ -315,7 +343,10 @@ class IdeViewModel(
             val diags = if (state.settings.realTimeLinting) {
                 PythonDiagnosticsEngine.lintPython(active.relativePath, active.content, isExtensionEnabled("ruff-lint"))
             } else emptyList()
-            state.copy(activeTabIndex = index, diagnostics = diags)
+            val autoImps = if (active.name.endsWith(".py", true)) {
+                PythonDiagnosticsEngine.detectMissingAutoImports(active.content)
+            } else emptyList()
+            state.copy(activeTabIndex = index, diagnostics = diags, missingAutoImports = autoImps)
         }
     }
 
@@ -324,10 +355,14 @@ class IdeViewModel(
             if (index !in state.openTabs.indices) return@update state
             val updated = state.openTabs.toMutableList().apply { removeAt(index) }
             val nextIdx = (index.coerceAtMost(updated.lastIndex)).coerceAtLeast(0)
-            val nextDiags = updated.getOrNull(nextIdx)?.let {
+            val nextTab = updated.getOrNull(nextIdx)
+            val nextDiags = nextTab?.let {
                 if (state.settings.realTimeLinting) PythonDiagnosticsEngine.lintPython(it.relativePath, it.content, isExtensionEnabled("ruff-lint")) else emptyList()
             } ?: emptyList()
-            state.copy(openTabs = updated, activeTabIndex = nextIdx, diagnostics = nextDiags)
+            val nextAuto = nextTab?.let {
+                if (it.name.endsWith(".py", true)) PythonDiagnosticsEngine.detectMissingAutoImports(it.content) else emptyList()
+            } ?: emptyList()
+            state.copy(openTabs = updated, activeTabIndex = nextIdx, diagnostics = nextDiags, missingAutoImports = nextAuto)
         }
     }
 
@@ -342,7 +377,10 @@ class IdeViewModel(
         val diags = if (state.settings.realTimeLinting) {
             PythonDiagnosticsEngine.lintPython(tab.relativePath, newContent, isExtensionEnabled("ruff-lint"))
         } else emptyList()
-        _uiState.update { it.copy(openTabs = updatedTabs, diagnostics = diags) }
+        val autoImps = if (tab.name.endsWith(".py", true)) {
+            PythonDiagnosticsEngine.detectMissingAutoImports(newContent)
+        } else emptyList()
+        _uiState.update { it.copy(openTabs = updatedTabs, diagnostics = diags, missingAutoImports = autoImps) }
 
         if (state.settings.autoSaveEnabled) {
             autoSaveJob?.cancel()
@@ -410,6 +448,138 @@ class IdeViewModel(
         val formatted = PythonDiagnosticsEngine.formatPythonCode(tab.content, state.settings.tabWidth)
         onActiveContentChanged(formatted)
         _uiState.update { it.copy(snackbarMessage = "Formatted ${tab.name} (PEP 8)") }
+    }
+
+    fun autoAddMissingImports() {
+        val tab = _uiState.value.activeTab ?: return
+        val (updated, added) = PythonDiagnosticsEngine.applyAutoImports(tab.content)
+        if (added.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "All detected stdlib imports are already present") }
+        } else {
+            onActiveContentChanged(updated)
+            _uiState.update { it.copy(snackbarMessage = "Added: ${added.joinToString(", ") { "import $it" }}") }
+        }
+    }
+
+    fun refreshWorkspaceFiles() {
+        val state = _uiState.value
+        val dir = state.activeProjectDir ?: return
+        if (state.isSafWorkspace) return
+        viewModelScope.launch {
+            val tree = workspaceRepo.buildLocalTree(dir)
+            _uiState.update { it.copy(fileTree = tree, snackbarMessage = "Refreshed workspace files") }
+        }
+    }
+
+    fun createFileFromTemplate(templateId: String) {
+        val state = _uiState.value
+        if (state.isSafWorkspace) {
+            _uiState.update { it.copy(snackbarMessage = "Templates are supported in local workspaces") }
+            return
+        }
+        val dir = state.activeProjectDir ?: return
+        val (baseName, code) = when (templateId) {
+            "pygame_demo" -> "pygame_bounce.py" to """
+                |import pygame
+                |import random
+                |
+                |pygame.init()
+                |WIDTH, HEIGHT = 480, 640
+                |screen = pygame.display.set_mode((WIDTH, HEIGHT))
+                |pygame.display.set_caption("PySlate Pygame Bounce")
+                |clock = pygame.time.Clock()
+                |font = pygame.font.SysFont("sans", 24, bold=True)
+                |
+                |ball = pygame.Rect(215, 180, 36, 36)
+                |vx, vy = 5, 6
+                |paddle = pygame.Rect(170, 560, 140, 18)
+                |score = 0
+                |running = True
+                |
+                |while running:
+                |    for event in pygame.event.get():
+                |        if event.type == pygame.QUIT:
+                |            running = False
+                |        elif event.type == pygame.MOUSEMOTION or event.type == pygame.MOUSEBUTTONDOWN:
+                |            mx, my = event.pos
+                |            paddle.centerx = mx
+                |            paddle.clamp_ip(pygame.Rect(0, 0, WIDTH, HEIGHT))
+                |
+                |    keys = pygame.key.get_pressed()
+                |    if keys[pygame.K_LEFT]:
+                |        paddle.x -= 8
+                |    if keys[pygame.K_RIGHT]:
+                |        paddle.x += 8
+                |    paddle.clamp_ip(pygame.Rect(0, 0, WIDTH, HEIGHT))
+                |
+                |    ball.x += vx
+                |    ball.y += vy
+                |    if ball.left <= 0 or ball.right >= WIDTH:
+                |        vx = -vx
+                |    if ball.top <= 0:
+                |        vy = -vy
+                |    if ball.colliderect(paddle) and vy > 0:
+                |        vy = -vy
+                |        score += 1
+                |    if ball.bottom >= HEIGHT:
+                |        ball.x, ball.y = random.randint(60, 400), 120
+                |        score = 0
+                |
+                |    screen.fill((14, 16, 22))
+                |    pygame.draw.circle(screen, (96, 165, 250), (ball.centerx, ball.centery), 18)
+                |    pygame.draw.rect(screen, (52, 211, 153), paddle, border_radius=8)
+                |    label = font.render(f"Score: {score}", True, (240, 244, 248))
+                |    screen.blit(label, (16, 16))
+                |    pygame.display.flip()
+                |    clock.tick(60)
+                |
+                |pygame.quit()
+                |
+            """.trimMargin()
+            "pillow_art" -> "generate_poster.py" to """
+                |from PIL import Image, ImageDraw
+                |
+                |img = Image.new("RGB", (600, 400), (18, 22, 30))
+                |draw = ImageDraw.Draw(img)
+                |draw.rectangle([28, 28, 572, 372], outline=(96, 165, 250), width=4)
+                |draw.ellipse([180, 90, 420, 310], fill=(37, 99, 235), outline=(147, 197, 253), width=3)
+                |draw.text((210, 185), "PySlate Art", fill=(255, 255, 255))
+                |img.save("generated_poster.png")
+                |print("Saved generated_poster.png — open it in Files!")
+                |
+            """.trimMargin()
+            else -> "csv_export.py" to """
+                |import csv
+                |from pathlib import Path
+                |
+                |out = Path("output/report.csv")
+                |out.parent.mkdir(parents=True)
+                |with open(str(out), "w") as f:
+                |    w = csv.writer(f)
+                |    w.writerow(["module", "status", "score"])
+                |    w.writerow(["core", "ok", 98])
+                |    w.writerow(["runtime", "ok", 100])
+                |
+                |print("Generated:", out)
+                |print(out.read_text())
+                |
+            """.trimMargin()
+        }
+
+        viewModelScope.launch {
+            var candidate = baseName
+            var idx = 1
+            while (File(dir, candidate).exists()) {
+                val stem = baseName.substringBeforeLast('.')
+                val ext = baseName.substringAfterLast('.')
+                candidate = "${stem}_${idx++}.$ext"
+            }
+            val node = workspaceRepo.createLocalFile(dir, candidate, code)
+            val tree = workspaceRepo.buildLocalTree(dir)
+            _uiState.update { it.copy(fileTree = tree, snackbarMessage = "Created template $candidate") }
+            openFileNode(node)
+            refreshGitStatus()
+        }
     }
 
     fun inspectSymbolDocs(symbol: String) {
@@ -610,6 +780,52 @@ class IdeViewModel(
         onDone()
     }
 
+    private fun snapshotWorkspaceFiles(root: File?): Map<String, Long> {
+        if (root == null || !root.exists()) return emptyMap()
+        return root.walkTopDown()
+            .filter { f ->
+                val rel = f.relativeTo(root).path
+                f.isFile && !rel.startsWith(".git") && !rel.contains("__pycache__") && !rel.startsWith(".venv") && !rel.startsWith("venv")
+            }
+            .associate { it.relativeTo(root).path.replace('\\', '/') to it.lastModified() }
+    }
+
+    private suspend fun syncFilesAfterExecution(dir: File?, beforeSnapshot: Map<String, Long>) {
+        if (dir == null || _uiState.value.isSafWorkspace) return
+        val afterSnapshot = snapshotWorkspaceFiles(dir)
+        val createdOrUpdated = afterSnapshot.filter { (path, mtime) ->
+            val prev = beforeSnapshot[path]
+            prev == null || mtime > prev
+        }.keys.sorted()
+
+        val tree = workspaceRepo.buildLocalTree(dir)
+        _uiState.update { cur ->
+            val refreshedTabs = cur.openTabs.map { tab ->
+                if (tab.relativePath in createdOrUpdated && !tab.isDirty) {
+                    val file = File(tab.absolutePath)
+                    if (file.exists() && file.isFile) {
+                        val ext = file.extension.lowercase()
+                        if (ext !in setOf("png", "jpg", "jpeg", "webp", "bmp")) {
+                            val updatedText = runCatching { file.readText() }.getOrDefault(tab.content)
+                            tab.copy(content = updatedText, savedContent = updatedText)
+                        } else tab
+                    } else tab
+                } else tab
+            }
+            cur.copy(
+                fileTree = tree,
+                openTabs = refreshedTabs,
+                snackbarMessage = if (createdOrUpdated.isNotEmpty()) {
+                    "Generated/updated: ${createdOrUpdated.take(2).joinToString(", ")}"
+                } else cur.snackbarMessage
+            )
+        }
+        if (createdOrUpdated.isNotEmpty()) {
+            appendTerminal("Workspace output: ${createdOrUpdated.joinToString(", ")}", isSystemInfo = true)
+        }
+        refreshGitStatus()
+    }
+
     private fun executeResolvedScript(tab: EditorTab, debug: Boolean, background: Boolean) {
         val state = _uiState.value
         if (background) {
@@ -626,9 +842,11 @@ class IdeViewModel(
         }
 
         activeRunJob?.cancel()
+        pygameSession.reset()
         val bps = tab.breakpoints
         debugController.reset(debugMode = debug, initialBreakpoints = bps)
         val pkgSet = state.activeEnv?.packages?.map { it.name }?.toSet() ?: emptySet()
+        val beforeSnapshot = snapshotWorkspaceFiles(state.activeProjectDir)
 
         activeRunJob = viewModelScope.launch {
             _uiState.update {
@@ -668,7 +886,8 @@ class IdeViewModel(
                                 )
                             )
                         }
-                    }
+                    },
+                    pygameSession = pygameSession
                 )
                 replInterpreter = interpreter
                 try {
@@ -682,9 +901,12 @@ class IdeViewModel(
                     appendTerminal("Execution stopped: ${e.message}", isSystemInfo = true)
                 } catch (e: Exception) {
                     appendTerminal("Traceback: ${e.message ?: "Runtime error"}", isError = true)
+                } finally {
+                    pygameSession.closeWindow()
                 }
             }
 
+            syncFilesAfterExecution(state.activeProjectDir, beforeSnapshot)
             _uiState.update {
                 it.copy(
                     isScriptRunning = false,
@@ -694,16 +916,53 @@ class IdeViewModel(
         }
     }
 
-    fun sendDebugCommand(command: DebugStepCommand) {
-        if (command == DebugStepCommand.STOP) {
-            debugController.sendCommand(DebugStepCommand.STOP)
-            activeRunJob?.cancel()
+    fun stopScriptExecution() {
+        pygameSession.requestQuit()
+        pygameSession.closeWindow()
+        debugController.sendCommand(DebugStepCommand.STOP)
+        activeRunJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isScriptRunning = false,
+                debuggerState = DebuggerState(runState = DebugRunState.IDLE)
+            )
+        }
+        appendTerminal("Execution stopped by user", isSystemInfo = true)
+    }
+
+    fun sendPygameTouch(type: Long, x: Float, y: Float) {
+        pygameSession.enqueueTouchEvent(type, x, y)
+    }
+
+    fun sendPygameKey(keyCode: Long, isDown: Boolean) {
+        pygameSession.enqueueKeyEvent(keyCode, isDown)
+    }
+
+    fun closePygameWindow() {
+        pygameSession.requestQuit()
+        pygameSession.closeWindow()
+    }
+
+    fun savePygameSnapshot() {
+        val dir = _uiState.value.activeProjectDir ?: return
+        val surf = pygameSession.getCurrentSurfaceSnapshot() ?: return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val stamp = SimpleDateFormat("HHmmss", Locale.US).format(Date())
+            val outFile = File(dir, "pygame_snapshot_$stamp.png")
+            surf.saveToFile(outFile)
+            val tree = workspaceRepo.buildLocalTree(dir)
             _uiState.update {
                 it.copy(
-                    isScriptRunning = false,
-                    debuggerState = DebuggerState(runState = DebugRunState.IDLE)
+                    fileTree = tree,
+                    snackbarMessage = "Saved ${outFile.name}"
                 )
             }
+        }
+    }
+
+    fun sendDebugCommand(command: DebugStepCommand) {
+        if (command == DebugStepCommand.STOP) {
+            stopScriptExecution()
         } else {
             _uiState.update {
                 it.copy(debuggerState = it.debuggerState.copy(runState = DebugRunState.RUNNING))

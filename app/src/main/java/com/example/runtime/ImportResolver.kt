@@ -35,6 +35,9 @@ object ImportResolver {
         "venv", "warnings", "weakref", "xml", "zipfile", "zlib"
     )
 
+    // GUI & imaging modules bundled directly into PySlate's Android runtime
+    val BUILTIN_RUNTIME_MODULES: Set<String> = setOf("pygame", "PIL")
+
     // Handles common import-to-PyPI package name mismatches
     val IMPORT_TO_PYPI_MAP: Map<String, String> = mapOf(
         "cv2" to "opencv-python",
@@ -96,6 +99,7 @@ object ImportResolver {
         val candidates = extractTopLevelImports(source).filter { mod ->
             val pypi = (IMPORT_TO_PYPI_MAP[mod] ?: mod).lowercase()
             !STDLIB_MODULES.contains(mod) &&
+                !BUILTIN_RUNTIME_MODULES.contains(mod) &&
                 !localModuleNames.contains(mod) &&
                 !installedNames.contains(mod.lowercase()) &&
                 !installedNames.contains(pypi)

@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,8 +25,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,11 +38,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.theme.SlateBg
-import com.example.ui.theme.SlateBorder
 import com.example.ui.theme.SlateLightGray
 import com.example.ui.theme.SlateMutedGray
 import com.example.ui.theme.SlateSurface
-import com.example.ui.theme.SlateSurfaceContainer
 import com.example.ui.theme.SlateWhite
 
 @Composable
@@ -64,10 +61,9 @@ fun WelcomeGateScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 460.dp)
+                .widthIn(max = 420.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(SlateSurface)
-                .border(1.dp, SlateBorder, RoundedCornerShape(20.dp))
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -77,35 +73,34 @@ fun WelcomeGateScreen(
                 contentDescription = "PySlate icon",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(72.dp)
+                    .size(68.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .border(1.dp, SlateBorder, RoundedCornerShape(16.dp))
             )
 
-            Text(
-                text = "PySlate",
-                style = MaterialTheme.typography.headlineMedium,
-                color = SlateWhite
-            )
-
-            Text(
-                text = "Minimalist monochrome Python 3.13 IDE for Android. Code, debug, manage venvs & Git locally, or sync source files across devices.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = SlateMutedGray,
-                textAlign = TextAlign.Center
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "PySlate",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = SlateWhite
+                )
+                Text(
+                    text = "Distraction-free Python 3.13 IDE for Android.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SlateMutedGray,
+                    textAlign = TextAlign.Center
+                )
+            }
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(SlateSurfaceContainer)
-                    .border(1.dp, SlateBorder, RoundedCornerShape(12.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .background(SlateBg)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                FeatureRow(Icons.Outlined.Code, "Sora Python Editor, PEP 8 Lint & Step Debugger")
-                FeatureRow(Icons.Outlined.Terminal, "REPL, Pip Smart Imports, Git & Background Service")
+                FeatureRow(Icons.Outlined.Code, "Colorful Syntax, Auto-Imports & Step Debugger")
+                FeatureRow(Icons.Outlined.Terminal, "REPL, Pygame Canvas, File Output & Git")
             }
 
             if (!authErrorMessage.isNullOrBlank()) {
@@ -126,17 +121,16 @@ fun WelcomeGateScreen(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(50.dp)
                     .testTag("welcome_google_signin_button")
             ) {
                 Icon(Icons.Outlined.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Sign in with Google for Cloud Sync")
+                Text("Sign in with Google")
             }
 
-            OutlinedButton(
+            TextButton(
                 onClick = onContinueLocalClicked,
-                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)

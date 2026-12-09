@@ -313,7 +313,7 @@ object PythonStdlib {
         })
 
         scope.setLocal("str", PyBuiltinType("str") { args, _ ->
-            if (args.isEmpty()) "" else formatPyStr(args[0])
+            if (args.isEmpty()) "" else interp.formatPyStrAsync(args[0], 0)
         })
 
         scope.setLocal("repr", PyBuiltin("repr") { args, _ ->
@@ -434,8 +434,14 @@ object PythonStdlib {
         })
 
         scope.setLocal("open", PyBuiltin("open") { args, kwargs ->
-            val pathArg = args.firstOrNull()?.toString()
+            val rawArg = args.firstOrNull()
                 ?: throw PyInterpreterException("TypeError: open() missing required argument 'file'", 0, "TypeError")
+            val pathArg = if (rawArg is PyInstance) {
+                (rawArg.fields["_path_str"] ?: rawArg.fields["_path"])?.toString()
+                    ?: interp.formatPyStrAsync(rawArg, 0)
+            } else {
+                rawArg.toString()
+            }
             val mode = (args.getOrNull(1) ?: kwargs["mode"])?.toString() ?: "r"
             val resolvedFile = if (File(pathArg).isAbsolute || interp.workspaceDir == null) {
                 File(pathArg)
@@ -734,6 +740,11 @@ object PythonStdlib {
                 PyModule("urllib", linkedMapOf("request" to requestMod))
             }
 
+            "csv" -> createCsvModule()
+            "pathlib" -> createPathlibModule(workspaceDir)
+            "pygame" -> (interp.pygameSession ?: PygameSession()).buildPygameModule(workspaceDir)
+            "PIL" -> (interp.pygameSession ?: PygameSession()).buildPilModule(workspaceDir)
+
             else -> null
         }
     }
@@ -955,6 +966,106 @@ object PythonStdlib {
                 list.subList(start.coerceIn(0, list.size), stop.coerceIn(0, list.size)).toMutableList()
             }
         ))
+    }
+
+    private fun createCsvModule(): PyModule {
+        val writerCls = PyClass("csv_writer", emptyList(), linkedMapOf())
+        return PyModule("csv", linkedMapOf(
+            "reader" to PyBuiltin("reader") { args, kwargs ->
+                val src = args.firstOrNull()
+                val delim = kwargs["delimiter"]?.toString()?.firstOrNull() ?: ','
+                val lines = when (src) {
+                    is PyFile -> src.readLines()
+                    is Iterable<*> -> src.map { it?.toString() ?: "" }
+                    else -> emptyList()
+                }
+                lines.map { line ->
+                    line.trimEnd('\r', '\n').split(delim).toMutableList<Any?>()
+                }.toMutableList()
+            },
+            "writer" to PyBuiltin("writer") { args, kwargs ->
+                val targetFile = args.firstOrNull() as? PyFile
+                val delim = kwargs["delimiter"]?.toString() ?: ","
+                PyInstance(writerCls, linkedMapOf(
+                    "writerow" to PyBuiltin("writerow") { rArgs, _ ->
+                        val row = toIterable(rArgs.firstOrNull(), 0).joinToString(delim) { formatPyStr(it) }
+                        targetFile?.writeText("$row\n")
+                        null
+                    },
+                    "writerows" to PyBuiltin("writerows") { rArgs, _ ->
+                        toIterable(rArgs.firstOrNull(), 0).forEach { rowObj ->
+                            val row = toIterable(rowObj, 0).joinToString(delim) { formatPyStr(it) }
+                            targetFile?.writeText("$row\n")
+                        }
+                        null
+                    }
+                ))
+            }
+        ))
+    }
+
+    private fun createPathlibModule(workspaceDir: File?): PyModule {
+        val pathCls = PyClass("Path", emptyList(), linkedMapOf())
+        fun makePathInstance(rawPath: String): PyInstance {
+            val file = resolveFile(workspaceDir, rawPath)
+            val fields = linkedMapOf<String, Any?>(
+                "_path" to rawPath,
+                "_path_str" to file.path,
+                "name" to file.name,
+                "stem" to file.nameWithoutExtension,
+                "suffix" to if (file.extension.isNotEmpty()) ".${file.extension}" else "",
+                "exists" to PyBuiltin("exists") { _, _ -> file.exists() },
+                "is_file" to PyBuiltin("is_file") { _, _ -> file.isFile },
+                "is_dir" to PyBuiltin("is_dir") { _, _ -> file.isDirectory },
+                "mkdir" to PyBuiltin("mkdir") { _, kwargs ->
+                    val parents = isTruthy(kwargs["parents"])
+                    if (parents) file.mkdirs() else file.mkdir()
+                    null
+                },
+                "read_text" to PyBuiltin("read_text") { _, _ ->
+                    if (!file.exists()) throw PyInterpreterException("FileNotFoundError: '${file.name}'", 0, "FileNotFoundError")
+                    file.readText()
+                },
+                "write_text" to PyBuiltin("write_text") { wArgs, _ ->
+                    val text = wArgs.firstOrNull()?.toString() ?: ""
+                    file.parentFile?.mkdirs()
+                    file.writeText(text)
+                    text.length.toLong()
+                },
+                "unlink" to PyBuiltin("unlink") { _, _ ->
+                    file.delete()
+                    null
+                },
+                "joinpath" to PyBuiltin("joinpath") { jArgs, _ ->
+                    val joined = (listOf(rawPath.trimEnd('/')) + jArgs.map { it.toString().trim('/') }).joinToString("/")
+                    makePathInstance(joined)
+                },
+                "__str__" to PyBuiltin("__str__") { _, _ -> file.path }
+            )
+            fields["_lazy_parent"] = PyLazyProperty {
+                val canonFile = file.canonicalFile
+                val p = canonFile.parentFile
+                if (p == null || p == canonFile) {
+                    makePathInstance(canonFile.path)
+                } else {
+                    val wsCanon = workspaceDir?.canonicalFile
+                    val rel = if (wsCanon != null && p.path.startsWith(wsCanon.path + File.separator)) {
+                        p.relativeTo(wsCanon).path
+                    } else if (wsCanon != null && p == wsCanon) {
+                        "."
+                    } else {
+                        p.path
+                    }
+                    makePathInstance(rel)
+                }
+            }
+            return PyInstance(pathCls, fields)
+        }
+        pathCls.members["__call_override__"] = PyBuiltin("Path") { args, _ ->
+            val joined = if (args.isEmpty()) "." else args.joinToString("/") { it.toString().trimEnd('/') }
+            makePathInstance(joined)
+        }
+        return PyModule("pathlib", linkedMapOf("Path" to pathCls))
     }
 
     private fun hashInstance(alg: String, input: Any?): PyInstance {
@@ -1196,6 +1307,96 @@ object PythonStdlib {
                 else -> throw PyInterpreterException("AttributeError: 'TextIOWrapper' has no attribute '$attr'", line, "AttributeError")
             }
         }
+        if (target is PySurfaceData) {
+            return when (attr) {
+                "fill" -> PyBuiltin("fill") { args, _ ->
+                    target.clearWithColor(parsePyColor(args.firstOrNull()))
+                    null
+                }
+                "blit" -> PyBuiltin("blit") { args, _ ->
+                    val src = args.getOrNull(0) as? PySurfaceData
+                        ?: throw PyInterpreterException("TypeError: source must be Surface", line, "TypeError")
+                    val dest = args.getOrNull(1)
+                    val (dx, dy) = when (dest) {
+                        is PyRectData -> dest.x to dest.y
+                        is List<*> -> toDouble(dest.getOrNull(0)).toFloat() to toDouble(dest.getOrNull(1)).toFloat()
+                        else -> 0f to 0f
+                    }
+                    target.blitFrom(src, dx, dy)
+                    PyRectData(dx, dy, src.width.toFloat(), src.height.toFloat())
+                }
+                "get_width" -> PyBuiltin("get_width") { _, _ -> target.width.toLong() }
+                "get_height" -> PyBuiltin("get_height") { _, _ -> target.height.toLong() }
+                "get_size" -> PyBuiltin("get_size") { _, _ -> PyTuple(listOf(target.width.toLong(), target.height.toLong())) }
+                "get_rect" -> PyBuiltin("get_rect") { _, kwargs ->
+                    val rect = PyRectData(0f, 0f, target.width.toFloat(), target.height.toFloat())
+                    (kwargs["center"] as? List<*>)?.let { pt ->
+                        val cx = toDouble(pt.getOrNull(0)).toFloat()
+                        val cy = toDouble(pt.getOrNull(1)).toFloat()
+                        rect.x = cx - rect.w / 2f
+                        rect.y = cy - rect.h / 2f
+                    }
+                    (kwargs["topleft"] as? List<*>)?.let { pt ->
+                        rect.x = toDouble(pt.getOrNull(0)).toFloat()
+                        rect.y = toDouble(pt.getOrNull(1)).toFloat()
+                    }
+                    rect
+                }
+                "save" -> PyBuiltin("save") { args, _ ->
+                    val path = args.firstOrNull()?.toString() ?: "image.png"
+                    target.saveToFile(resolveFile(interp.workspaceDir, path))
+                    null
+                }
+                "width" -> target.width.toLong()
+                "height" -> target.height.toLong()
+                "size" -> PyTuple(listOf(target.width.toLong(), target.height.toLong()))
+                else -> throw PyInterpreterException("AttributeError: 'Surface' has no attribute '$attr'", line, "AttributeError")
+            }
+        }
+        if (target is PyRectData) {
+            return when (attr) {
+                "x" -> target.x.toDouble()
+                "y" -> target.y.toDouble()
+                "w", "width" -> target.w.toDouble()
+                "h", "height" -> target.h.toDouble()
+                "left" -> target.left.toDouble()
+                "top" -> target.top.toDouble()
+                "right" -> target.right.toDouble()
+                "bottom" -> target.bottom.toDouble()
+                "centerx" -> target.centerx.toDouble()
+                "centery" -> target.centery.toDouble()
+                "center" -> PyTuple(listOf(target.centerx.toDouble(), target.centery.toDouble()))
+                "topleft" -> PyTuple(listOf(target.x.toDouble(), target.y.toDouble()))
+                "size" -> PyTuple(listOf(target.w.toDouble(), target.h.toDouble()))
+                "copy" -> PyBuiltin("copy") { _, _ -> target.copyRect() }
+                "colliderect" -> PyBuiltin("colliderect") { args, _ ->
+                    val other = args.firstOrNull() as? PyRectData ?: return@PyBuiltin false
+                    target.collidesWith(other)
+                }
+                "collidepoint" -> PyBuiltin("collidepoint") { args, _ ->
+                    val pt = args.firstOrNull() as? List<*>
+                    val px = if (pt != null) toDouble(pt.getOrNull(0)).toFloat() else toDouble(args.getOrNull(0)).toFloat()
+                    val py = if (pt != null) toDouble(pt.getOrNull(1)).toFloat() else toDouble(args.getOrNull(1)).toFloat()
+                    target.containsPoint(px, py)
+                }
+                "move_ip" -> PyBuiltin("move_ip") { args, _ ->
+                    target.x += toDouble(args.getOrNull(0)).toFloat()
+                    target.y += toDouble(args.getOrNull(1)).toFloat()
+                    null
+                }
+                "clamp_ip" -> PyBuiltin("clamp_ip") { args, _ ->
+                    val bounds = args.firstOrNull() as? PyRectData ?: return@PyBuiltin null
+                    if (target.w <= bounds.w) {
+                        target.x = target.x.coerceIn(bounds.x, bounds.x + bounds.w - target.w)
+                    }
+                    if (target.h <= bounds.h) {
+                        target.y = target.y.coerceIn(bounds.y, bounds.y + bounds.h - target.h)
+                    }
+                    null
+                }
+                else -> throw PyInterpreterException("AttributeError: 'Rect' has no attribute '$attr'", line, "AttributeError")
+            }
+        }
         throw PyInterpreterException("AttributeError: '${pyTypeName(target)}' has no attribute '$attr'", line, "AttributeError")
     }
 
@@ -1362,9 +1563,12 @@ object PythonStdlib {
         is PySet -> if (v.items.isEmpty()) "set()" else "{${v.items.joinToString(", ") { formatPyRepr(it) }}}"
         is List<*> -> "[${v.joinToString(", ") { formatPyRepr(it) }}]"
         is Map<*, *> -> "{${v.entries.joinToString(", ") { "${formatPyRepr(it.key)}: ${formatPyRepr(it.value)}" }}}"
-        is PyInstance -> v.fields["__str__"]?.let { fn ->
-            if (fn is PyBuiltin) "<${v.pyClass.name}>" else v.toString()
-        } ?: "<${v.pyClass.name} object>"
+        is PyInstance -> {
+            val pathStr = if (v.pyClass.name == "Path") (v.fields["_path_str"] ?: v.fields["_path"])?.toString() else null
+            pathStr ?: v.fields["__str__"]?.let { fn ->
+                if (fn is PyBuiltin) "<${v.pyClass.name}>" else v.toString()
+            } ?: "<${v.pyClass.name} object>"
+        }
         is PyExceptionValue -> v.message
         else -> v.toString()
     }
@@ -1390,6 +1594,8 @@ object PythonStdlib {
         is PyInstance -> v.pyClass.name
         is PyModule -> "module"
         is PyFile -> "TextIOWrapper"
+        is PySurfaceData -> "Surface"
+        is PyRectData -> "Rect"
         else -> "object"
     }
 }

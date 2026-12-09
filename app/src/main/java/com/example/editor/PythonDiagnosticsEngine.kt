@@ -430,4 +430,56 @@ object PythonDiagnosticsEngine {
         }
         return balance > 0
     }
+
+    private val autoImportCandidates = listOf(
+        "math", "json", "random", "re", "datetime", "os", "time", "sys",
+        "hashlib", "base64", "collections", "itertools", "statistics",
+        "csv", "pathlib", "pygame"
+    )
+
+    fun detectMissingAutoImports(source: String): List<String> {
+        val codeOnly = source.lines()
+            .filterNot { it.trimStart().startsWith("#") }
+            .joinToString("\n")
+        val existingImports = com.example.runtime.ImportResolver.extractTopLevelImports(source).toSet()
+        return autoImportCandidates.filter { mod ->
+            mod !in existingImports &&
+                Regex("""(?<![.\w])${Regex.escape(mod)}\s*\.""").containsMatchIn(codeOnly)
+        }
+    }
+
+    fun applyAutoImports(source: String): Pair<String, List<String>> {
+        val missing = detectMissingAutoImports(source)
+        if (missing.isEmpty()) return source to emptyList()
+        val lines = source.lines().toMutableList()
+        var insertAt = 0
+        // Skip leading docstring or comments/shebang
+        while (insertAt < lines.size) {
+            val t = lines[insertAt].trim()
+            if (t.isEmpty() || t.startsWith("#")) {
+                insertAt++
+                continue
+            }
+            if (t.startsWith("\"\"\"") || t.startsWith("'''")) {
+                val delim = t.take(3)
+                val sameLineEnd = t.indexOf(delim, 3) != -1
+                insertAt++
+                if (!sameLineEnd) {
+                    while (insertAt < lines.size && !lines[insertAt].contains(delim)) {
+                        insertAt++
+                    }
+                    if (insertAt < lines.size) insertAt++
+                }
+                continue
+            }
+            if (t.startsWith("import ") || t.startsWith("from ")) {
+                insertAt++
+                continue
+            }
+            break
+        }
+        val importsBlock = missing.sorted().map { "import $it" }
+        lines.addAll(insertAt, importsBlock)
+        return lines.joinToString("\n") to missing.sorted()
+    }
 }

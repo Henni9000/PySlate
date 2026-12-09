@@ -230,6 +230,10 @@ data class PyBuiltinType(
     val factory: suspend (List<Any?>, Map<String, Any?>) -> Any?
 )
 
+class PyLazyProperty(
+    val getter: () -> Any?
+)
+
 data class PyExceptionValue(
     val typeName: String,
     val message: String
@@ -303,7 +307,8 @@ class PythonInterpreter(
     private val installedPackages: Set<String>,
     private val onPrint: suspend (String, Boolean) -> Unit,
     private val controller: DebugSessionController = DebugSessionController(),
-    private val onPaused: suspend (DebugPauseSnapshot) -> Unit = {}
+    private val onPaused: suspend (DebugPauseSnapshot) -> Unit = {},
+    val pygameSession: PygameSession? = null
 ) {
     private val globalScope = PyScope().apply {
         setLocal("__name__", "__main__")
@@ -716,7 +721,11 @@ class PythonInterpreter(
                     var guard = 0
                     var broke = false
                     while (PythonStdlib.isTruthy(evalExpr(condExpr, scope, stmt.line))) {
-                        if (++guard > 100_000) throw PyInterpreterException("Loop safety limit reached (100k iterations)", stmt.line)
+                        yield()
+                        if (controller.stopRequested) throw InterruptedException("Execution stopped")
+                        if (pygameSession?.isWindowOpen != true && ++guard > 100_000) {
+                            throw PyInterpreterException("Loop safety limit reached (100k iterations)", stmt.line)
+                        }
                         val sig = execBlock(stmt.children, scope, fileName)
                         if (sig is PySignal.Break) { broke = true; break }
                         if (sig is PySignal.Return) return sig
@@ -942,7 +951,7 @@ class PythonInterpreter(
         return null
     }
 
-    private suspend fun formatPyStrAsync(v: Any?, line: Int): String {
+    internal suspend fun formatPyStrAsync(v: Any?, line: Int): String {
         if (v is PyInstance) {
             val strFn = v.fields["__str__"] ?: lookupClassMember(v.pyClass, "__str__")
             if (strFn is PyFunction) {
@@ -1534,6 +1543,8 @@ class PythonInterpreter(
         }
         if (target is PyInstance) {
             if (target.fields.containsKey(attr)) return target.fields[attr]
+            val lazyProp = target.fields["_lazy_$attr"] as? PyLazyProperty
+            if (lazyProp != null) return lazyProp.getter()
             val clsMember = lookupClassMember(target.pyClass, attr)
             if (clsMember != null) {
                 return if (clsMember is PyFunction) PyBoundMethod(target, clsMember) else clsMember
@@ -1554,6 +1565,20 @@ class PythonInterpreter(
             is PyInstance -> target.fields[attr] = value
             is PyClass -> target.members[attr] = value
             is PyModule -> target.members[attr] = value
+            is PyRectData -> {
+                val f = PythonStdlib.toDouble(value).toFloat()
+                when (attr) {
+                    "x", "left" -> target.x = f
+                    "y", "top" -> target.y = f
+                    "w", "width" -> target.w = f
+                    "h", "height" -> target.h = f
+                    "right" -> target.x = f - target.w
+                    "bottom" -> target.y = f - target.h
+                    "centerx" -> target.x = f - target.w / 2f
+                    "centery" -> target.y = f - target.h / 2f
+                    else -> throw PyInterpreterException("AttributeError: 'Rect' has no writable attribute '$attr'", line, "AttributeError")
+                }
+            }
             else -> throw PyInterpreterException("AttributeError: '${PythonStdlib.pyTypeName(target)}' object has no attribute '$attr'", line, "AttributeError")
         }
     }
@@ -1831,6 +1856,12 @@ class PythonInterpreter(
             val out = mutableListOf<Any?>()
             repeat(right.toInt().coerceIn(0, 50_000)) { out.addAll(left) }
             return out
+        }
+        if (op == "/" && left is PyInstance && left.pyClass.name == "Path") {
+            val joinFn = left.fields["joinpath"] as? PyBuiltin
+            if (joinFn != null) {
+                return runBlocking { joinFn.invoke(listOf(right?.toString() ?: ""), emptyMap()) }
+            }
         }
         if (op == "-" && left is PySet && right is PySet) {
             return PySet(LinkedHashSet(left.items.filterNot { it in right.items }))
