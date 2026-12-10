@@ -12,16 +12,22 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
 
 object ImportResolver {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(2, TimeUnit.SECONDS)
-        .readTimeout(2, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .build()
+
+    private val wheelDownloadClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
     val STDLIB_MODULES: Set<String> = setOf(
-        "abc", "argparse", "array", "ast", "asyncio", "base64", "bisect", "builtins",
+        "abc", "android", "argparse", "array", "ast", "asyncio", "base64", "bisect", "builtins",
         "calendar", "cmath", "collections", "contextlib", "copy", "csv", "ctypes",
         "dataclasses", "datetime", "decimal", "difflib", "enum", "errno", "fnmatch",
         "fractions", "functools", "gc", "getopt", "getpass", "glob", "gzip", "hashlib",
@@ -35,8 +41,8 @@ object ImportResolver {
         "venv", "warnings", "weakref", "xml", "zipfile", "zlib"
     )
 
-    // GUI & imaging modules bundled directly into PySlate's Android runtime
-    val BUILTIN_RUNTIME_MODULES: Set<String> = setOf("pygame", "PIL")
+    // GUI, imaging & Android integration modules bundled directly into PySlate's runtime
+    val BUILTIN_RUNTIME_MODULES: Set<String> = setOf("pygame", "PIL", "android")
 
     // Handles common import-to-PyPI package name mismatches
     val IMPORT_TO_PYPI_MAP: Map<String, String> = mapOf(
@@ -132,13 +138,16 @@ object ImportResolver {
         }
     }
 
-    suspend fun fetchPypiPackageDetails(packageName: String): InstalledPackage? = withContext(Dispatchers.IO) {
+    suspend fun fetchPypiPackageDetails(
+        packageName: String,
+        sitePackagesDir: File? = null
+    ): InstalledPackage? = withContext(Dispatchers.IO) {
         val clean = packageName.trim()
         if (clean.isBlank()) return@withContext null
         val url = "https://pypi.org/pypi/$clean/json"
         return@withContext runCatching {
             val req = Request.Builder().url(url).build()
-            client.newCall(req).execute().use { resp ->
+            val parsedPkg = client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string() ?: return@use null
                 val json = JSONObject(body)
@@ -147,24 +156,89 @@ object ImportResolver {
                 val summary = info.optString("summary", "Python package from PyPI").take(140)
                 val urls = json.optJSONArray("urls")
                 var purePython = !NATIVE_EXTENSION_PACKAGES.any { it.equals(clean, ignoreCase = true) }
+                var pureWheelUrl: String? = null
                 if (urls != null) {
                     for (i in 0 until urls.length()) {
-                        val fileName = urls.getJSONObject(i).optString("filename", "")
-                        if (fileName.endsWith("py3-none-any.whl")) {
+                        val obj = urls.getJSONObject(i)
+                        val fileName = obj.optString("filename", "")
+                        if (fileName.endsWith("py3-none-any.whl") || fileName.contains("none-any.whl")) {
                             purePython = true
+                            pureWheelUrl = obj.optString("url", "").takeIf { it.startsWith("https://") }
                             break
                         }
                     }
                 }
-                InstalledPackage(
-                    name = info.optString("name", clean),
-                    version = version,
-                    summary = summary,
-                    isPurePython = purePython,
-                    arm64WheelSupported = true
+                Triple(
+                    InstalledPackage(
+                        name = info.optString("name", clean),
+                        version = version,
+                        summary = summary,
+                        isPurePython = purePython,
+                        arm64WheelSupported = true
+                    ),
+                    pureWheelUrl,
+                    purePython
                 )
+            } ?: return@runCatching null
+
+            val (pkgInfo, wheelUrl, _) = parsedPkg
+            if (sitePackagesDir != null && !wheelUrl.isNullOrBlank()) {
+                runCatching {
+                    sitePackagesDir.mkdirs()
+                    downloadAndExtractWheel(wheelUrl, sitePackagesDir)
+                }
             }
+            pkgInfo
         }.getOrNull()
+    }
+
+    /**
+     * Safely downloads a pure-Python `.whl` zip and extracts only pure `.py`/package files
+     * into [targetDir] using strict Zip-Slip canonical path validation. Native binary
+     * code extensions (.so/.dex/.jar/.dll/.pyd) are skipped for Google Play compliance.
+     */
+    internal fun extractPurePythonWheelStream(zipStream: java.io.InputStream, targetDir: File): Int {
+        targetDir.mkdirs()
+        val rootCanonical = targetDir.canonicalPath
+        val allowedExtensions = setOf("py", "pyi", "txt", "json", "csv", "yaml", "yml", "md")
+        var extractedCount = 0
+        ZipInputStream(zipStream.buffered()).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val entryName = entry.name.replace('\\', '/')
+                val topDir = entryName.substringBefore('/')
+                val ext = entryName.substringAfterLast('.', "").lowercase()
+                val shouldSkip = entry.isDirectory ||
+                    entryName.isBlank() ||
+                    entryName.startsWith("/") ||
+                    entryName.contains("..") ||
+                    topDir.endsWith(".dist-info") ||
+                    topDir.endsWith(".data") ||
+                    entryName.contains("__pycache__") ||
+                    ext !in allowedExtensions
+                if (!shouldSkip) {
+                    val outFile = File(targetDir, entryName)
+                    val outCanonical = outFile.canonicalPath
+                    if (outCanonical.startsWith(rootCanonical + File.separator)) {
+                        outFile.parentFile?.mkdirs()
+                        outFile.outputStream().use { out -> zis.copyTo(out) }
+                        extractedCount++
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        return extractedCount
+    }
+
+    private fun downloadAndExtractWheel(wheelUrl: String, sitePackagesDir: File) {
+        val req = Request.Builder().url(wheelUrl).build()
+        wheelDownloadClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return
+            val stream = resp.body?.byteStream() ?: return
+            extractPurePythonWheelStream(stream, sitePackagesDir)
+        }
     }
 
     private fun fetchPypiMetadata(packageName: String): Pair<String, Boolean>? {

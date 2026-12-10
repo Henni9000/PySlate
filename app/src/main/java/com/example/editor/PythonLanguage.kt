@@ -173,10 +173,12 @@ class PythonLanguage(
         val BUILTIN_NAMES: Set<String> = PYTHON_BUILTINS.map { it.first }.toSet()
 
         val PYTHON_STDLIB_MODULES = listOf(
-            "PIL", "asyncio", "collections", "csv", "dataclasses", "datetime", "functools",
-            "hashlib", "http", "itertools", "json", "logging", "math", "os",
-            "pathlib", "pygame", "random", "re", "shutil", "socket", "statistics",
-            "subprocess", "sys", "time", "typing", "unittest", "urllib", "uuid"
+            "PIL", "android", "asyncio", "bisect", "cmath", "collections", "contextlib",
+            "copy", "csv", "dataclasses", "datetime", "decimal", "enum", "fractions",
+            "functools", "glob", "hashlib", "heapq", "http", "io", "itertools", "json",
+            "logging", "math", "os", "pathlib", "pprint", "pygame", "random", "re",
+            "shutil", "socket", "sqlite3", "statistics", "struct", "subprocess", "sys",
+            "time", "typing", "unittest", "urllib", "uuid"
         )
     }
 }

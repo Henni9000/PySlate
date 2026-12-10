@@ -86,23 +86,55 @@ fun isPhysicalKeyboardActive(configuration: Configuration): Boolean {
 
 class EditorBridge {
     var editorRef: CodeEditor? = null
+    var isReadOnly: Boolean = false
     private var suppressContentCallback = false
     private var manualSoftInputOverride: Boolean? = null
+
+    fun ensureFocus(editor: CodeEditor? = editorRef): CodeEditor? {
+        val target = editor ?: return null
+        if (!target.isFocused) {
+            target.requestFocusFromTouch()
+            target.requestFocus()
+        }
+        return target
+    }
+
+    private fun insertOrReplaceAtCursor(
+        editor: CodeEditor,
+        text: String,
+        relativeCursorOffset: Int = text.length
+    ) {
+        if (editor.isEditable) {
+            editor.insertText(text, relativeCursorOffset)
+            return
+        }
+        val cursor = editor.cursor
+        val baseIndex = cursor.left
+        if (cursor.isSelected) {
+            editor.text.replace(cursor.leftLine, cursor.leftColumn, cursor.rightLine, cursor.rightColumn, text)
+        } else {
+            editor.text.insert(cursor.leftLine, cursor.leftColumn, text)
+        }
+        val targetIndex = (baseIndex + relativeCursorOffset).coerceIn(0, editor.text.length)
+        val pos = editor.text.indexer.getCharPosition(targetIndex)
+        editor.setSelection(pos.line, pos.column, true)
+    }
 
     fun applyToolbarAction(
         actionType: ToolbarActionType,
         textToInsert: String,
         tabWidth: Int,
         commentShortcutAtLineStart: Boolean = true
-    ) {
-        val editor = editorRef ?: return
+    ): Boolean {
+        val editor = ensureFocus() ?: return false
+        if (isReadOnly) return false
         val cursor = editor.cursor
         when (actionType) {
             ToolbarActionType.INSERT -> {
                 if (textToInsert == "#" && commentShortcutAtLineStart) {
                     toggleLineStartComments(editor)
                 } else {
-                    editor.insertText(textToInsert, textToInsert.length)
+                    insertOrReplaceAtCursor(editor, textToInsert, textToInsert.length)
                 }
             }
             ToolbarActionType.PAIR -> {
@@ -113,12 +145,12 @@ class EditorBridge {
                     val wrapped = "$left$selected$right"
                     editor.text.replace(cursor.left, cursor.right, wrapped)
                 } else {
-                    editor.insertText("$left$right", 1)
+                    insertOrReplaceAtCursor(editor, "$left$right", 1)
                 }
             }
             ToolbarActionType.INDENT -> {
                 val spaces = " ".repeat(tabWidth)
-                editor.insertText(spaces, spaces.length)
+                insertOrReplaceAtCursor(editor, spaces, spaces.length)
             }
             ToolbarActionType.OUTDENT -> {
                 val line = cursor.leftLine
@@ -160,6 +192,7 @@ class EditorBridge {
             ToolbarActionType.MOVE_UP -> editor.moveSelection(SelectionMovement.UP)
             ToolbarActionType.MOVE_DOWN -> editor.moveSelection(SelectionMovement.DOWN)
         }
+        return true
     }
 
     private fun toggleLineStartComments(editor: CodeEditor) {
@@ -245,15 +278,15 @@ class EditorBridge {
     }
 
     fun undo() {
-        editorRef?.undo()
+        ensureFocus()?.undo()
     }
 
     fun redo() {
-        editorRef?.redo()
+        ensureFocus()?.redo()
     }
 
     fun jumpToLine(lineOneBased: Int, columnOneBased: Int = 1) {
-        val editor = editorRef ?: return
+        val editor = ensureFocus() ?: return
         val maxLine = (editor.lineCount - 1).coerceAtLeast(0)
         val line = (lineOneBased - 1).coerceIn(0, maxLine)
         val col = (columnOneBased - 1).coerceIn(0, editor.text.getColumnCount(line))
@@ -342,9 +375,12 @@ fun SoraEditorView(
 
     DisposableEffect(Unit) {
         onDispose {
-            editorInstance?.setEditorLanguage(EmptyLanguage())
-            editorInstance?.release()
-            bridge.editorRef = null
+            val owned = editorInstance
+            owned?.setEditorLanguage(EmptyLanguage())
+            owned?.release()
+            if (owned != null && bridge.editorRef === owned) {
+                bridge.editorRef = null
+            }
         }
     }
 
@@ -541,10 +577,10 @@ fun SoraEditorView(
                 CodeEditor(ctx).apply {
                     isFocusable = true
                     isFocusableInTouchMode = true
-                    isEditable = true
+                    isEditable = !tab.isReadOnly
                     // Bypass Sora's KeyboardUtils check which misfires when hardKeyboardHidden == YES
                     isDisableSoftKbdIfHardKbdAvailable = false
-                    isSoftKeyboardEnabled = bridge.shouldEnableSoftKeyboard(latestHardwareKeyboardActive)
+                    isSoftKeyboardEnabled = !tab.isReadOnly && bridge.shouldEnableSoftKeyboard(latestHardwareKeyboardActive)
 
                     colorScheme = editorScheme
                     setEditorLanguage(pythonLanguage)
@@ -572,7 +608,7 @@ fun SoraEditorView(
                         latestOnCursorMoved(left.line + 1, left.column + 1)
                     }
                     subscribeEvent(ClickEvent::class.java) { _, _ ->
-                        val enableSoftKbd = bridge.shouldEnableSoftKeyboard(latestHardwareKeyboardActive)
+                        val enableSoftKbd = isEditable && bridge.shouldEnableSoftKeyboard(latestHardwareKeyboardActive)
                         isDisableSoftKbdIfHardKbdAvailable = false
                         isSoftKeyboardEnabled = enableSoftKbd
                         if (enableSoftKbd) {
@@ -580,13 +616,19 @@ fun SoraEditorView(
                         }
                     }
 
+                    bridge.isReadOnly = tab.isReadOnly
                     bridge.editorRef = this
                     editorInstance = this
                 }
             },
             update = { editor ->
+                if (bridge.editorRef !== editor) {
+                    bridge.editorRef = editor
+                }
+                bridge.isReadOnly = tab.isReadOnly
+                editor.isEditable = !tab.isReadOnly
                 editor.isDisableSoftKbdIfHardKbdAvailable = false
-                editor.isSoftKeyboardEnabled = bridge.shouldEnableSoftKeyboard(latestHardwareKeyboardActive)
+                editor.isSoftKeyboardEnabled = !tab.isReadOnly && bridge.shouldEnableSoftKeyboard(latestHardwareKeyboardActive)
                 editor.setTextSize(settings.fontSizeSp.toFloat())
                 editor.setLineSpacing(0f, settings.lineHeightScale)
                 editor.tabWidth = settings.tabWidth

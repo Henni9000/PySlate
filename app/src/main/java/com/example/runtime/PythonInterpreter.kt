@@ -122,7 +122,9 @@ class DebugSessionController {
 class PyScope(
     val locals: MutableMap<String, Any?> = linkedMapOf(),
     val parent: PyScope? = null,
-    val globalNames: MutableSet<String> = mutableSetOf()
+    val globalNames: MutableSet<String> = mutableSetOf(),
+    val nonlocalNames: MutableSet<String> = mutableSetOf(),
+    var yieldSink: MutableList<Any?>? = null
 ) {
     fun root(): PyScope {
         var cur = this
@@ -130,22 +132,46 @@ class PyScope(
         return cur
     }
 
+    fun effectiveYieldSink(): MutableList<Any?>? {
+        var cur: PyScope? = this
+        while (cur != null) {
+            if (cur.yieldSink != null) return cur.yieldSink
+            cur = cur.parent
+        }
+        return null
+    }
+
+    private fun findEnclosingScopeWith(name: String): PyScope? {
+        var cur = parent
+        while (cur != null && cur.parent != null) {
+            if (cur.locals.containsKey(name)) return cur
+            cur = cur.parent
+        }
+        return if (parent != null && parent.locals.containsKey(name)) parent else null
+    }
+
     fun contains(name: String): Boolean {
+        if (name in globalNames) return root().locals.containsKey(name)
+        if (name in nonlocalNames) return findEnclosingScopeWith(name) != null
         if (locals.containsKey(name)) return true
         return parent?.contains(name) == true
     }
 
     fun get(name: String): Any? {
         if (name in globalNames) return root().locals[name]
+        if (name in nonlocalNames) return findEnclosingScopeWith(name)?.locals?.get(name)
         if (locals.containsKey(name)) return locals[name]
         return parent?.get(name)
     }
 
     fun set(name: String, value: Any?) {
-        if (name in globalNames) {
-            root().locals[name] = value
-        } else {
-            locals[name] = value
+        when {
+            name in globalNames -> root().locals[name] = value
+            name in nonlocalNames -> {
+                val target = findEnclosingScopeWith(name)
+                if (target != null) target.locals[name] = value else locals[name] = value
+            }
+            else -> locals[name] = value
         }
     }
 
@@ -173,6 +199,37 @@ data class PyTuple(val items: List<Any?>) : List<Any?> by items
 
 data class PySet(val items: LinkedHashSet<Any?> = LinkedHashSet()) : MutableSet<Any?> by items
 
+class PyGenerator(private val items: List<Any?>) : Iterable<Any?> {
+    private var cursor = 0
+
+    fun hasNext(): Boolean = cursor < items.size
+
+    fun nextOrNull(): Pair<Boolean, Any?> {
+        return if (cursor < items.size) {
+            true to items[cursor++]
+        } else {
+            false to null
+        }
+    }
+
+    fun remainingToList(): MutableList<Any?> {
+        val rest = if (cursor < items.size) items.subList(cursor, items.size).toMutableList() else mutableListOf()
+        cursor = items.size
+        return rest
+    }
+
+    override fun iterator(): Iterator<Any?> = object : Iterator<Any?> {
+        override fun hasNext(): Boolean = this@PyGenerator.hasNext()
+        override fun next(): Any? {
+            val (ok, v) = nextOrNull()
+            if (!ok) throw NoSuchElementException("StopIteration")
+            return v
+        }
+    }
+
+    override fun toString(): String = "<generator object at 0x${System.identityHashCode(this).toString(16)}>"
+}
+
 sealed interface PySignal {
     data class Return(val value: Any?) : PySignal
     data object Break : PySignal
@@ -183,7 +240,8 @@ data class PyParam(
     val name: String,
     val defaultExpr: String?,
     val isVarArgs: Boolean = false,
-    val isKwArgs: Boolean = false
+    val isKwArgs: Boolean = false,
+    val isKwOnly: Boolean = false
 )
 
 enum class PyTokenType { IDENT, NUMBER, STRING, FSTRING, SYMBOL }
@@ -196,7 +254,14 @@ data class PyFunction(
     val closure: PyScope,
     val exprBodyTokens: List<PyToken>? = null,
     val isStatic: Boolean = false,
-    val isClassMethod: Boolean = false
+    val isClassMethod: Boolean = false,
+    val isGenerator: Boolean = false,
+    val packageContext: String = ""
+)
+
+data class PyProperty(
+    val getter: PyFunction,
+    val setter: PyFunction? = null
 )
 
 data class PyClass(
@@ -308,7 +373,9 @@ class PythonInterpreter(
     private val onPrint: suspend (String, Boolean) -> Unit,
     private val controller: DebugSessionController = DebugSessionController(),
     private val onPaused: suspend (DebugPauseSnapshot) -> Unit = {},
-    val pygameSession: PygameSession? = null
+    val pygameSession: PygameSession? = null,
+    val sitePackagesDir: File? = null,
+    val appContext: android.content.Context? = null
 ) {
     private val globalScope = PyScope().apply {
         setLocal("__name__", "__main__")
@@ -526,13 +593,24 @@ class PythonInterpreter(
     }
 
     private fun isCompoundHeaderCandidate(trimmed: String): Boolean {
-        return Regex("""^(if|elif|else|for|while|def|async\s+def|class|with|try|except|finally)\b""").containsMatchIn(trimmed)
+        return Regex("""^(if|elif|else|for|while|def|async\s+def|class|with|try|except|finally|match|case)\b""").containsMatchIn(trimmed)
+    }
+
+    private fun blockContainsYield(stmts: List<PyStmt>): Boolean {
+        for (s in stmts) {
+            val r = s.raw
+            if (r == "yield" || r.startsWith("yield ")) return true
+            if (r.startsWith("def ") || r.startsWith("async def ") || r.startsWith("class ")) continue
+            if (blockContainsYield(s.children)) return true
+        }
+        return false
     }
 
     private suspend fun execBlock(
         stmts: List<PyStmt>,
         scope: PyScope,
-        fileName: String
+        fileName: String,
+        currentPackage: String = ""
     ): PySignal? {
         val prevScope = activeScope
         activeScope = scope
@@ -562,6 +640,21 @@ class PythonInterpreter(
                 raw == "pass" -> Unit
                 raw == "break" -> return PySignal.Break
                 raw == "continue" -> return PySignal.Continue
+                raw == "yield" -> {
+                    scope.effectiveYieldSink()?.add(null)
+                }
+                raw.startsWith("yield from ") -> {
+                    val expr = raw.removePrefix("yield from ").trim()
+                    val iter = PythonStdlib.toIterable(evalExpr(expr, scope, stmt.line), stmt.line, this)
+                    scope.effectiveYieldSink()?.let { sink ->
+                        for (item in iter) sink.add(item)
+                    }
+                }
+                raw.startsWith("yield ") -> {
+                    val expr = raw.removePrefix("yield ").trim()
+                    val value = evalExpr(expr, scope, stmt.line)
+                    scope.effectiveYieldSink()?.add(value)
+                }
                 raw == "return" -> return PySignal.Return(null)
                 raw.startsWith("return ") -> {
                     val expr = raw.removePrefix("return ").trim()
@@ -573,7 +666,12 @@ class PythonInterpreter(
                         if (clean.isNotEmpty()) scope.globalNames.add(clean)
                     }
                 }
-                raw.startsWith("nonlocal ") -> Unit
+                raw.startsWith("nonlocal ") -> {
+                    raw.removePrefix("nonlocal ").split(",").forEach { name ->
+                        val clean = name.trim()
+                        if (clean.isNotEmpty()) scope.nonlocalNames.add(clean)
+                    }
+                }
                 raw.startsWith("del ") -> {
                     val targets = splitTopLevelCommas(raw.removePrefix("del ").trim())
                     for (t in targets) deleteLhs(t, scope, stmt.line)
@@ -588,8 +686,8 @@ class PythonInterpreter(
                         throw PyInterpreterException(v?.toString() ?: "Exception raised", stmt.line, "Exception")
                     }
                 }
-                raw.startsWith("import ") -> execImport(raw.removePrefix("import ").trim(), scope, stmt.line)
-                raw.startsWith("from ") -> execFromImport(raw, scope, stmt.line)
+                raw.startsWith("import ") -> execImport(raw.removePrefix("import ").trim(), scope, stmt.line, currentPackage)
+                raw.startsWith("from ") -> execFromImport(raw, scope, stmt.line, currentPackage)
                 raw.startsWith("def ") || raw.startsWith("async def ") -> {
                     val clean = raw.removePrefix("async ").trim()
                     val header = clean.removePrefix("def ").removeSuffix(":").trim()
@@ -600,9 +698,31 @@ class PythonInterpreter(
                     val params = parseParamDefs(paramsRaw)
                     val isStatic = pendingDecorators.any { it == "staticmethod" }
                     val isClassMethod = pendingDecorators.any { it == "classmethod" }
-                    var fnObj: Any? = PyFunction(fnName, params, stmt.children, scope, null, isStatic, isClassMethod)
+                    val hasPropertyDec = pendingDecorators.any { it == "property" }
+                    val setterDec = pendingDecorators.firstOrNull { it.endsWith(".setter") }
+                    val isGen = blockContainsYield(stmt.children)
+                    val rawFn = PyFunction(
+                        name = fnName,
+                        params = params,
+                        body = stmt.children,
+                        closure = scope,
+                        exprBodyTokens = null,
+                        isStatic = isStatic,
+                        isClassMethod = isClassMethod,
+                        isGenerator = isGen,
+                        packageContext = currentPackage
+                    )
+                    var fnObj: Any? = if (hasPropertyDec) {
+                        PyProperty(getter = rawFn)
+                    } else if (setterDec != null) {
+                        val propName = setterDec.removeSuffix(".setter").trim()
+                        val existing = scope.locals[propName] as? PyProperty
+                        if (existing != null) existing.copy(setter = rawFn) else PyProperty(getter = rawFn, setter = rawFn)
+                    } else {
+                        rawFn
+                    }
                     for (dec in pendingDecorators.asReversed()) {
-                        if (dec != "staticmethod" && dec != "classmethod" && dec != "property") {
+                        if (dec != "staticmethod" && dec != "classmethod" && dec != "property" && !dec.endsWith(".setter")) {
                             val decFn = runCatching { evalExpr(dec, scope, stmt.line) }.getOrNull()
                             if (decFn != null) {
                                 fnObj = callCallable(decFn, listOf(fnObj), emptyMap(), stmt.line)
@@ -610,7 +730,8 @@ class PythonInterpreter(
                         }
                     }
                     pendingDecorators.clear()
-                    scope.set(fnName, fnObj)
+                    val targetName = setterDec?.removeSuffix(".setter")?.trim() ?: fnName
+                    scope.set(targetName, fnObj)
                 }
                 raw.startsWith("class ") && raw.endsWith(":") -> {
                     val header = raw.removePrefix("class ").removeSuffix(":").trim()
@@ -624,7 +745,8 @@ class PythonInterpreter(
                         }
                     }
                     val classScope = PyScope(parent = scope)
-                    execBlock(stmt.children, classScope, fileName)
+                    classScope.locals["__annotations__"] = linkedMapOf<Any?, Any?>()
+                    execBlock(stmt.children, classScope, fileName, currentPackage)
                     var clsObj: Any? = PyClass(clsName, bases, classScope.locals)
                     for (dec in pendingDecorators.asReversed()) {
                         val decFn = runCatching { evalExpr(dec, scope, stmt.line) }.getOrNull()
@@ -654,7 +776,7 @@ class PythonInterpreter(
                                 scope.set(varName, entered)
                             }
                         }
-                        val sig = execBlock(stmt.children, scope, fileName)
+                        val sig = execBlock(stmt.children, scope, fileName, currentPackage)
                         if (sig != null) return sig
                     } finally {
                         for (mgr in managers.asReversed()) {
@@ -665,12 +787,41 @@ class PythonInterpreter(
                         }
                     }
                 }
+                raw.startsWith("match ") && raw.endsWith(":") -> {
+                    val subjectExpr = raw.removePrefix("match ").removeSuffix(":").trim()
+                    val subject = evalExpr(subjectExpr, scope, stmt.line)
+                    for (caseStmt in stmt.children) {
+                        val caseRaw = caseStmt.raw
+                        if (!caseRaw.startsWith("case ") || !caseRaw.endsWith(":")) continue
+                        val caseBodyHeader = caseRaw.removePrefix("case ").removeSuffix(":").trim()
+                        val ifIdx = findTopLevelWord(caseBodyHeader, "if")
+                        val patternPart = if (ifIdx != -1) caseBodyHeader.substring(0, ifIdx).trim() else caseBodyHeader
+                        val guardPart = if (ifIdx != -1) caseBodyHeader.substring(ifIdx + 2).trim() else null
+                        val bindings = linkedMapOf<String, Any?>()
+                        if (matchPattern(patternPart, subject, bindings, scope, caseStmt.line)) {
+                            val prevVals = bindings.mapValues { (k, _) -> scope.locals.containsKey(k) to scope.locals[k] }
+                            bindings.forEach { (k, v) -> scope.set(k, v) }
+                            val guardOk = if (guardPart != null) {
+                                PythonStdlib.isTruthy(evalExpr(guardPart, scope, caseStmt.line))
+                            } else true
+                            if (guardOk) {
+                                val sig = execBlock(caseStmt.children, scope, fileName, currentPackage)
+                                if (sig != null) return sig
+                                break
+                            } else {
+                                prevVals.forEach { (k, prev) ->
+                                    if (prev.first) scope.locals[k] = prev.second else scope.locals.remove(k)
+                                }
+                            }
+                        }
+                    }
+                }
                 raw.startsWith("if ") && raw.endsWith(":") -> {
                     var executed = false
                     val cond = PythonStdlib.isTruthy(evalExpr(raw.removePrefix("if ").removeSuffix(":").trim(), scope, stmt.line))
                     if (cond) {
                         executed = true
-                        val sig = execBlock(stmt.children, scope, fileName)
+                        val sig = execBlock(stmt.children, scope, fileName, currentPackage)
                         if (sig != null) return sig
                     }
                     var j = i + 1
@@ -681,12 +832,12 @@ class PythonInterpreter(
                                 val elifCond = PythonStdlib.isTruthy(evalExpr(branch.raw.removePrefix("elif ").removeSuffix(":").trim(), scope, branch.line))
                                 if (elifCond) {
                                     executed = true
-                                    val sig = execBlock(branch.children, scope, fileName)
+                                    val sig = execBlock(branch.children, scope, fileName, currentPackage)
                                     if (sig != null) return sig
                                 }
                             } else {
                                 executed = true
-                                val sig = execBlock(branch.children, scope, fileName)
+                                val sig = execBlock(branch.children, scope, fileName, currentPackage)
                                 if (sig != null) return sig
                             }
                         }
@@ -700,17 +851,17 @@ class PythonInterpreter(
                     if (inIdx == -1) throw PyInterpreterException("SyntaxError: invalid for loop syntax", stmt.line, "SyntaxError")
                     val targetStr = header.substring(0, inIdx).trim()
                     val iterExpr = header.substring(inIdx + 2).trim()
-                    val iterable = PythonStdlib.toIterable(evalExpr(iterExpr, scope, stmt.line), stmt.line)
+                    val iterable = PythonStdlib.toIterable(evalExpr(iterExpr, scope, stmt.line), stmt.line, this)
                     var broke = false
                     for (item in iterable) {
                         assignUnpacked(targetStr, item, scope, stmt.line)
-                        val sig = execBlock(stmt.children, scope, fileName)
+                        val sig = execBlock(stmt.children, scope, fileName, currentPackage)
                         if (sig is PySignal.Break) { broke = true; break }
                         if (sig is PySignal.Return) return sig
                     }
                     if (i + 1 < stmts.size && Regex("""^else\s*:""").containsMatchIn(stmts[i + 1].raw)) {
                         if (!broke) {
-                            val sig = execBlock(stmts[i + 1].children, scope, fileName)
+                            val sig = execBlock(stmts[i + 1].children, scope, fileName, currentPackage)
                             if (sig != null) return sig
                         }
                         i++
@@ -726,13 +877,13 @@ class PythonInterpreter(
                         if (pygameSession?.isWindowOpen != true && ++guard > 100_000) {
                             throw PyInterpreterException("Loop safety limit reached (100k iterations)", stmt.line)
                         }
-                        val sig = execBlock(stmt.children, scope, fileName)
+                        val sig = execBlock(stmt.children, scope, fileName, currentPackage)
                         if (sig is PySignal.Break) { broke = true; break }
                         if (sig is PySignal.Return) return sig
                     }
                     if (i + 1 < stmts.size && Regex("""^else\s*:""").containsMatchIn(stmts[i + 1].raw)) {
                         if (!broke) {
-                            val sig = execBlock(stmts[i + 1].children, scope, fileName)
+                            val sig = execBlock(stmts[i + 1].children, scope, fileName, currentPackage)
                             if (sig != null) return sig
                         }
                         i++
@@ -757,7 +908,7 @@ class PythonInterpreter(
                     var caught = false
                     try {
                         try {
-                            sig = execBlock(stmt.children, scope, fileName)
+                            sig = execBlock(stmt.children, scope, fileName, currentPackage)
                         } catch (e: Exception) {
                             if (e is InterruptedException) throw e
                             caught = true
@@ -771,18 +922,18 @@ class PythonInterpreter(
                                     if (asMatch != null) {
                                         scope.set(asMatch.groupValues[1], PyExceptionValue(errType, errMsg))
                                     }
-                                    sig = execBlock(exStmt.children, scope, fileName)
+                                    sig = execBlock(exStmt.children, scope, fileName, currentPackage)
                                     break
                                 }
                             }
                             if (!handled) throw e
                         }
                         if (!caught && sig == null && elseStmt != null) {
-                            sig = execBlock(elseStmt.children, scope, fileName)
+                            sig = execBlock(elseStmt.children, scope, fileName, currentPackage)
                         }
                     } finally {
                         if (finallyStmt != null) {
-                            val fSig = execBlock(finallyStmt.children, scope, fileName)
+                            val fSig = execBlock(finallyStmt.children, scope, fileName, currentPackage)
                             if (fSig != null) sig = fSig
                         }
                     }
@@ -818,7 +969,16 @@ class PythonInterpreter(
                         assignLhs(lhs, value, scope, stmt.line)
                     }
                 }
-                isTypeAnnotationOnly(raw) -> Unit
+                isTypeAnnotationOnly(raw) -> {
+                    val colonIdx = findTopLevelColon(raw)
+                    if (colonIdx > 0) {
+                        val fieldName = raw.substring(0, colonIdx).trim()
+                        val annText = raw.substring(colonIdx + 1).trim()
+                        @Suppress("UNCHECKED_CAST")
+                        val annMap = scope.locals["__annotations__"] as? MutableMap<Any?, Any?>
+                        annMap?.set(fieldName, annText)
+                    }
+                }
                 else -> {
                     evalExpr(raw, scope, stmt.line)
                 }
@@ -836,12 +996,121 @@ class PythonInterpreter(
         if (spec.isEmpty() || spec == "Exception" || spec == "BaseException") return true
         val cleaned = spec.removeSurrounding("(", ")")
         return cleaned.split(",").any { name ->
-            val t = name.trim()
-            t == errType || t == "Exception" || t == "BaseException"
+            when (val t = name.trim()) {
+                errType, "Exception", "BaseException" -> true
+                "LookupError" -> errType in setOf("KeyError", "IndexError")
+                "ArithmeticError" -> errType in setOf("ZeroDivisionError", "OverflowError", "FloatingPointError")
+                "OSError", "IOError" -> errType in setOf("FileNotFoundError", "PermissionError", "IsADirectoryError")
+                "ImportError" -> errType in setOf("ImportError", "ModuleNotFoundError")
+                "ModuleNotFoundError" -> errType == "ImportError"
+                else -> false
+            }
         }
     }
 
-    private suspend fun execImport(spec: String, scope: PyScope, line: Int) {
+    private suspend fun matchPattern(
+        patternRaw: String,
+        subject: Any?,
+        bindings: MutableMap<String, Any?>,
+        scope: PyScope,
+        line: Int
+    ): Boolean {
+        val p = patternRaw.trim()
+        if (p == "_") return true
+
+        // Handle `pattern as alias`
+        val asIdx = findTopLevelWord(p, "as")
+        if (asIdx != -1) {
+            val innerPat = p.substring(0, asIdx).trim()
+            val alias = p.substring(asIdx + 2).trim()
+            if (!matchPattern(innerPat, subject, bindings, scope, line)) return false
+            if (alias != "_") bindings[alias] = subject
+            return true
+        }
+
+        // Handle OR patterns `a | b`
+        val orParts = splitTopLevelChar(p, '|')
+        if (orParts.size > 1) {
+            for (part in orParts) {
+                val sub = linkedMapOf<String, Any?>()
+                if (matchPattern(part, subject, sub, scope, line)) {
+                    bindings.putAll(sub)
+                    return true
+                }
+            }
+            return false
+        }
+
+        // Sequence pattern `[...]` or `(...)`
+        if ((p.startsWith("[") && p.endsWith("]")) || (p.startsWith("(") && p.endsWith(")"))) {
+            if (subject !is List<*>) return false
+            val inner = p.substring(1, p.length - 1).trim()
+            if (inner.isEmpty()) return subject.isEmpty()
+            val elemPats = splitTopLevelCommas(inner)
+            val starIdx = elemPats.indexOfFirst { it.trim().startsWith("*") }
+            if (starIdx == -1) {
+                if (subject.size != elemPats.size) return false
+                return elemPats.indices.all { idx -> matchPattern(elemPats[idx], subject[idx], bindings, scope, line) }
+            } else {
+                val before = starIdx
+                val after = elemPats.size - 1 - starIdx
+                if (subject.size < before + after) return false
+                for (k in 0 until before) {
+                    if (!matchPattern(elemPats[k], subject[k], bindings, scope, line)) return false
+                }
+                val starName = elemPats[starIdx].trim().removePrefix("*").trim()
+                val starEnd = subject.size - after
+                if (starName != "_" && starName.isNotEmpty()) {
+                    bindings[starName] = subject.subList(before, starEnd).toMutableList()
+                }
+                for (k in 0 until after) {
+                    if (!matchPattern(elemPats[starIdx + 1 + k], subject[starEnd + k], bindings, scope, line)) return false
+                }
+                return true
+            }
+        }
+
+        // Mapping pattern `{"k": pat}`
+        if (p.startsWith("{") && p.endsWith("}")) {
+            if (subject !is Map<*, *>) return false
+            val inner = p.substring(1, p.length - 1).trim()
+            if (inner.isEmpty()) return true
+            for (entry in splitTopLevelCommas(inner)) {
+                val colon = findTopLevelColon(entry)
+                if (colon == -1) return false
+                val kExpr = entry.substring(0, colon).trim()
+                val vPat = entry.substring(colon + 1).trim()
+                val key = evalExpr(kExpr, scope, line)
+                if (!subject.containsKey(key)) return false
+                if (!matchPattern(vPat, subject[key], bindings, scope, line)) return false
+            }
+            return true
+        }
+
+        // Literal (True, False, None, numbers, quoted strings) or dotted constant (`Color.RED`)
+        if (p in setOf("True", "False", "None") ||
+            p.startsWith("'") || p.startsWith("\"") ||
+            p.firstOrNull()?.let { it.isDigit() || it == '-' } == true ||
+            (p.contains(".") && !p.contains(" "))
+        ) {
+            val lit = runCatching { evalExpr(p, scope, line) }.getOrNull()
+            return pyEquals(subject, lit)
+        }
+
+        // Capture identifier
+        if (Regex("""^[a-zA-Z_]\w*$""").matches(p)) {
+            bindings[p] = subject
+            return true
+        }
+        return false
+    }
+
+    private suspend fun execImport(
+        spec: String,
+        scope: PyScope,
+        line: Int,
+        currentPackage: String = ""
+    ) {
         for (part in splitTopLevelCommas(spec)) {
             val trimmed = part.trim()
             if (trimmed.isEmpty()) continue
@@ -849,10 +1118,10 @@ class PythonInterpreter(
             if (asMatch != null) {
                 val modName = asMatch.groupValues[1].trim()
                 val alias = asMatch.groupValues[2].trim()
-                scope.set(alias, loadModulePath(modName, line))
+                scope.set(alias, loadModulePath(modName, line, currentPackage))
             } else {
                 val topName = trimmed.substringBefore(".")
-                val mod = loadModulePath(trimmed, line)
+                val mod = loadModulePath(trimmed, line, currentPackage)
                 val topMod = loadModule(topName, line)
                 if (trimmed.contains(".")) {
                     val sub = trimmed.substringAfter(".")
@@ -863,12 +1132,18 @@ class PythonInterpreter(
         }
     }
 
-    private suspend fun execFromImport(raw: String, scope: PyScope, line: Int) {
+    private suspend fun execFromImport(
+        raw: String,
+        scope: PyScope,
+        line: Int,
+        currentPackage: String = ""
+    ) {
         val match = Regex("""^from\s+(\S+)\s+import\s+(.+)$""").find(raw)
             ?: throw PyInterpreterException("SyntaxError: invalid from-import syntax", line, "SyntaxError")
-        val modName = match.groupValues[1].trim().trimStart('.')
+        val rawModSpec = match.groupValues[1].trim()
+        val resolvedModName = resolveRelativeModuleName(rawModSpec, currentPackage, line)
         val items = match.groupValues[2].trim().removeSurrounding("(", ")")
-        val mod = loadModulePath(modName, line)
+        val mod = loadModulePath(resolvedModName, line, currentPackage)
         for (item in splitTopLevelCommas(items)) {
             val clean = item.trim()
             if (clean.isBlank()) continue
@@ -878,62 +1153,137 @@ class PythonInterpreter(
             if (name == "*") {
                 mod.members.forEach { (k, v) -> if (!k.startsWith("__")) scope.set(k, v) }
             } else {
-                scope.set(
-                    alias,
-                    mod.members[name]
-                        ?: throw PyInterpreterException("ImportError: cannot import name '$name' from '$modName'", line, "ImportError")
-                )
+                val member = mod.members[name]
+                    ?: runCatching { loadModulePath("$resolvedModName.$name", line, currentPackage) }.getOrNull()
+                    ?: throw PyInterpreterException("ImportError: cannot import name '$name' from '$resolvedModName'", line, "ImportError")
+                scope.set(alias, member)
             }
         }
     }
 
-    private suspend fun loadModulePath(modPath: String, line: Int): PyModule {
-        val parts = modPath.split(".")
+    private fun resolveRelativeModuleName(spec: String, currentPackage: String, line: Int): String {
+        val dots = spec.takeWhile { it == '.' }.length
+        if (dots == 0) return spec
+        val relTail = spec.drop(dots)
+        val pkgParts = currentPackage.split(".").filter { it.isNotEmpty() }.toMutableList()
+        val pops = dots - 1
+        if (pops > pkgParts.size) {
+            throw PyInterpreterException("ImportError: attempted relative import beyond top-level package", line, "ImportError")
+        }
+        repeat(pops) { pkgParts.removeAt(pkgParts.lastIndex) }
+        val base = pkgParts.joinToString(".")
+        return when {
+            base.isEmpty() -> relTail.ifEmpty {
+                throw PyInterpreterException("ImportError: attempted relative import with no known parent package", line, "ImportError")
+            }
+            relTail.isEmpty() -> base
+            else -> "$base.$relTail"
+        }
+    }
+
+    private suspend fun loadModulePath(
+        modPath: String,
+        line: Int,
+        @Suppress("UNUSED_PARAMETER") currentPackage: String = ""
+    ): PyModule {
+        moduleCache[modPath]?.let { return it }
+        val parts = modPath.split(".").filter { it.isNotEmpty() }
+        if (parts.isEmpty()) throw PyInterpreterException("ImportError: empty module name", line, "ImportError")
         var cur = loadModule(parts[0], line)
+        var prefix = parts[0]
         for (idx in 1 until parts.size) {
-            val next = cur.members[parts[idx]]
-            if (next is PyModule) {
-                cur = next
+            val part = parts[idx]
+            prefix = "$prefix.$part"
+            val existing = cur.members[part]
+            cur = if (existing is PyModule) {
+                existing
             } else {
-                throw PyInterpreterException("ModuleNotFoundError: No module named '$modPath'", line, "ImportError")
+                val subMod = loadModule(prefix, line)
+                cur.members[part] = subMod
+                subMod
             }
         }
         return cur
     }
 
     private suspend fun loadModule(modName: String, line: Int): PyModule {
+        moduleCache[modName]?.let { return it }
+
         val top = modName.substringBefore(".")
-        moduleCache[top]?.let { return it }
-
-        PythonStdlib.createStdlibModule(top, workspaceDir, this)?.let {
-            moduleCache[top] = it
-            return it
-        }
-
-        // Local workspace Python module (e.g., utils.py or package/mod.py)
-        if (workspaceDir != null) {
-            val localFile = File(workspaceDir, "${top}.py")
-            if (localFile.exists()) {
-                val modScope = PyScope().apply { setLocal("__name__", top) }
-                PythonStdlib.registerBuiltins(this, modScope)
-                val stmts = parseBlockTree(localFile.readText())
-                execBlock(stmts, modScope, localFile.name)
-                return PyModule(top, modScope.locals).also { moduleCache[top] = it }
+        if (!modName.contains(".")) {
+            PythonStdlib.createStdlibModule(top, workspaceDir, this)?.let {
+                moduleCache[top] = it
+                return it
             }
         }
 
-        val pypiAlias = ImportResolver.IMPORT_TO_PYPI_MAP[top] ?: top
-        val isInstalled = installedPackages.any { it.equals(top, true) || it.equals(pypiAlias, true) }
-        PythonStdlib.createPackageModule(top)?.let { pkgMod ->
-            if (isInstalled || top.equals("requests", ignoreCase = true)) {
-                moduleCache[top] = pkgMod
-                return pkgMod
+        // Search local workspace directory and active env site-packages for .py files and package folders (__init__.py)
+        val relPathParts = modName.split(".")
+        val relJoined = relPathParts.joinToString("/")
+        val searchRoots = listOfNotNull(workspaceDir, sitePackagesDir).filter { it.exists() }
+        for (root in searchRoots) {
+            val initFile = File(root, "$relJoined/__init__.py")
+            val pyFile = File(root, "$relJoined.py")
+            val dirOnly = File(root, relJoined)
+            when {
+                initFile.exists() && initFile.isFile -> {
+                    val pkgMod = PyModule(modName, linkedMapOf("__name__" to modName, "__package__" to modName, "__file__" to initFile.absolutePath))
+                    moduleCache[modName] = pkgMod // pre-register for circular import safety
+                    val modScope = PyScope(pkgMod.members).apply {
+                        setLocal("__name__", modName)
+                        setLocal("__package__", modName)
+                        setLocal("__file__", initFile.absolutePath)
+                    }
+                    PythonStdlib.registerBuiltins(this, modScope)
+                    val stmts = parseBlockTree(initFile.readText())
+                    execBlock(stmts, modScope, initFile.name, modName)
+                    return pkgMod
+                }
+                pyFile.exists() && pyFile.isFile -> {
+                    val parentPkg = relPathParts.dropLast(1).joinToString(".")
+                    val pyMod = PyModule(modName, linkedMapOf("__name__" to modName, "__package__" to parentPkg, "__file__" to pyFile.absolutePath))
+                    moduleCache[modName] = pyMod // pre-register for circular import safety
+                    val modScope = PyScope(pyMod.members).apply {
+                        setLocal("__name__", modName)
+                        setLocal("__package__", parentPkg)
+                        setLocal("__file__", pyFile.absolutePath)
+                    }
+                    PythonStdlib.registerBuiltins(this, modScope)
+                    val stmts = parseBlockTree(pyFile.readText())
+                    execBlock(stmts, modScope, pyFile.name, parentPkg)
+                    return pyMod
+                }
+                dirOnly.exists() && dirOnly.isDirectory -> {
+                    val nsMod = PyModule(modName, linkedMapOf("__name__" to modName, "__package__" to modName))
+                    moduleCache[modName] = nsMod
+                    return nsMod
+                }
             }
         }
-        if (isInstalled) {
-            return PyModule(top, linkedMapOf("__version__" to "installed")).also { moduleCache[top] = it }
+
+        if (!modName.contains(".")) {
+            val pypiAlias = ImportResolver.IMPORT_TO_PYPI_MAP[top] ?: top
+            val isInstalled = installedPackages.any { it.equals(top, true) || it.equals(pypiAlias, true) }
+            PythonStdlib.createPackageModule(top)?.let { pkgMod ->
+                if (isInstalled || top.equals("requests", ignoreCase = true) || top.equals("yaml", ignoreCase = true)) {
+                    moduleCache[top] = pkgMod
+                    return pkgMod
+                }
+            }
+            if (isInstalled) {
+                return PyModule(top, linkedMapOf("__version__" to "installed")).also { moduleCache[top] = it }
+            }
+        } else {
+            // Submodule inside an already-resolved stdlib or package module (e.g. urllib.parse, os.path)
+            val parent = moduleCache[modName.substringBeforeLast(".")]
+            val leaf = modName.substringAfterLast(".")
+            val child = parent?.members?.get(leaf)
+            if (child is PyModule) {
+                moduleCache[modName] = child
+                return child
+            }
         }
-        throw PyInterpreterException("ModuleNotFoundError: No module named '$top'", line, "ImportError")
+        throw PyInterpreterException("ModuleNotFoundError: No module named '$modName'", line, "ImportError")
     }
 
     internal suspend fun evalExpr(expr: String, scope: PyScope, line: Int): Any? {
@@ -1017,25 +1367,90 @@ class PythonInterpreter(
                 }
                 return PyFunction("<lambda>", params, emptyList(), scope, exprBodyTokens = bodyTokens)
             }
+            if (peek()?.type == PyTokenType.IDENT && peek(1)?.text == ":=") {
+                val targetName = consume().text
+                consume() // :=
+                val assigned = parseLambda()
+                scope.set(targetName, assigned)
+                return assigned
+            }
             return parseTernary()
         }
 
-        suspend fun parseTernary(): Any? {
-            val valTrue = parseOr()
-            if (match("if")) {
-                val cond = parseOr()
-                if (!match("else")) throw PyInterpreterException("SyntaxError: expected 'else' in conditional expression", line, "SyntaxError")
-                val valFalse = parseLambda()
-                return if (PythonStdlib.isTruthy(cond)) valTrue else valFalse
+        private fun skipExpressionUntil(stopWords: Set<String>) {
+            var depth = 0
+            var inLambdaParams = false
+            while (peek() != null) {
+                val t = peek()!!
+                if (depth == 0) {
+                    if (t.text == "lambda") {
+                        inLambdaParams = true
+                    } else if (t.text == ":" && inLambdaParams) {
+                        inLambdaParams = false
+                        consume()
+                        continue
+                    } else if (t.text in stopWords) {
+                        break
+                    }
+                }
+                if (t.text in listOf("(", "[", "{")) depth++
+                else if (t.text in listOf(")", "]", "}")) {
+                    if (depth == 0) break
+                    depth--
+                }
+                consume()
             }
-            return valTrue
+        }
+
+        suspend fun parseTernary(): Any? {
+            var scanPos = pos
+            var depth = 0
+            var hasTopLevelIf = false
+            while (scanPos < tokens.size) {
+                val t = tokens[scanPos]
+                if (depth == 0) {
+                    if (t.text == "if") {
+                        hasTopLevelIf = true
+                        break
+                    }
+                    if (t.text in listOf(",", ")", "]", "}", "for", "else", ":", "=", ":=")) {
+                        break
+                    }
+                }
+                if (t.text in listOf("(", "[", "{")) depth++
+                else if (t.text in listOf(")", "]", "}")) {
+                    if (depth == 0) break
+                    depth--
+                }
+                scanPos++
+            }
+            if (!hasTopLevelIf) {
+                return parseOr()
+            }
+            val trueTokens = collectUntilTopLevel(listOf("if"))
+            if (!match("if")) {
+                throw PyInterpreterException("SyntaxError: expected 'if' in conditional expression", line, "SyntaxError")
+            }
+            val cond = parseOr()
+            if (!match("else")) {
+                throw PyInterpreterException("SyntaxError: expected 'else' in conditional expression", line, "SyntaxError")
+            }
+            return if (PythonStdlib.isTruthy(cond)) {
+                skipExpressionUntil(setOf(",", ")", "]", "}", "for", "=", ":=", ":"))
+                ExprParser(trueTokens, scope, line).parseOr()
+            } else {
+                parseLambda()
+            }
         }
 
         suspend fun parseOr(): Any? {
             var left = parseAnd()
             while (match("or")) {
-                val right = parseAnd()
-                left = if (PythonStdlib.isTruthy(left)) left else right
+                if (PythonStdlib.isTruthy(left)) {
+                    skipExpressionUntil(setOf("or", "if", "else", "for", ",", ")", "]", "}", ":", "=", ":="))
+                } else {
+                    left = parseAnd()
+                }
             }
             return left
         }
@@ -1043,8 +1458,11 @@ class PythonInterpreter(
         suspend fun parseAnd(): Any? {
             var left = parseNot()
             while (match("and")) {
-                val right = parseNot()
-                left = if (!PythonStdlib.isTruthy(left)) left else right
+                if (!PythonStdlib.isTruthy(left)) {
+                    skipExpressionUntil(setOf("and", "or", "if", "else", "for", ",", ")", "]", "}", ":", "=", ":="))
+                } else {
+                    left = parseNot()
+                }
             }
             return left
         }
@@ -1201,12 +1619,22 @@ class PythonInterpreter(
                                 }
                             } else if (match("*")) {
                                 val iterVal = parseLambda()
-                                posArgs.addAll(PythonStdlib.toIterable(iterVal, line))
+                                posArgs.addAll(PythonStdlib.toIterable(iterVal, line, this@PythonInterpreter))
                             } else if (peek()?.type == PyTokenType.IDENT && peek(1)?.text == "=") {
                                 val k = consume().text
                                 consume() // '='
                                 kwArgs[k] = parseLambda()
                             } else {
+                                if (posArgs.isEmpty() && kwArgs.isEmpty()) {
+                                    val saveArgPos = pos
+                                    val genExprTokens = collectUntilTopLevel(listOf("for", ",", ")"))
+                                    if (peek()?.text == "for") {
+                                        val genItems = evalComprehension(listOf(genExprTokens), scope, line, closing = ")")
+                                        posArgs.add(PyGenerator(genItems.toList()))
+                                        break
+                                    }
+                                    pos = saveArgPos
+                                }
                                 posArgs.add(parseLambda())
                             }
                             if (!match(",")) break
@@ -1280,7 +1708,7 @@ class PythonInterpreter(
                             if (peek()?.text == "for") {
                                 val out = evalComprehension(listOf(firstTokens), scope, line, closing = ")")
                                 match(")")
-                                return out
+                                return PyGenerator(out.toList())
                             }
                             pos = savePos
                             val first = parseLambda()
@@ -1418,7 +1846,7 @@ class PythonInterpreter(
                     return
                 }
                 val c = clauses[idx]
-                val iterVal = PythonStdlib.toIterable(ExprParser(c.iterTokens, curScope, line).parseTernary(), line)
+                val iterVal = PythonStdlib.toIterable(ExprParser(c.iterTokens, curScope, line).parseTernary(), line, this@PythonInterpreter)
                 for (item in iterVal) {
                     val stepScope = PyScope(parent = curScope)
                     assignUnpackedLocal(c.targetNames, item, stepScope, line)
@@ -1470,12 +1898,23 @@ class PythonInterpreter(
                 }
                 inst
             }
+            is PyInstance -> {
+                val callFn = target.fields["__call__"] ?: lookupClassMember(target.pyClass, "__call__")
+                when (callFn) {
+                    is PyFunction -> callCallable(PyBoundMethod(target, callFn), posArgs, kwArgs, line)
+                    is PyBuiltin -> callFn.invoke(listOf(target) + posArgs, kwArgs)
+                    else -> throw PyInterpreterException("TypeError: '${target.pyClass.name}' object is not callable", line, "TypeError")
+                }
+            }
             is PyBoundMethod -> {
                 val fullArgs = if (target.fn.isStatic) posArgs else listOf(target.instance) + posArgs
                 callCallable(target.fn, fullArgs, kwArgs, line)
             }
             is PyFunction -> {
-                val fnScope = PyScope(parent = target.closure)
+                val fnScope = PyScope(
+                    parent = target.closure,
+                    yieldSink = if (target.isGenerator) mutableListOf() else null
+                )
                 val usedKw = mutableSetOf<String>()
                 var posIdx = 0
                 for (param in target.params) {
@@ -1496,7 +1935,7 @@ class PythonInterpreter(
                                     usedKw.add(param.name)
                                     kwArgs[param.name]
                                 }
-                                posIdx < posArgs.size -> posArgs[posIdx++]
+                                !param.isKwOnly && posIdx < posArgs.size -> posArgs[posIdx++]
                                 param.defaultExpr != null -> evalExpr(param.defaultExpr, target.closure, line)
                                 else -> null
                             }
@@ -1517,8 +1956,12 @@ class PythonInterpreter(
 
                 callStack.add(DebugFrame(target.name, callStack.lastOrNull()?.fileName ?: "<module>", line))
                 try {
-                    val sig = execBlock(target.body, fnScope, callStack.last().fileName)
-                    if (sig is PySignal.Return) sig.value else null
+                    val sig = execBlock(target.body, fnScope, callStack.last().fileName, target.packageContext)
+                    if (target.isGenerator) {
+                        PyGenerator(fnScope.yieldSink?.toList() ?: emptyList())
+                    } else if (sig is PySignal.Return) {
+                        sig.value
+                    } else null
                 } finally {
                     if (callStack.isNotEmpty()) callStack.removeAt(callStack.lastIndex)
                 }
@@ -1546,6 +1989,9 @@ class PythonInterpreter(
             val lazyProp = target.fields["_lazy_$attr"] as? PyLazyProperty
             if (lazyProp != null) return lazyProp.getter()
             val clsMember = lookupClassMember(target.pyClass, attr)
+            if (clsMember is PyProperty) {
+                return runBlocking { callCallable(PyBoundMethod(target, clsMember.getter), emptyList(), emptyMap(), line) }
+            }
             if (clsMember != null) {
                 return if (clsMember is PyFunction) PyBoundMethod(target, clsMember) else clsMember
             }
@@ -1562,7 +2008,16 @@ class PythonInterpreter(
 
     internal fun assignAttr(target: Any?, attr: String, value: Any?, line: Int) {
         when (target) {
-            is PyInstance -> target.fields[attr] = value
+            is PyInstance -> {
+                val clsProp = lookupClassMember(target.pyClass, attr) as? PyProperty
+                if (clsProp != null) {
+                    val setter = clsProp.setter
+                        ?: throw PyInterpreterException("AttributeError: property '$attr' of '${target.pyClass.name}' object has no setter", line, "AttributeError")
+                    runBlocking { callCallable(PyBoundMethod(target, setter), listOf(value), emptyMap(), line) }
+                } else {
+                    target.fields[attr] = value
+                }
+            }
             is PyClass -> target.members[attr] = value
             is PyModule -> target.members[attr] = value
             is PyRectData -> {
@@ -1664,7 +2119,7 @@ class PythonInterpreter(
             assignSingleTarget(parts[0], value, scope, line)
             return
         }
-        val items = PythonStdlib.toIterable(value, line).toList()
+        val items = PythonStdlib.toIterable(value, line, this).toList()
         val starIdx = parts.indexOfFirst { it.trim().startsWith("*") }
         if (starIdx == -1) {
             parts.forEachIndexed { idx, part ->
@@ -1695,7 +2150,7 @@ class PythonInterpreter(
             scope.setLocal(parts[0].trim(), value)
             return
         }
-        val items = PythonStdlib.toIterable(value, line).toList()
+        val items = PythonStdlib.toIterable(value, line, this).toList()
         parts.forEachIndexed { idx, part ->
             assignUnpackedLocal(part, items.getOrNull(idx), scope, line)
         }
@@ -1703,10 +2158,17 @@ class PythonInterpreter(
 
     private suspend fun assignLhs(lhs: String, value: Any?, scope: PyScope, line: Int) {
         val trimmed = lhs.trim()
-        // Strip variable type annotations like `x: int` on simple targets
+        // Strip variable type annotations like `x: int` on simple targets and record in __annotations__
         val colonIdx = findTopLevelColon(trimmed)
         val cleanLhs = if (colonIdx != -1 && !trimmed.substring(0, colonIdx).contains("[") && !trimmed.substring(0, colonIdx).contains(".")) {
-            trimmed.substring(0, colonIdx).trim()
+            val targetName = trimmed.substring(0, colonIdx).trim()
+            val annText = trimmed.substring(colonIdx + 1).trim()
+            @Suppress("UNCHECKED_CAST")
+            val annMap = scope.locals["__annotations__"] as? MutableMap<Any?, Any?>
+            if (annMap != null && Regex("""^[a-zA-Z_]\w*$""").matches(targetName)) {
+                annMap[targetName] = annText
+            }
+            targetName
         } else {
             trimmed
         }
@@ -1735,6 +2197,15 @@ class PythonInterpreter(
                         if (idx < 0) idx += list.size
                         if (idx in list.indices) list[idx] = value
                         else throw PyInterpreterException("IndexError: list assignment index out of range", line, "IndexError")
+                    }
+                    is PyInstance -> {
+                        val setItemFn = container.fields["__setitem__"] ?: lookupClassMember(container.pyClass, "__setitem__")
+                        if (setItemFn != null) {
+                            val targetFn = if (setItemFn is PyFunction) PyBoundMethod(container, setItemFn) else setItemFn
+                            callCallable(targetFn, listOf(key, value), emptyMap(), line)
+                        } else {
+                            throw PyInterpreterException("TypeError: '${container.pyClass.name}' object does not support item assignment", line, "TypeError")
+                        }
                     }
                     else -> throw PyInterpreterException("TypeError: '${PythonStdlib.pyTypeName(container)}' object does not support item assignment", line, "TypeError")
                 }
@@ -1787,6 +2258,14 @@ class PythonInterpreter(
                 if (!container.containsKey(key)) throw PyInterpreterException("KeyError: $key", line, "KeyError")
                 container[key]
             }
+            is PyInstance -> {
+                val fn = container.fields["__getitem__"] ?: lookupClassMember(container.pyClass, "__getitem__")
+                when (fn) {
+                    is PyFunction -> runBlocking { callCallable(PyBoundMethod(container, fn), listOf(key), emptyMap(), line) }
+                    is PyBuiltin -> runBlocking { fn.invoke(listOf(key), emptyMap()) }
+                    else -> throw PyInterpreterException("TypeError: '${container.pyClass.name}' object is not subscriptable", line, "TypeError")
+                }
+            }
             else -> throw PyInterpreterException("TypeError: '${PythonStdlib.pyTypeName(container)}' object is not subscriptable", line, "TypeError")
         }
     }
@@ -1833,6 +2312,12 @@ class PythonInterpreter(
 
     private fun pyEquals(left: Any?, right: Any?): Boolean {
         if (left == right) return true
+        if (left is PyInstance) {
+            val eqFn = left.fields["__eq__"] ?: lookupClassMember(left.pyClass, "__eq__")
+            if (eqFn is PyFunction) {
+                return PythonStdlib.isTruthy(runBlocking { callCallable(PyBoundMethod(left, eqFn), listOf(right), emptyMap(), 0) })
+            }
+        }
         if (left is Number && right is Number) return left.toDouble() == right.toDouble()
         if (left is List<*> && right is List<*> && (left is PyTuple) == (right is PyTuple)) {
             if (left.size != right.size) return false
@@ -1861,6 +2346,43 @@ class PythonInterpreter(
             val joinFn = left.fields["joinpath"] as? PyBuiltin
             if (joinFn != null) {
                 return runBlocking { joinFn.invoke(listOf(right?.toString() ?: ""), emptyMap()) }
+            }
+        }
+        if (left is PyInstance) {
+            val dunderName = when (op) {
+                "+" -> "__add__"
+                "-" -> "__sub__"
+                "*" -> "__mul__"
+                "/" -> "__truediv__"
+                "//" -> "__floordiv__"
+                "%" -> "__mod__"
+                "**" -> "__pow__"
+                else -> null
+            }
+            if (dunderName != null) {
+                val fn = left.fields[dunderName] ?: lookupClassMember(left.pyClass, dunderName)
+                if (fn is PyFunction) {
+                    return runBlocking { callCallable(PyBoundMethod(left, fn), listOf(right), emptyMap(), line) }
+                } else if (fn is PyBuiltin) {
+                    return runBlocking { fn.invoke(listOf(right), emptyMap()) }
+                }
+            }
+        }
+        if (right is PyInstance) {
+            val rdunder = when (op) {
+                "+" -> "__radd__"
+                "-" -> "__rsub__"
+                "*" -> "__rmul__"
+                "/" -> "__rtruediv__"
+                "//" -> "__rfloordiv__"
+                "%" -> "__rmod__"
+                else -> null
+            }
+            if (rdunder != null) {
+                val fn = right.fields[rdunder] ?: lookupClassMember(right.pyClass, rdunder)
+                if (fn is PyFunction) {
+                    return runBlocking { callCallable(PyBoundMethod(right, fn), listOf(left), emptyMap(), line) }
+                }
             }
         }
         if (op == "-" && left is PySet && right is PySet) {
@@ -2025,25 +2547,31 @@ class PythonInterpreter(
 
     private fun parseParamDefs(raw: String): List<PyParam> {
         if (raw.isBlank()) return emptyList()
+        var sawStarSeparator = false
         return splitTopLevelCommas(raw).mapNotNull { seg ->
             val clean = seg.trim()
-            if (clean.isEmpty() || clean == "/" || clean == "*") null
-            else if (clean.startsWith("**")) {
+            if (clean.isEmpty() || clean == "/") {
+                null
+            } else if (clean == "*") {
+                sawStarSeparator = true
+                null
+            } else if (clean.startsWith("**")) {
                 PyParam(clean.removePrefix("**").substringBefore(":").trim(), null, isKwArgs = true)
             } else if (clean.startsWith("*")) {
+                sawStarSeparator = true
                 PyParam(clean.removePrefix("*").substringBefore(":").trim(), null, isVarArgs = true)
             } else {
                 val eqIdx = findAssignmentEquals(clean)
                 val leftPart = if (eqIdx != -1) clean.substring(0, eqIdx).trim() else clean
                 val defaultPart = if (eqIdx != -1) clean.substring(eqIdx + 1).trim() else null
                 val namePart = leftPart.substringBefore(":").trim()
-                PyParam(namePart, defaultPart)
+                PyParam(namePart, defaultPart, isKwOnly = sawStarSeparator)
             }
         }
     }
 
     private fun isStatementLine(line: String): Boolean =
-        Regex("""^(def|async\s+def|class|if|for|while|with|try|import|from|return|pass|break|continue|raise|assert|global|nonlocal|del)\b""").containsMatchIn(line)
+        Regex("""^(def|async\s+def|class|if|for|while|with|try|import|from|return|pass|break|continue|raise|assert|global|nonlocal|del|yield|match|case)\b""").containsMatchIn(line)
 
     private fun isTypeAnnotationOnly(raw: String): Boolean {
         if (findAssignmentEquals(raw) != -1) return false

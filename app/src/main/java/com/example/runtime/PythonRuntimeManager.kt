@@ -16,6 +16,11 @@ class PythonRuntimeManager(private val context: Context) {
     private val pythonRootDir = File(context.filesDir, "python_runtime").apply { mkdirs() }
     private val envsFile = File(pythonRootDir, "environments.tsv")
 
+    fun sitePackagesDir(envId: String): File {
+        val cleanId = envId.ifBlank { "base-py313" }.replace(Regex("""[^a-zA-Z0-9_\-.]"""), "_")
+        return File(pythonRootDir, "envs/$cleanId/site-packages").apply { mkdirs() }
+    }
+
     fun detectNativePythonBinary(): String? {
         val nativeDir = context.applicationInfo.nativeLibraryDir
         val libExec = File(nativeDir, "libpython3_exec.so")

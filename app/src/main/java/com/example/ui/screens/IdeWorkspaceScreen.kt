@@ -37,10 +37,12 @@ import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.DrawerValue
@@ -84,8 +86,10 @@ import com.example.model.BottomPaneTab
 import com.example.model.EditorTab
 import com.example.model.ToolbarActionType
 import com.example.model.WorkspaceFileNode
+import com.example.ui.components.BinaryFileInspectDialog
 import com.example.ui.components.BottomToolPane
 import com.example.ui.components.CodingToolbar
+import com.example.ui.components.DeviceFileExplorerDialog
 import com.example.ui.components.EditorBridge
 import com.example.ui.components.ImagePreviewDialog
 import com.example.ui.components.PygameWindowDialog
@@ -171,24 +175,16 @@ fun IdeWorkspaceScreen(
         BackHandler { viewModel.toggleZenMode() }
     }
 
-    if (state.showSettingsScreen) {
-        SettingsScreen(
-            settings = state.settings,
-            gitToken = state.gitToken,
-            onUpdateSettings = viewModel::updateSettings,
-            onUpdateGitToken = viewModel::updateGitToken,
-            onResetToolbarKeys = viewModel::resetToolbarKeysToDefault,
-            onClose = { viewModel.setShowSettings(false) }
-        )
-        return
-    }
-
     val paletteCommands = remember(state.activeTab, userEmail, state.settings.commentShortcutAtLineStart, state.settings.tabWidth) {
         listOf(
             PaletteCommand("run", "Run Active Script", "Ctrl+R") { viewModel.runActiveScript() },
             PaletteCommand("debug", "Debug with Breakpoints", "F5") { viewModel.runActiveScript(debug = true) },
             PaletteCommand("bg", "Run in Background Service", "") { launchBackgroundExecution() },
             PaletteCommand("save", "Save Active File", "Ctrl+S") { viewModel.saveActiveFile() },
+            PaletteCommand("devicefiles", "Browse Device Files Anywhere", "") { viewModel.setShowDeviceExplorer(true) },
+            PaletteCommand("share", "Share / Open With External App", "") {
+                viewModel.createShareActiveFileIntent()?.let { runCatching { context.startActivity(it) } }
+            },
             PaletteCommand("autoimport", "Auto-Add Missing Imports", "") { viewModel.autoAddMissingImports() },
             PaletteCommand("format", "Format Code (PEP 8)", "") { viewModel.formatActiveFile() },
             PaletteCommand("comment", "Toggle Line Comment (#)", "") {
@@ -218,6 +214,7 @@ fun IdeWorkspaceScreen(
         )
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -263,6 +260,10 @@ fun IdeWorkspaceScreen(
                 onCreateTemplate = viewModel::createFileFromTemplate,
                 onSwitchProject = viewModel::switchOrCreateProject,
                 onOpenSafFolder = { safLauncher.launch(null) },
+                onOpenDeviceExplorer = {
+                    viewModel.setShowDeviceExplorer(true)
+                    onNodeOpened()
+                },
                 onRequestRenameNode = { node ->
                     nodeToRename = node
                     activeModal = ActiveInputModal.RENAME_NODE
@@ -300,6 +301,15 @@ fun IdeWorkspaceScreen(
                             onDebug = { viewModel.runActiveScript(debug = true, background = false) },
                             onRunBackground = { launchBackgroundExecution() },
                             onCommandPalette = { viewModel.setShowCommandPalette(true) },
+                            onOpenDeviceExplorer = { viewModel.setShowDeviceExplorer(true) },
+                            onShareFile = {
+                                val intent = viewModel.createShareActiveFileIntent()
+                                if (intent != null) {
+                                    runCatching { context.startActivity(intent) }
+                                } else {
+                                    viewModel.showInfoSnackbar("Save or select a local file to share")
+                                }
+                            },
                             onToggleZen = viewModel::toggleZenMode,
                             onOpenSync = { viewModel.setShowSyncSheet(true) },
                             onOpenSettings = { viewModel.setShowSettings(true) }
@@ -311,12 +321,18 @@ fun IdeWorkspaceScreen(
                         toolbarKeyIds = state.settings.toolbarKeyIds,
                         tabWidth = state.settings.tabWidth,
                         onAction = { action, insert ->
-                            editorBridge.applyToolbarAction(
+                            val applied = editorBridge.applyToolbarAction(
                                 action,
                                 insert,
                                 state.settings.tabWidth,
                                 state.settings.commentShortcutAtLineStart
                             )
+                            if (!applied) {
+                                viewModel.showInfoSnackbar(
+                                    if (state.activeTab == null) "Open a file to use coding shortcuts"
+                                    else "File is read-only"
+                                )
+                            }
                         },
                         onToggleKeyboard = { isImeVisible ->
                             editorBridge.toggleSoftKeyboard(isImeVisible)
@@ -508,6 +524,19 @@ fun IdeWorkspaceScreen(
         }
     }
 
+    if (state.showSettingsScreen) {
+        BackHandler { viewModel.setShowSettings(false) }
+        SettingsScreen(
+            settings = state.settings,
+            gitToken = state.gitToken,
+            onUpdateSettings = viewModel::updateSettings,
+            onUpdateGitToken = viewModel::updateGitToken,
+            onResetToolbarKeys = viewModel::resetToolbarKeysToDefault,
+            onClose = { viewModel.setShowSettings(false) }
+        )
+    }
+    }
+
     // Modals & Dialogs
     if (state.showSyncSheet) {
         SyncCenterDialog(
@@ -554,6 +583,25 @@ fun IdeWorkspaceScreen(
             onInstallAndRun = { viewModel.confirmInstallMissingImports(prompt) },
             onSkipAndRun = { viewModel.skipMissingImportsAndRun(prompt) },
             onDismiss = viewModel::dismissMissingImportPrompt
+        )
+    }
+
+    if (state.showDeviceExplorer) {
+        DeviceFileExplorerDialog(
+            deviceFileRepo = viewModel.deviceFileRepo,
+            workspacesRoot = viewModel.workspacesRoot,
+            onOpenDeviceFile = { file -> viewModel.openDeviceFile(file) },
+            onOpenSafDocumentUri = { uri -> viewModel.openExternalUri(uri) },
+            onDismiss = { viewModel.setShowDeviceExplorer(false) }
+        )
+    }
+
+    state.binaryInspectFile?.let { binFile ->
+        BinaryFileInspectDialog(
+            file = binFile,
+            deviceFileRepo = viewModel.deviceFileRepo,
+            onForceOpenAsText = { viewModel.openDeviceFile(binFile, forceText = true) },
+            onDismiss = viewModel::dismissBinaryInspect
         )
     }
 
@@ -665,6 +713,8 @@ private fun IdeTopBar(
     onDebug: () -> Unit,
     onRunBackground: () -> Unit,
     onCommandPalette: () -> Unit,
+    onOpenDeviceExplorer: () -> Unit,
+    onShareFile: () -> Unit,
     onToggleZen: () -> Unit,
     onOpenSync: () -> Unit,
     onOpenSettings: () -> Unit
@@ -788,6 +838,18 @@ private fun IdeTopBar(
                             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = SlateLightGray) },
                             onClick = { overflowExpanded = false; onCommandPalette() },
                             modifier = Modifier.testTag("command_palette_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Device File Explorer", color = SlateWhite) },
+                            leadingIcon = { Icon(Icons.Outlined.PhoneAndroid, contentDescription = null, tint = SlateLightGray) },
+                            onClick = { overflowExpanded = false; onOpenDeviceExplorer() },
+                            modifier = Modifier.testTag("overflow_device_explorer_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Open / Share File...", color = SlateWhite) },
+                            leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null, tint = SlateLightGray) },
+                            onClick = { overflowExpanded = false; onShareFile() },
+                            modifier = Modifier.testTag("share_file_button")
                         )
                         DropdownMenuItem(
                             text = { Text("Run in Background", color = SlateWhite) },

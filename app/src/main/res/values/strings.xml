@@ -11,4 +11,10 @@
     <string name="open_external_folder">Open SAF Folder</string>
     <string name="fg_channel_name">PySlate Background Execution</string>
     <string name="fg_channel_desc">Notifications for long-running Python scripts and local servers</string>
+    <string name="shortcut_new_script_short">New Script</string>
+    <string name="shortcut_new_script_long">Create a new Python script</string>
+    <string name="shortcut_device_files_short">Device Files</string>
+    <string name="shortcut_device_files_long">Browse device files in PySlate</string>
+    <string name="shortcut_repl_short">Python REPL</string>
+    <string name="shortcut_repl_long">Open interactive Python REPL</string>
 </resources>

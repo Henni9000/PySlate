@@ -66,11 +66,52 @@ object PythonStdlib {
                 is Collection<*> -> x.size.toLong()
                 is Map<*, *> -> x.size.toLong()
                 is PyInstance -> {
-                    val lenFn = interp.lookupClassMember(x.pyClass, "__len__") as? PyFunction
-                    if (lenFn != null) toLong(interp.callCallable(PyBoundMethod(x, lenFn), emptyList(), emptyMap(), 0))
-                    else throw PyInterpreterException("TypeError: object of type '${x.pyClass.name}' has no len()", 0, "TypeError")
+                    val lenFn = x.fields["__len__"] ?: interp.lookupClassMember(x.pyClass, "__len__")
+                    when (lenFn) {
+                        is PyFunction -> toLong(interp.callCallable(PyBoundMethod(x, lenFn), emptyList(), emptyMap(), 0))
+                        is PyBuiltin -> toLong(lenFn.invoke(emptyList(), emptyMap()))
+                        else -> throw PyInterpreterException("TypeError: object of type '${x.pyClass.name}' has no len()", 0, "TypeError")
+                    }
                 }
                 else -> throw PyInterpreterException("TypeError: object of type '${pyTypeName(x)}' has no len()", 0, "TypeError")
+            }
+        })
+
+        scope.setLocal("iter", PyBuiltin("iter") { args, _ ->
+            val x = args.firstOrNull()
+            when (x) {
+                is PyGenerator -> x
+                is PyInstance -> {
+                    val iterFn = x.fields["__iter__"] ?: interp.lookupClassMember(x.pyClass, "__iter__")
+                    when (iterFn) {
+                        is PyFunction -> interp.callCallable(PyBoundMethod(x, iterFn), emptyList(), emptyMap(), 0)
+                        is PyBuiltin -> iterFn.invoke(emptyList(), emptyMap())
+                        else -> PyGenerator(toIterable(x, 0, interp).toList())
+                    }
+                }
+                else -> PyGenerator(toIterable(x, 0, interp).toList())
+            }
+        })
+
+        scope.setLocal("next", PyBuiltin("next") { args, _ ->
+            val it = args.firstOrNull()
+            val hasDefault = args.size >= 2
+            when (it) {
+                is PyGenerator -> {
+                    val (ok, v) = it.nextOrNull()
+                    if (ok) v
+                    else if (hasDefault) args[1]
+                    else throw PyInterpreterException("StopIteration", 0, "StopIteration")
+                }
+                is PyInstance -> {
+                    val nextFn = it.fields["__next__"] ?: interp.lookupClassMember(it.pyClass, "__next__")
+                    when (nextFn) {
+                        is PyFunction -> interp.callCallable(PyBoundMethod(it, nextFn), emptyList(), emptyMap(), 0)
+                        is PyBuiltin -> nextFn.invoke(emptyList(), emptyMap())
+                        else -> throw PyInterpreterException("TypeError: '${it.pyClass.name}' object is not an iterator", 0, "TypeError")
+                    }
+                }
+                else -> throw PyInterpreterException("TypeError: '${pyTypeName(it)}' object is not an iterator", 0, "TypeError")
             }
         })
 
@@ -466,8 +507,11 @@ object PythonStdlib {
 
         val exceptionNames = listOf(
             "Exception", "BaseException", "ValueError", "TypeError", "KeyError",
-            "IndexError", "RuntimeError", "ZeroDivisionError", "AssertionError",
-            "AttributeError", "FileNotFoundError", "NameError", "ImportError", "StopIteration"
+            "IndexError", "LookupError", "RuntimeError", "ArithmeticError",
+            "ZeroDivisionError", "OverflowError", "FloatingPointError", "AssertionError",
+            "AttributeError", "OSError", "IOError", "FileNotFoundError", "PermissionError",
+            "NameError", "ImportError", "ModuleNotFoundError", "StopIteration",
+            "NotImplementedError"
         )
         exceptionNames.forEach { exName ->
             scope.setLocal(exName, PyBuiltinType(exName) { args, _ ->
@@ -609,8 +653,6 @@ object PythonStdlib {
 
             "datetime" -> createDatetimeModule()
             "re" -> createReModule()
-            "collections" -> createCollectionsModule()
-            "itertools" -> createItertoolsModule()
             "string" -> PyModule("string", linkedMapOf(
                 "ascii_lowercase" to "abcdefghijklmnopqrstuvwxyz",
                 "ascii_uppercase" to "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
@@ -737,7 +779,32 @@ object PythonStdlib {
                         ))
                     }
                 ))
-                PyModule("urllib", linkedMapOf("request" to requestMod))
+                val parseMod = PyModule("urllib.parse", linkedMapOf(
+                    "quote" to PyBuiltin("quote") { args, _ ->
+                        java.net.URLEncoder.encode(args.firstOrNull()?.toString() ?: "", "UTF-8").replace("+", "%20")
+                    },
+                    "unquote" to PyBuiltin("unquote") { args, _ ->
+                        java.net.URLDecoder.decode(args.firstOrNull()?.toString() ?: "", "UTF-8")
+                    },
+                    "urlencode" to PyBuiltin("urlencode") { args, _ ->
+                        val map = args.firstOrNull() as? Map<*, *> ?: emptyMap<Any?, Any?>()
+                        map.entries.joinToString("&") { (k, v) ->
+                            "${java.net.URLEncoder.encode(k.toString(), "UTF-8")}=${java.net.URLEncoder.encode(v.toString(), "UTF-8")}"
+                        }
+                    },
+                    "urlparse" to PyBuiltin("urlparse") { args, _ ->
+                        val uri = java.net.URI(args.firstOrNull()?.toString() ?: "")
+                        val cls = PyClass("ParseResult", emptyList(), linkedMapOf())
+                        PyInstance(cls, linkedMapOf(
+                            "scheme" to (uri.scheme ?: ""),
+                            "netloc" to (uri.authority ?: ""),
+                            "path" to (uri.path ?: ""),
+                            "query" to (uri.query ?: ""),
+                            "fragment" to (uri.fragment ?: "")
+                        ))
+                    }
+                ))
+                PyModule("urllib", linkedMapOf("request" to requestMod, "parse" to parseMod))
             }
 
             "csv" -> createCsvModule()
@@ -745,7 +812,7 @@ object PythonStdlib {
             "pygame" -> (interp.pygameSession ?: PygameSession()).buildPygameModule(workspaceDir)
             "PIL" -> (interp.pygameSession ?: PygameSession()).buildPilModule(workspaceDir)
 
-            else -> null
+            else -> PythonExtendedStdlib.createModule(name, workspaceDir, interp)
         }
     }
 
@@ -757,6 +824,20 @@ object PythonStdlib {
                 "post" to PyBuiltin("post") { args, kwargs -> performHttp("POST", args, kwargs) },
                 "put" to PyBuiltin("put") { args, kwargs -> performHttp("PUT", args, kwargs) },
                 "delete" to PyBuiltin("delete") { args, kwargs -> performHttp("DELETE", args, kwargs) }
+            ))
+            "yaml", "pyyaml" -> PyModule("yaml", linkedMapOf(
+                "safe_load" to PyBuiltin("safe_load") { args, _ ->
+                    PythonExtendedStdlib.parseSimpleYaml(args.firstOrNull()?.toString() ?: "")
+                },
+                "load" to PyBuiltin("load") { args, _ ->
+                    PythonExtendedStdlib.parseSimpleYaml(args.firstOrNull()?.toString() ?: "")
+                },
+                "safe_dump" to PyBuiltin("safe_dump") { args, _ ->
+                    toJsonText(args.firstOrNull(), 2)
+                },
+                "dump" to PyBuiltin("dump") { args, _ ->
+                    toJsonText(args.firstOrNull(), 2)
+                }
             ))
             else -> null
         }
@@ -919,51 +1000,6 @@ object PythonStdlib {
                 val text = args[1].toString()
                 val flags = (kwargs["flags"] ?: args.getOrNull(2))?.let { toLong(it) } ?: 0L
                 buildRegex(pat, flags).split(text).toMutableList()
-            }
-        ))
-    }
-
-    private fun createCollectionsModule(): PyModule {
-        return PyModule("collections", linkedMapOf(
-            "Counter" to PyBuiltin("Counter") { args, _ ->
-                val counts = linkedMapOf<Any?, Any?>()
-                val src = args.firstOrNull()
-                if (src is Map<*, *>) {
-                    src.forEach { (k, v) -> counts[k] = toLong(v) }
-                } else if (src != null) {
-                    for (item in toIterable(src, 0)) {
-                        counts[item] = ((counts[item] as? Number)?.toLong() ?: 0L) + 1L
-                    }
-                }
-                counts
-            },
-            "deque" to PyBuiltin("deque") { args, _ ->
-                if (args.isEmpty()) mutableListOf<Any?>()
-                else toIterable(args[0], 0).toMutableList()
-            },
-            "defaultdict" to PyBuiltin("defaultdict") { _, _ ->
-                linkedMapOf<Any?, Any?>()
-            }
-        ))
-    }
-
-    private fun createItertoolsModule(): PyModule {
-        return PyModule("itertools", linkedMapOf(
-            "chain" to PyBuiltin("chain") { args, _ ->
-                val out = mutableListOf<Any?>()
-                args.forEach { out.addAll(toIterable(it, 0)) }
-                out
-            },
-            "repeat" to PyBuiltin("repeat") { args, _ ->
-                val v = args.firstOrNull()
-                val times = args.getOrNull(1)?.let { toLong(it).toInt().coerceIn(0, 10_000) } ?: 1
-                MutableList(times) { v }
-            },
-            "islice" to PyBuiltin("islice") { args, _ ->
-                val list = toIterable(args[0], 0).toList()
-                val start = if (args.size >= 3) toLong(args[1]).toInt() else 0
-                val stop = if (args.size == 2) toLong(args[1]).toInt() else toLong(args[2]).toInt()
-                list.subList(start.coerceIn(0, list.size), stop.coerceIn(0, list.size)).toMutableList()
             }
         ))
     }
@@ -1516,14 +1552,63 @@ object PythonStdlib {
         is String -> v.isNotEmpty()
         is Collection<*> -> v.isNotEmpty()
         is Map<*, *> -> v.isNotEmpty()
+        is PyGenerator -> true
+        is PyInstance -> {
+            val bList = v.fields["_backing_list"] as? Collection<*>
+            val bMap = v.fields["_backing_map"] as? Map<*, *>
+            when {
+                bList != null -> bList.isNotEmpty()
+                bMap != null -> bMap.isNotEmpty()
+                else -> true
+            }
+        }
         else -> true
     }
 
-    fun toIterable(v: Any?, line: Int): Iterable<Any?> = when (v) {
+    fun toIterable(v: Any?, line: Int, interp: PythonInterpreter? = null): Iterable<Any?> = when (v) {
+        is PyGenerator -> v
         is PyFile -> v.readLines()
         is Iterable<*> -> v
         is String -> v.map { it.toString() }
         is Map<*, *> -> v.keys
+        is PyInstance -> {
+            val bList = v.fields["_backing_list"] as? Iterable<*>
+            val bMap = v.fields["_backing_map"] as? Map<*, *>
+            when {
+                bList != null -> bList
+                bMap != null -> bMap.keys
+                else -> {
+                    val iterFn = v.fields["__iter__"] ?: interp?.lookupClassMember(v.pyClass, "__iter__")
+                    when {
+                        iterFn is PyFunction && interp != null -> {
+                            val res = kotlinx.coroutines.runBlocking {
+                                interp.callCallable(PyBoundMethod(v, iterFn), emptyList(), emptyMap(), line)
+                            }
+                            if (res === v) {
+                                val nextFn = v.fields["__next__"] ?: interp.lookupClassMember(v.pyClass, "__next__")
+                                val items = mutableListOf<Any?>()
+                                if (nextFn is PyFunction) {
+                                    for (guard in 0 until 50_000) {
+                                        try {
+                                            items.add(kotlinx.coroutines.runBlocking {
+                                                interp.callCallable(PyBoundMethod(v, nextFn), emptyList(), emptyMap(), line)
+                                            })
+                                        } catch (e: PyInterpreterException) {
+                                            if (e.errorType == "StopIteration") break else throw e
+                                        }
+                                    }
+                                }
+                                items
+                            } else {
+                                toIterable(res, line, interp)
+                            }
+                        }
+                        iterFn is PyBuiltin -> toIterable(kotlinx.coroutines.runBlocking { iterFn.invoke(emptyList(), emptyMap()) }, line, interp)
+                        else -> throw PyInterpreterException("TypeError: '${pyTypeName(v)}' object is not iterable", line, "TypeError")
+                    }
+                }
+            }
+        }
         else -> throw PyInterpreterException("TypeError: '${pyTypeName(v)}' object is not iterable", line, "TypeError")
     }
 
@@ -1531,6 +1616,15 @@ object PythonStdlib {
         is Iterable<*> -> container.contains(needle)
         is Map<*, *> -> container.containsKey(needle)
         is String -> container.contains(needle?.toString() ?: "")
+        is PyInstance -> {
+            val bList = container.fields["_backing_list"] as? Iterable<*>
+            val bMap = container.fields["_backing_map"] as? Map<*, *>
+            when {
+                bList != null -> bList.contains(needle)
+                bMap != null -> bMap.containsKey(needle)
+                else -> false
+            }
+        }
         else -> false
     }
 
@@ -1559,6 +1653,7 @@ object PythonStdlib {
         null -> "None"
         true -> "True"
         false -> "False"
+        is PyGenerator -> v.toString()
         is PyTuple -> if (v.items.size == 1) "(${formatPyRepr(v.items[0])},)" else "(${v.items.joinToString(", ") { formatPyRepr(it) }})"
         is PySet -> if (v.items.isEmpty()) "set()" else "{${v.items.joinToString(", ") { formatPyRepr(it) }}}"
         is List<*> -> "[${v.joinToString(", ") { formatPyRepr(it) }}]"
@@ -1566,7 +1661,10 @@ object PythonStdlib {
         is PyInstance -> {
             val pathStr = if (v.pyClass.name == "Path") (v.fields["_path_str"] ?: v.fields["_path"])?.toString() else null
             pathStr ?: v.fields["__str__"]?.let { fn ->
-                if (fn is PyBuiltin) "<${v.pyClass.name}>" else v.toString()
+                when (fn) {
+                    is PyBuiltin -> kotlinx.coroutines.runBlocking { fn.invoke(emptyList(), emptyMap())?.toString() ?: "" }
+                    else -> "<${v.pyClass.name}>"
+                }
             } ?: "<${v.pyClass.name} object>"
         }
         is PyExceptionValue -> v.message
@@ -1586,6 +1684,7 @@ object PythonStdlib {
         is String -> "str"
         is PyTuple -> "tuple"
         is PySet -> "set"
+        is PyGenerator -> "generator"
         is List<*> -> "list"
         is Map<*, *> -> "dict"
         is PyFunction, is PyBoundMethod -> "function"

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_script"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_add"
+        android:shortcutShortLabel="@string/shortcut_new_script_short"
+        android:shortcutLongLabel="@string/shortcut_new_script_long">
+        <intent
+            android:action="com.example.action.NEW_SCRIPT"
+            android:targetPackage="com.aistudio.pyslate.qwmzkt"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="device_explorer"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_agenda"
+        android:shortcutShortLabel="@string/shortcut_device_files_short"
+        android:shortcutLongLabel="@string/shortcut_device_files_long">
+        <intent
+            android:action="com.example.action.DEVICE_EXPLORER"
+            android:targetPackage="com.aistudio.pyslate.qwmzkt"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_repl"
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_manage"
+        android:shortcutShortLabel="@string/shortcut_repl_short"
+        android:shortcutLongLabel="@string/shortcut_repl_long">
+        <intent
+            android:action="com.example.action.OPEN_REPL"
+            android:targetPackage="com.aistudio.pyslate.qwmzkt"
+            android:targetClass="com.example.MainActivity" />
+    </shortcut>
+</shortcuts>

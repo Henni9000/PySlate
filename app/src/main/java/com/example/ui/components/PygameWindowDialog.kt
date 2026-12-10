@@ -9,10 +9,10 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -71,6 +71,20 @@ import com.example.ui.theme.SlateWhite
 import java.io.File
 import kotlin.math.roundToInt
 
+internal fun computeFittedCanvasSize(
+    contentWidthPx: Int,
+    contentHeightPx: Int,
+    maxWidthDp: Float,
+    maxHeightDp: Float
+): Pair<Float, Float> {
+    val safeW = contentWidthPx.coerceAtLeast(1).toFloat()
+    val safeH = contentHeightPx.coerceAtLeast(1).toFloat()
+    val availW = maxWidthDp.coerceAtLeast(1f)
+    val availH = maxHeightDp.coerceAtLeast(1f)
+    val scale = minOf(availW / safeW, availH / safeH)
+    return (safeW * scale) to (safeH * scale)
+}
+
 @Composable
 fun PygameWindowDialog(
     frameState: PygameFrameState,
@@ -86,151 +100,167 @@ fun PygameWindowDialog(
         onDismissRequest = onCloseWindow,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
+        BoxWithConstraints(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .widthIn(max = 680.dp)
-                .testTag("pygame_window_dialog"),
-            shape = RoundedCornerShape(16.dp),
-            color = SlateSurface
+                .fillMaxSize()
+                .padding(12.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                // Clean Window Title Bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+            val dialogMaxWidthDp = (maxWidth.value * 0.96f).coerceAtMost(900f)
+            val dialogMaxHeightDp = (maxHeight.value * 0.94f).coerceAtLeast(240f)
+            val chromeReserveDp = if (showGamepad) 128f else 102f
+            val canvasAvailWidthDp = (dialogMaxWidthDp - 16f).coerceAtLeast(120f)
+            val canvasAvailHeightDp = (dialogMaxHeightDp - chromeReserveDp).coerceAtLeast(120f)
+            val (fittedW, fittedH) = computeFittedCanvasSize(
+                contentWidthPx = frameState.width,
+                contentHeightPx = frameState.height,
+                maxWidthDp = canvasAvailWidthDp,
+                maxHeightDp = canvasAvailHeightDp
+            )
+
+            Surface(
+                modifier = Modifier
+                    .widthIn(max = dialogMaxWidthDp.dp)
+                    .heightIn(max = dialogMaxHeightDp.dp)
+                    .fillMaxWidth()
+                    .testTag("pygame_window_dialog"),
+                shape = RoundedCornerShape(16.dp),
+                color = SlateSurface
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Clean Window Title Bar
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(accent)
-                        )
-                        Text(
-                            text = frameState.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = SlateWhite,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (frameState.fps > 0f) {
-                            Text(
-                                text = "${frameState.fps.roundToInt()} fps",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                color = SlateMutedGray
-                            )
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        IconButton(
-                            onClick = { showGamepad = !showGamepad },
-                            modifier = Modifier.size(38.dp).testTag("pygame_gamepad_toggle")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Gamepad,
-                                contentDescription = "Toggle virtual controls",
-                                tint = if (showGamepad) accent else SlateMutedGray,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onSaveSnapshot,
-                            modifier = Modifier.size(38.dp).testTag("pygame_snapshot_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.CameraAlt,
-                                contentDescription = "Save PNG snapshot to workspace",
-                                tint = SlateLightGray,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onCloseWindow,
-                            modifier = Modifier.size(38.dp).testTag("pygame_close_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = "Close Pygame window",
-                                tint = SlateWhite,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
-
-                // Interactive Pygame Viewport Canvas
-                val aspect = (frameState.width.toFloat() / frameState.height.coerceAtLeast(1).toFloat())
-                    .coerceIn(0.45f, 2.2f)
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.Black)
-                        .padding(8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(aspect)
-                            .heightIn(max = 460.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .pointerInput(frameState.width, frameState.height) {
-                                detectTapGestures(
-                                    onPress = { offset ->
-                                        val sx = (offset.x / size.width.coerceAtLeast(1)) * frameState.width
-                                        val sy = (offset.y / size.height.coerceAtLeast(1)) * frameState.height
-                                        onTouchEvent(PygameSession.MOUSEBUTTONDOWN, sx, sy)
-                                        tryAwaitRelease()
-                                        onTouchEvent(PygameSession.MOUSEBUTTONUP, sx, sy)
-                                    }
-                                )
-                            }
-                            .pointerInput(frameState.width, frameState.height) {
-                                detectDragGestures(
-                                    onDragStart = { offset ->
-                                        val sx = (offset.x / size.width.coerceAtLeast(1)) * frameState.width
-                                        val sy = (offset.y / size.height.coerceAtLeast(1)) * frameState.height
-                                        onTouchEvent(PygameSession.MOUSEBUTTONDOWN, sx, sy)
-                                    },
-                                    onDrag = { change, _ ->
-                                        change.consume()
-                                        val sx = (change.position.x / size.width.coerceAtLeast(1)) * frameState.width
-                                        val sy = (change.position.y / size.height.coerceAtLeast(1)) * frameState.height
-                                        onTouchEvent(PygameSession.MOUSEMOTION, sx, sy)
-                                    },
-                                    onDragEnd = {
-                                        onTouchEvent(PygameSession.MOUSEBUTTONUP, 0f, 0f)
-                                    }
-                                )
-                            }
+                            .height(48.dp)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        val sx = size.width / frameState.width.coerceAtLeast(1).toFloat()
-                        val sy = size.height / frameState.height.coerceAtLeast(1).toFloat()
-                        drawIntoCanvas { canvas ->
-                            val nc = canvas.nativeCanvas
-                            nc.save()
-                            nc.scale(sx, sy)
-                            renderSurfaceOpsOnCanvas(nc, frameState.bgColorArgb, frameState.ops)
-                            nc.restore()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                            )
+                            Text(
+                                text = frameState.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = SlateWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (frameState.fps > 0f) {
+                                Text(
+                                    text = "${frameState.fps.roundToInt()} fps",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                    color = SlateMutedGray
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            IconButton(
+                                onClick = { showGamepad = !showGamepad },
+                                modifier = Modifier.size(38.dp).testTag("pygame_gamepad_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Gamepad,
+                                    contentDescription = "Toggle virtual controls",
+                                    tint = if (showGamepad) accent else SlateMutedGray,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onSaveSnapshot,
+                                modifier = Modifier.size(38.dp).testTag("pygame_snapshot_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CameraAlt,
+                                    contentDescription = "Save PNG snapshot to workspace",
+                                    tint = SlateLightGray,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onCloseWindow,
+                                modifier = Modifier.size(38.dp).testTag("pygame_close_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Close Pygame window",
+                                    tint = SlateWhite,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
                     }
-                }
+
+                    HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
+
+                    // Uniform aspect-preserving Pygame Viewport Canvas
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black)
+                            .padding(8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Canvas(
+                            modifier = Modifier
+                                .size(width = fittedW.dp, height = fittedH.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .pointerInput(frameState.width, frameState.height) {
+                                    detectTapGestures(
+                                        onPress = { offset ->
+                                            val sx = (offset.x / size.width.coerceAtLeast(1)) * frameState.width
+                                            val sy = (offset.y / size.height.coerceAtLeast(1)) * frameState.height
+                                            onTouchEvent(PygameSession.MOUSEBUTTONDOWN, sx, sy)
+                                            tryAwaitRelease()
+                                            onTouchEvent(PygameSession.MOUSEBUTTONUP, sx, sy)
+                                        }
+                                    )
+                                }
+                                .pointerInput(frameState.width, frameState.height) {
+                                    detectDragGestures(
+                                        onDragStart = { offset ->
+                                            val sx = (offset.x / size.width.coerceAtLeast(1)) * frameState.width
+                                            val sy = (offset.y / size.height.coerceAtLeast(1)) * frameState.height
+                                            onTouchEvent(PygameSession.MOUSEBUTTONDOWN, sx, sy)
+                                        },
+                                        onDrag = { change, _ ->
+                                            change.consume()
+                                            val sx = (change.position.x / size.width.coerceAtLeast(1)) * frameState.width
+                                            val sy = (change.position.y / size.height.coerceAtLeast(1)) * frameState.height
+                                            onTouchEvent(PygameSession.MOUSEMOTION, sx, sy)
+                                        },
+                                        onDragEnd = {
+                                            onTouchEvent(PygameSession.MOUSEBUTTONUP, 0f, 0f)
+                                        }
+                                    )
+                                }
+                        ) {
+                            val uniformScale = minOf(
+                                size.width / frameState.width.coerceAtLeast(1).toFloat(),
+                                size.height / frameState.height.coerceAtLeast(1).toFloat()
+                            )
+                            drawIntoCanvas { canvas ->
+                                val nc = canvas.nativeCanvas
+                                nc.save()
+                                nc.scale(uniformScale, uniformScale)
+                                renderSurfaceOpsOnCanvas(nc, frameState.bgColorArgb, frameState.ops)
+                                nc.restore()
+                            }
+                        }
+                    }
 
                 if (showGamepad) {
                     HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
@@ -298,6 +328,7 @@ fun PygameWindowDialog(
                     }
                 }
             }
+        }
         }
     }
 }

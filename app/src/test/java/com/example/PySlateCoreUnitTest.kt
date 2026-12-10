@@ -230,4 +230,350 @@ class PySlateCoreUnitTest {
         assertEquals("#00FF88", parsed.stringHex)
         assertEquals(0xFF38BDF8.toInt(), com.example.model.parseHexColorInt("#38BDF8"))
     }
+
+    @Test
+    fun pythonInterpreter_handlesComplexLanguageFeatures() = runBlocking {
+        val output = mutableListOf<String>()
+        val interp = PythonInterpreter(
+            workspaceDir = null,
+            installedPackages = emptySet(),
+            onPrint = { msg, _ -> output.add(msg) }
+        )
+
+        val script = """
+            # 1. nonlocal closure & keyword-only params
+            def make_acc(start, *, step=1):
+                val = start
+                def inc(delta=None):
+                    nonlocal val
+                    val += (step if delta is None else delta)
+                    return val
+                return inc
+
+            acc = make_acc(10, step=3)
+            print("nonlocal:", acc(), acc(2))
+
+            # 2. yield / yield from / generator expression / next()
+            def gen_range(n):
+                for i in range(n):
+                    yield i * 2
+
+            def gen_combo():
+                yield from gen_range(3)
+                yield 99
+
+            g = gen_combo()
+            first = next(g)
+            rest = list(g)
+            gen_expr_sum = sum(x * x for x in range(1, 5))
+            print("gen:", first, rest, gen_expr_sum)
+
+            # 3. @property & @prop.setter + dunders
+            class Box:
+                def __init__(self, v):
+                    self._v = v
+                    self.items = [v, v * 2]
+                @property
+                def val(self):
+                    return self._v
+                @val.setter
+                def val(self, nv):
+                    self._v = nv * 10
+                def __add__(self, other):
+                    return Box(self._v + other._v)
+                def __getitem__(self, idx):
+                    return self.items[idx]
+                def __setitem__(self, idx, nv):
+                    self.items[idx] = nv
+                def __call__(self, mul):
+                    return self._v * mul
+                def __eq__(self, other):
+                    return self._v == other._v
+
+            b1 = Box(2)
+            b1.val = 5
+            b2 = Box(50)
+            b3 = b1 + b2
+            b3[0] = 777
+            print("prop_dunder:", b1.val, b1 == b2, b3.val, b3[0], b1(3))
+
+            # 4. match / case pattern matching & walrus operator
+            def handle(cmd):
+                match cmd:
+                    case ["move", x, y] if x > 0:
+                        return f"move:{x},{y}"
+                    case ["tag", *tags]:
+                        return f"tags:{len(tags)}"
+                    case {"type": "ping" | "pong", "id": pid}:
+                        return f"net:{pid}"
+                    case _:
+                        return "other"
+
+            if (n := len([1, 2, 3])) == 3:
+                print("match:", handle(["move", 4, 5]), handle(["tag", "a", "b"]), handle({"type": "pong", "id": 7}), n)
+
+            # 5. Exception hierarchy (LookupError -> KeyError, ArithmeticError -> ZeroDivisionError)
+            caught = []
+            try:
+                d = {"a": 1}
+                _ = d["missing"]
+            except LookupError:
+                caught.append("lookup")
+            try:
+                _ = 10 / 0
+            except ArithmeticError:
+                caught.append("arith")
+            print("err:", caught)
+
+            # 6. Custom iterable class (__iter__ + __next__)
+            class Countdown:
+                def __init__(self, n):
+                    self.n = n
+                def __iter__(self):
+                    return self
+                def __next__(self):
+                    if self.n <= 0:
+                        raise StopIteration("done")
+                    cur = self.n
+                    self.n -= 1
+                    return cur
+
+            print("iter_cls:", [x for x in Countdown(3)])
+        """.trimIndent()
+
+        interp.executeScript("complex_features.py", script)
+        assertEquals(
+            listOf(
+                "nonlocal: 13 15",
+                "gen: 0 [2, 4, 99] 30",
+                "prop_dunder: 50 True 100 777 150",
+                "match: move:4,5 tags:2 net:7 3",
+                "err: ['lookup', 'arith']",
+                "iter_cls: [3, 2, 1]"
+            ),
+            output
+        )
+    }
+
+    @Test
+    fun pythonInterpreter_handlesNestedRelativeCircularImportsAndSitePackages() = runBlocking {
+        val wsDir = java.nio.file.Files.createTempDirectory("pyslate_ws_pkg_").toFile()
+        val spDir = java.nio.file.Files.createTempDirectory("pyslate_sp_pkg_").toFile()
+        try {
+            // Nested package with relative imports inside workspace
+            val pkgSub = java.io.File(wsDir, "mypkg/sub").apply { mkdirs() }
+            java.io.File(wsDir, "mypkg/__init__.py").writeText("PKG_SCALE = 10\n")
+            java.io.File(pkgSub, "__init__.py").writeText("")
+            java.io.File(pkgSub, "helper.py").writeText(
+                """
+                from .. import PKG_SCALE
+                def scaled(x):
+                    return x * PKG_SCALE
+                """.trimIndent()
+            )
+
+            // Circular imports A <-> B
+            java.io.File(wsDir, "circ_a.py").writeText(
+                """
+                VAL_A = 4
+                import circ_b
+                def get_sum():
+                    return VAL_A + circ_b.VAL_B
+                """.trimIndent()
+            )
+            java.io.File(wsDir, "circ_b.py").writeText(
+                """
+                VAL_B = 8
+                import circ_a
+                """.trimIndent()
+            )
+
+            // External pure-Python package inside site-packages
+            val extPkg = java.io.File(spDir, "tinylib").apply { mkdirs() }
+            java.io.File(extPkg, "__init__.py").writeText("VERSION = '1.2.3'\n")
+            java.io.File(extPkg, "mathx.py").writeText("def triple(n):\n    return n * 3\n")
+
+            val output = mutableListOf<String>()
+            val interp = PythonInterpreter(
+                workspaceDir = wsDir,
+                installedPackages = setOf("tinylib"),
+                onPrint = { msg, _ -> output.add(msg) },
+                sitePackagesDir = spDir
+            )
+            val mainScript = """
+                from mypkg.sub.helper import scaled
+                import circ_a
+                import tinylib
+                from tinylib.mathx import triple
+
+                print(scaled(5), circ_a.get_sum(), tinylib.VERSION, triple(7))
+            """.trimIndent()
+
+            interp.executeScript("main.py", mainScript)
+            assertEquals(listOf("50 12 1.2.3 21"), output)
+        } finally {
+            wsDir.deleteRecursively()
+            spDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pythonStdlib_enrichedModulesWorkCleanly() = runBlocking {
+        val output = mutableListOf<String>()
+        val interp = PythonInterpreter(
+            workspaceDir = null,
+            installedPackages = setOf("yaml"),
+            onPrint = { msg, _ -> output.add(msg) }
+        )
+
+        val script = """
+            from collections import Counter, deque, defaultdict, namedtuple
+            import itertools
+            import functools
+            from dataclasses import dataclass, asdict
+            from io import StringIO
+            import heapq
+            import bisect
+            from typing import List, Optional
+            import yaml
+
+            c = Counter("banana")
+            dq = deque([2, 3])
+            dq.appendleft(1)
+            dd = defaultdict(list)
+            dd["k"].append(99)
+            Point = namedtuple("Point", ["x", "y"])
+            pt = Point(3, 4)
+
+            prod = list(itertools.product([1, 2], ["a"]))
+            perms = list(itertools.permutations([1, 2], 2))
+            tot = functools.reduce(lambda a, b: a + b, [1, 2, 3, 4])
+
+            @functools.lru_cache(maxsize=8)
+            def fib(n):
+                return n if n < 2 else fib(n - 1) + fib(n - 2)
+
+            @dataclass
+            class User:
+                name: str
+                score: int = 10
+
+            u = User("Ada", 42)
+            buf = StringIO()
+            buf.write("hi")
+            h = [5, 1, 3]
+            heapq.heapify(h)
+            top = heapq.heappop(h)
+            arr = [10, 20, 40]
+            bisect.insort(arr, 30)
+            hints: List[int] = [1, 2]
+            parsed = yaml.safe_load("name: PySlate\nflag: true\nnums: [1, 2]")
+
+            print(
+                c.most_common(1)[0][0],
+                dq.popleft(),
+                dd["k"][0],
+                pt.x + pt.y,
+                len(prod),
+                len(perms),
+                tot,
+                fib(8),
+                asdict(u)["score"],
+                buf.getvalue(),
+                top,
+                arr,
+                parsed["name"],
+                parsed["flag"],
+                len(hints)
+            )
+        """.trimIndent()
+
+        interp.executeScript("enriched.py", script)
+        assertEquals(
+            listOf("a 1 99 7 2 2 10 21 42 hi 1 [10, 20, 30, 40] PySlate True 2"),
+            output
+        )
+    }
+
+    @Test
+    fun importResolver_extractPurePythonWheelSafelySkipsTraversalAndBinaries() {
+        val tempDir = java.nio.file.Files.createTempDirectory("pyslate_whl_").toFile()
+        try {
+            val baos = java.io.ByteArrayOutputStream()
+            java.util.zip.ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("coolpkg/__init__.py"))
+                zos.write("ANSWER = 42\n".toByteArray())
+                zos.closeEntry()
+
+                zos.putNextEntry(java.util.zip.ZipEntry("coolpkg/native.so"))
+                zos.write(byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
+                zos.closeEntry()
+
+                zos.putNextEntry(java.util.zip.ZipEntry("../outside.py"))
+                zos.write("print('bad')\n".toByteArray())
+                zos.closeEntry()
+
+                zos.putNextEntry(java.util.zip.ZipEntry("coolpkg-1.0.dist-info/METADATA"))
+                zos.write("Name: coolpkg\n".toByteArray())
+                zos.closeEntry()
+            }
+
+            val count = ImportResolver.extractPurePythonWheelStream(baos.toByteArray().inputStream(), tempDir)
+            assertEquals(1, count)
+            assertTrue(java.io.File(tempDir, "coolpkg/__init__.py").exists())
+            assertTrue(!java.io.File(tempDir, "coolpkg/native.so").exists())
+            assertTrue(!java.io.File(tempDir.parentFile, "outside.py").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pygameScaling_preservesExactAspectRatioAcrossPhonesAndTablets() {
+        val cases = listOf(
+            // Portrait phone 380x420 box with 640x480 game
+            listOf(640, 480, 380f, 420f),
+            // Landscape tablet 920x520 box with 800x600 game
+            listOf(800, 600, 920f, 520f),
+            // Tall mobile portrait game 300x700 inside tablet 920x520
+            listOf(300, 700, 920f, 520f),
+            // Ultra-wide 1200x200 inside 500x400
+            listOf(1200, 200, 500f, 400f),
+            // Square 512x512 inside 1080x640
+            listOf(512, 512, 1080f, 640f)
+        )
+        for (c in cases) {
+            val cw = c[0] as Int
+            val ch = c[1] as Int
+            val mw = c[2] as Float
+            val mh = c[3] as Float
+            val (fw, fh) = com.example.ui.components.computeFittedCanvasSize(cw, ch, mw, mh)
+            assertTrue("Width must fit container ($fw <= $mw)", fw <= mw + 0.01f)
+            assertTrue("Height must fit container ($fh <= $mh)", fh <= mh + 0.01f)
+            assertTrue("Width & height positive", fw > 0f && fh > 0f)
+            val expectedRatio = cw.toFloat() / ch.toFloat()
+            val actualRatio = fw / fh
+            assertEquals("Aspect ratio must remain exact ($cw x $ch)", expectedRatio, actualRatio, 0.002f)
+        }
+    }
+
+    @Test
+    fun diagnosticsEngine_acceptsMatchCaseAndDetectsAndroidAutoImport() {
+        val modern = """
+            def route(val):
+                match val:
+                    case 1:
+                        return "one"
+                    case _:
+                        return "many"
+
+            def notify_user():
+                android.toast("Ready")
+        """.trimIndent()
+        val issues = PythonDiagnosticsEngine.lintPython("app.py", modern, ruffEnabled = true)
+        assertTrue(issues.none { it.severity == DiagnosticSeverity.ERROR })
+
+        val missing = PythonDiagnosticsEngine.detectMissingAutoImports(modern)
+        assertTrue(missing.contains("android"))
+    }
 }

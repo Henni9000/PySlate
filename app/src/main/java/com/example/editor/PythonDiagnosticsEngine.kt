@@ -196,7 +196,7 @@ object PythonDiagnosticsEngine {
 
             // Missing colon on block header
             val codeWithoutComment = stripCommentOutsideQuotes(trimmed)
-            val headerMatch = Regex("""^(?:async\s+)?(def|class|if|elif|else|for|while|try|except|finally|with)\b.*""").matches(codeWithoutComment)
+            val headerMatch = Regex("""^(?:async\s+)?(def|class|if|elif|else|for|while|try|except|finally|with|match|case)\b.*""").matches(codeWithoutComment)
             if (headerMatch && !codeWithoutComment.endsWith(":") && !codeWithoutComment.endsWith("\\") && !hasOpenBracketOnLine(codeWithoutComment)) {
                 issues.add(
                     DiagnosticIssue(
@@ -328,30 +328,47 @@ object PythonDiagnosticsEngine {
             )
         }
 
-        // Unused import hints (Ruff F401 style)
+        // Unused import hints (Ruff F401 style) supporting comma lists, aliases, and relative imports
         if (ruffEnabled) {
-            val importRegex = Regex("""^(?:import\s+([a-zA-Z_]\w*)(?:\s+as\s+([a-zA-Z_]\w*))?|from\s+\S+\s+import\s+([a-zA-Z_]\w*)(?:\s+as\s+([a-zA-Z_]\w*))?)""")
+            val simpleImportRegex = Regex("""^import\s+([a-zA-Z0-9_.,\s]+?)(?:#.*)?$""")
+            val fromImportRegex = Regex("""^from\s+\S+\s+import\s+(.+?)(?:#.*)?$""")
             lines.forEachIndexed { idx, line ->
                 val trimmed = line.trim()
-                val match = importRegex.find(trimmed) ?: return@forEachIndexed
-                val symbol = match.groupValues[2].ifBlank {
-                    match.groupValues[1].ifBlank {
-                        match.groupValues[4].ifBlank { match.groupValues[3] }
+                val importedSymbols = mutableListOf<String>()
+                simpleImportRegex.find(trimmed)?.let { m ->
+                    m.groupValues[1].split(",").forEach { seg ->
+                        val s = seg.trim()
+                        val aliasMatch = Regex("""^.+\s+as\s+([a-zA-Z_]\w*)$""").find(s)
+                        val sym = aliasMatch?.groupValues?.get(1) ?: s.substringBefore(".").trim()
+                        if (sym.isNotBlank() && Regex("""^[a-zA-Z_]\w*$""").matches(sym)) importedSymbols.add(sym)
                     }
                 }
-                if (symbol.isNotBlank() && !symbol.startsWith("_")) {
+                fromImportRegex.find(trimmed)?.let { m ->
+                    val body = m.groupValues[1].trim().removeSurrounding("(", ")")
+                    if (!body.startsWith("*") && !body.endsWith("(")) {
+                        body.split(",").forEach { seg ->
+                            val s = seg.trim()
+                            val aliasMatch = Regex("""^.+\s+as\s+([a-zA-Z_]\w*)$""").find(s)
+                            val sym = aliasMatch?.groupValues?.get(1) ?: s
+                            if (sym.isNotBlank() && Regex("""^[a-zA-Z_]\w*$""").matches(sym)) importedSymbols.add(sym)
+                        }
+                    }
+                }
+                if (importedSymbols.isNotEmpty()) {
                     val remainingText = lines.filterIndexed { i, _ -> i != idx }.joinToString("\n")
-                    if (!Regex("""\b${Regex.escape(symbol)}\b""").containsMatchIn(remainingText)) {
-                        issues.add(
-                            DiagnosticIssue(
-                                filePath = filePath,
-                                line = idx + 1,
-                                column = 1,
-                                message = "'$symbol' imported but unused",
-                                code = "F401",
-                                severity = DiagnosticSeverity.WARNING
+                    importedSymbols.filter { !it.startsWith("_") }.forEach { symbol ->
+                        if (!Regex("""\b${Regex.escape(symbol)}\b""").containsMatchIn(remainingText)) {
+                            issues.add(
+                                DiagnosticIssue(
+                                    filePath = filePath,
+                                    line = idx + 1,
+                                    column = 1,
+                                    message = "'$symbol' imported but unused",
+                                    code = "F401",
+                                    severity = DiagnosticSeverity.WARNING
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
@@ -432,9 +449,9 @@ object PythonDiagnosticsEngine {
     }
 
     private val autoImportCandidates = listOf(
-        "math", "json", "random", "re", "datetime", "os", "time", "sys",
-        "hashlib", "base64", "collections", "itertools", "statistics",
-        "csv", "pathlib", "pygame"
+        "android", "math", "json", "random", "re", "datetime", "os", "time", "sys",
+        "hashlib", "base64", "collections", "itertools", "functools", "dataclasses",
+        "enum", "statistics", "csv", "pathlib", "sqlite3", "pygame"
     )
 
     fun detectMissingAutoImports(source: String): List<String> {

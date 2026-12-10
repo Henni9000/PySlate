@@ -53,9 +53,11 @@ data class EditorTab(
     val savedContent: String,
     val cursorLine: Int = 1,
     val cursorColumn: Int = 1,
-    val breakpoints: Set<Int> = emptySet()
+    val breakpoints: Set<Int> = emptySet(),
+    val isReadOnly: Boolean = false,
+    val isExternalDeviceFile: Boolean = false
 ) {
-    val isDirty: Boolean get() = content != savedContent
+    val isDirty: Boolean get() = !isReadOnly && content != savedContent
 }
 
 private fun relativePathHash(relativePath: String): String =
