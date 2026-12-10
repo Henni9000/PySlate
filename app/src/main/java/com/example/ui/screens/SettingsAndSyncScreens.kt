@@ -39,8 +39,10 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Colorize
 import androidx.compose.material.icons.outlined.Login
 import androidx.compose.material.icons.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -103,13 +105,18 @@ import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.SlateSurfaceContainer
 import com.example.ui.theme.SlateSurfaceHigh
 import com.example.ui.theme.SlateWhite
+import com.example.update.AppReleaseInfo
+import com.example.update.AppVersion
+import com.example.update.GitHubUpdateChecker
+import com.example.update.UpdateCheckResult
 import kotlin.math.roundToInt
 
 private enum class SettingsTab(val label: String) {
     APPEARANCE("Appearance"),
     EDITOR("Editor"),
     TOOLBAR("Toolbar"),
-    RUNTIME_GIT("Runtime & Git")
+    RUNTIME_GIT("Runtime & Git"),
+    UPDATES("Updates")
 }
 
 private enum class ColorPickerTarget {
@@ -132,9 +139,13 @@ private enum class ColorPickerTarget {
 fun SettingsScreen(
     settings: IdeSettings,
     gitToken: String,
+    currentVersion: AppVersion,
+    updateState: UpdateCheckResult,
     onUpdateSettings: ((IdeSettings) -> IdeSettings) -> Unit,
     onUpdateGitToken: (String) -> Unit,
     onResetToolbarKeys: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onOpenUpdateUrl: (String) -> Unit,
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
@@ -143,6 +154,7 @@ fun SettingsScreen(
     var nameInput by remember(settings.gitUserName) { mutableStateOf(settings.gitUserName) }
     var emailInput by remember(settings.gitUserEmail) { mutableStateOf(settings.gitUserEmail) }
     var tokenInput by remember(gitToken) { mutableStateOf(gitToken) }
+    var updateRepoInput by remember(settings.updateRepoSlug) { mutableStateOf(settings.updateRepoSlug) }
     var pickerTarget by remember { mutableStateOf(ColorPickerTarget.NONE) }
 
     val activePalette = remember(settings.syntaxThemeId, settings.customSyntaxSpec) {
@@ -176,7 +188,31 @@ fun SettingsScreen(
                 )
             }
             Spacer(Modifier.width(4.dp))
-            Text("Settings", style = MaterialTheme.typography.titleMedium, color = SlateWhite)
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.titleMedium,
+                color = SlateWhite,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(SlateSurfaceContainer)
+                    .clickable { selectedTab = SettingsTab.UPDATES }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .testTag("settings_version_badge")
+            ) {
+                Text(
+                    text = if (updateState is UpdateCheckResult.UpdateAvailable) {
+                        "${currentVersion.formattedTag} · Update"
+                    } else {
+                        currentVersion.formattedTag
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = if (updateState is UpdateCheckResult.UpdateAvailable) accent else SlateMutedGray
+                )
+            }
         }
 
         // Clean Category Tabs
@@ -657,6 +693,207 @@ fun SettingsScreen(
                             }
                         }
                     }
+
+                    SettingsTab.UPDATES -> {
+                        item {
+                            SettingsGroup(title = "Installed Version") {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(
+                                                text = "PySlate ${currentVersion.formattedTag}",
+                                                style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                color = SlateWhite
+                                            )
+                                            val stageLabel = if (currentVersion.isPreOneZero) {
+                                                "Pre-1.0.0 development build"
+                                            } else {
+                                                "Stable release"
+                                            }
+                                            Text(
+                                                text = "$stageLabel · Build ${currentVersion.versionCode ?: 1}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SlateMutedGray
+                                            )
+                                        }
+                                        val isChecking = updateState is UpdateCheckResult.Checking
+                                        Button(
+                                            onClick = onCheckUpdates,
+                                            enabled = !isChecking,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = accent,
+                                                contentColor = MaterialTheme.colorScheme.onPrimary
+                                            ),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .height(42.dp)
+                                                .testTag("check_updates_button")
+                                        ) {
+                                            if (isChecking) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Checking")
+                                            } else {
+                                                Icon(Icons.Outlined.SystemUpdateAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Check Updates")
+                                            }
+                                        }
+                                    }
+
+                                    when (updateState) {
+                                        is UpdateCheckResult.UpdateAvailable -> {
+                                            val rel = updateState.release
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(accent.copy(alpha = 0.14f))
+                                                    .padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "Update available: ${rel.version.formattedTag}",
+                                                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                        color = accent
+                                                    )
+                                                    if (rel.isPreRelease) {
+                                                        Text(
+                                                            text = "pre-release",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = SlateLightGray
+                                                        )
+                                                    }
+                                                }
+                                                if (rel.changelog.isNotBlank()) {
+                                                    Text(
+                                                        text = rel.changelog.take(260),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = SlateLightGray
+                                                    )
+                                                }
+                                                Button(
+                                                    onClick = { onOpenUpdateUrl(rel.apkDownloadUrl ?: rel.htmlUrl) },
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = accent,
+                                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                                    ),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(42.dp)
+                                                        .testTag("open_update_download_button")
+                                                ) {
+                                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(if (rel.apkDownloadUrl != null) "Download APK (${rel.version.formattedTag})" else "Open Release Page")
+                                                }
+                                                if (rel.apkDownloadUrl != null) {
+                                                    OutlinedButton(
+                                                        onClick = { onOpenUpdateUrl(rel.htmlUrl) },
+                                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SlateLightGray),
+                                                        border = androidx.compose.foundation.BorderStroke(1.dp, SlateBorder),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(38.dp)
+                                                    ) {
+                                                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text("View Release Notes on GitHub", style = MaterialTheme.typography.labelMedium)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        is UpdateCheckResult.UpToDate -> {
+                                            Text(
+                                                text = if (updateState.latestSeen != null) {
+                                                    "Up to date (latest release seen: ${updateState.latestSeen.version.formattedTag})."
+                                                } else {
+                                                    "You are on ${updateState.currentVersion.formattedTag}."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SlateLightGray
+                                            )
+                                        }
+                                        is UpdateCheckResult.Failed -> {
+                                            Text(
+                                                text = updateState.message,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SlateMutedGray
+                                            )
+                                        }
+                                        else -> {
+                                            Text(
+                                                text = "Compares your installed semantic version (${currentVersion.formatted}) against published GitHub Releases.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SlateMutedGray
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            SettingsGroup(title = "Release Source & Behavior") {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedTextField(
+                                        value = updateRepoInput,
+                                        onValueChange = { next ->
+                                            updateRepoInput = next
+                                            onUpdateSettings { cur -> cur.copy(updateRepoSlug = next.trim()) }
+                                        },
+                                        label = { Text("GitHub Repository (owner/repo)", color = SlateMutedGray) },
+                                        supportingText = {
+                                            val valid = GitHubUpdateChecker.isValidRepoSlug(updateRepoInput)
+                                            Text(
+                                                text = if (valid) "Checks https://api.github.com/repos/${updateRepoInput.trim()}/releases"
+                                                else "Enter repository as owner/repo (e.g. henni9000/pyslate)",
+                                                color = if (valid) SlateDimGray else accent
+                                            )
+                                        },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("update_repo_input"),
+                                        colors = monochromeTextFieldColors()
+                                    )
+                                    HairlineSep()
+                                    ToggleSettingRow(
+                                        title = "Include Pre-Releases (0.x.y)",
+                                        subtitle = "Notify on development alpha/beta tags before 1.0.0",
+                                        checked = settings.includePreReleaseUpdates,
+                                        testTag = "toggle_include_prereleases"
+                                    ) { v ->
+                                        onUpdateSettings { it.copy(includePreReleaseUpdates = v) }
+                                    }
+                                    HairlineSep()
+                                    ToggleSettingRow(
+                                        title = "Auto-Check on Startup",
+                                        subtitle = "Quietly look for newer releases after launch",
+                                        checked = settings.autoCheckUpdates,
+                                        testTag = "toggle_auto_check_updates"
+                                    ) { v ->
+                                        onUpdateSettings { it.copy(autoCheckUpdates = v) }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 item { Spacer(Modifier.height(12.dp)) }
             }
@@ -915,6 +1152,117 @@ private fun HexColorPickerDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Cancel", color = SlateLightGray)
+            }
+        }
+    )
+}
+
+@Composable
+fun AppUpdateDialog(
+    currentVersion: AppVersion,
+    release: AppReleaseInfo,
+    onOpenDownload: (String) -> Unit,
+    onOpenReleasePage: ((String) -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SlateSurface,
+        titleContentColor = SlateWhite,
+        textContentColor = SlateLightGray,
+        modifier = Modifier.testTag("app_update_dialog"),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Outlined.SystemUpdateAlt, contentDescription = null, tint = accent)
+                Text(
+                    text = "Update Available · ${release.version.formattedTag}",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SlateBg)
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${currentVersion.formattedTag} → ${release.version.formattedTag}",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = accent
+                    )
+                    if (release.isPreRelease) {
+                        Text(
+                            text = "pre-release",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateMutedGray
+                        )
+                    }
+                }
+                if (release.releaseName.isNotBlank() && release.releaseName != release.rawTag) {
+                    Text(
+                        text = release.releaseName,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SlateWhite
+                    )
+                }
+                val notes = release.changelog.ifBlank {
+                    "A newer build of PySlate is ready. Open the release link or download the APK to install the update."
+                }
+                Text(
+                    text = notes.take(420),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateLightGray
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onOpenDownload(release.apkDownloadUrl ?: release.htmlUrl)
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ),
+                modifier = Modifier.testTag("update_download_button")
+            ) {
+                Icon(
+                    imageVector = if (release.apkDownloadUrl != null) Icons.Outlined.CloudDownload else Icons.AutoMirrored.Outlined.OpenInNew,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(if (release.apkDownloadUrl != null) "Download APK" else "Open Release")
+            }
+        },
+        dismissButton = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onOpenReleasePage != null && release.apkDownloadUrl != null) {
+                    TextButton(
+                        onClick = {
+                            onOpenReleasePage(release.htmlUrl)
+                            onDismiss()
+                        }
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Notes", color = SlateLightGray)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Later", color = SlateMutedGray)
+                }
             }
         }
     )

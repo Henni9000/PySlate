@@ -7,6 +7,8 @@ import com.example.runtime.PygameSession
 import com.example.runtime.PythonInterpreter
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -303,5 +305,207 @@ class ExampleRobolectricTest {
 
         vm.dismissDocsHub()
         assertTrue(!vm.uiState.value.showDocsHub)
+    }
+
+    @Test
+    fun `ideViewModel exposes pre-1_0 version and handles version-based update check`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals("0.2.0", BuildConfig.VERSION_NAME)
+        assertEquals(2, BuildConfig.VERSION_CODE)
+
+        val fakeUpdater = object : com.example.update.UpdateCheckService {
+            override suspend fun checkForUpdates(
+                repoSlug: String,
+                currentVersion: com.example.update.AppVersion,
+                includePreReleases: Boolean
+            ): com.example.update.UpdateCheckResult {
+                val newer = com.example.update.AppVersion(0, 3, 0, versionCode = 300)
+                return com.example.update.UpdateCheckResult.UpdateAvailable(
+                    currentVersion = currentVersion,
+                    release = com.example.update.AppReleaseInfo(
+                        version = newer,
+                        rawTag = "v0.3.0",
+                        releaseName = "PySlate v0.3.0",
+                        changelog = "Added new modules.",
+                        htmlUrl = "https://github.com/henni9000/pyslate/releases/tag/v0.3.0",
+                        apkDownloadUrl = "https://github.com/henni9000/pyslate/releases/download/v0.3.0/pyslate-v0.3.0.apk",
+                        isPreRelease = true,
+                        publishedAt = "2026-12-10"
+                    )
+                )
+            }
+        }
+
+        val vm = com.example.viewmodel.IdeViewModel(
+            appContext = context,
+            initialUserId = null,
+            settingsStore = com.example.model.SettingsDataStore(context),
+            workspaceRepo = com.example.workspace.WorkspaceRepository(context),
+            runtimeManager = com.example.runtime.PythonRuntimeManager(context),
+            gitManager = com.example.git.GitRepositoryManager(),
+            initialSyncRepository = null,
+            updateService = fakeUpdater
+        )
+        var waitedMs = 0L
+        while (!vm.uiState.value.isInitialized && waitedMs < 4000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            kotlinx.coroutines.delay(50L)
+            waitedMs += 50L
+        }
+
+        assertTrue(vm.uiState.value.appVersion.isPreOneZero)
+        assertEquals("v0.2.0", vm.uiState.value.appVersion.formattedTag)
+
+        vm.checkForAppUpdates(manual = true)
+        var checkWait = 0L
+        while (vm.uiState.value.updateState !is com.example.update.UpdateCheckResult.UpdateAvailable && checkWait < 1500L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            kotlinx.coroutines.delay(30L)
+            checkWait += 30L
+        }
+
+        assertTrue(vm.uiState.value.updateState is com.example.update.UpdateCheckResult.UpdateAvailable)
+        assertTrue(vm.uiState.value.showUpdateDialog)
+
+        val validIntent = vm.createOpenUpdateIntent("https://github.com/henni9000/pyslate/releases/tag/v0.3.0")
+        assertEquals(android.content.Intent.ACTION_VIEW, validIntent?.action)
+        assertEquals(null, vm.createOpenUpdateIntent("http://insecure.example.com/app.apk"))
+
+        vm.dismissUpdateDialog()
+        assertTrue(!vm.uiState.value.showUpdateDialog)
+    }
+
+    @Test
+    fun `githubUpdateChecker parses releases and detects newer pre-1_0 versions`() {
+        val current = com.example.update.AppVersion(0, 2, 0, versionCode = 2)
+        val payload = """
+            [
+              {
+                "tag_name": "v0.9.0",
+                "name": "Draft v0.9.0",
+                "draft": true,
+                "prerelease": true,
+                "html_url": "https://github.com/henni9000/pyslate/releases/tag/v0.9.0",
+                "assets": []
+              },
+              {
+                "tag_name": "v0.3.0-beta.1",
+                "name": "PySlate v0.3.0-beta.1",
+                "draft": false,
+                "prerelease": true,
+                "body": "Improved runtime and docs.\nversionCode: 300",
+                "published_at": "2026-12-10T10:00:00Z",
+                "html_url": "https://github.com/henni9000/pyslate/releases/tag/v0.3.0-beta.1",
+                "assets": [
+                  {
+                    "name": "pyslate-v0.3.0-beta.1-build300.apk",
+                    "browser_download_url": "https://github.com/henni9000/pyslate/releases/download/v0.3.0-beta.1/pyslate-v0.3.0-beta.1-build300.apk"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v0.1.0",
+                "name": "PySlate v0.1.0",
+                "draft": false,
+                "prerelease": true,
+                "html_url": "https://github.com/henni9000/pyslate/releases/tag/v0.1.0",
+                "assets": []
+              }
+            ]
+        """.trimIndent()
+
+        val withPre = com.example.update.GitHubUpdateChecker.evaluateReleasesPayload(
+            jsonPayload = payload,
+            currentVersion = current,
+            includePreReleases = true
+        )
+        assertTrue(withPre is com.example.update.UpdateCheckResult.UpdateAvailable)
+        val available = withPre as com.example.update.UpdateCheckResult.UpdateAvailable
+        assertEquals("v0.3.0-beta.1", available.release.version.formattedTag)
+        assertEquals(300, available.release.version.versionCode)
+        assertTrue(available.release.apkDownloadUrl?.endsWith(".apk") == true)
+
+        val stableOnly = com.example.update.GitHubUpdateChecker.evaluateReleasesPayload(
+            jsonPayload = payload,
+            currentVersion = current,
+            includePreReleases = false
+        )
+        assertTrue(stableOnly is com.example.update.UpdateCheckResult.UpToDate)
+
+        assertEquals(null, com.example.update.GitHubUpdateChecker.sanitizeHttpsUrl("http://example.com/a.apk"))
+        assertEquals(null, com.example.update.GitHubUpdateChecker.sanitizeHttpsUrl("javascript:alert(1)"))
+    }
+
+    @Test
+    fun `appUpdateDownloader enqueues safely and background auto-check is non-modal`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val testUrl = "https://github.com/henni9000/pyslate/releases/download/v0.3.0/pyslate-v0.3.0.apk"
+        val downloadId = com.example.update.AppUpdateDownloader.enqueueApkDownload(
+            context = context,
+            apkUrl = testUrl,
+            versionTag = "v0.3.0"
+        )
+        assertNotNull(downloadId)
+        assertTrue(downloadId!! >= 0)
+
+        // Insecure URLs should be rejected
+        val insecureId = com.example.update.AppUpdateDownloader.enqueueApkDownload(
+            context = context,
+            apkUrl = "http://insecure.site/pyslate.apk",
+            versionTag = "v0.3.0"
+        )
+        assertEquals(null, insecureId)
+
+        assertTrue(com.example.update.AppUpdateDownloader.openBrowserUrl(context, "https://github.com/henni9000/pyslate"))
+        assertFalse(com.example.update.AppUpdateDownloader.openBrowserUrl(context, "http://insecure.org"))
+
+        // Test background auto-check vs manual update check
+        val dummyRelease = com.example.update.AppReleaseInfo(
+            version = com.example.update.AppVersion(0, 3, 0),
+            rawTag = "v0.3.0",
+            releaseName = "PySlate v0.3.0",
+            changelog = "Changelog",
+            htmlUrl = "https://github.com/henni9000/pyslate/releases/tag/v0.3.0",
+            apkDownloadUrl = testUrl,
+            isPreRelease = true,
+            publishedAt = "2026-12-10"
+        )
+        val mockService = object : com.example.update.UpdateCheckService {
+            override suspend fun checkForUpdates(
+                repoSlug: String,
+                currentVersion: com.example.update.AppVersion,
+                includePreReleases: Boolean
+            ): com.example.update.UpdateCheckResult =
+                com.example.update.UpdateCheckResult.UpdateAvailable(currentVersion, dummyRelease)
+        }
+
+        val vm = com.example.viewmodel.IdeViewModel(
+            appContext = context,
+            initialUserId = null,
+            settingsStore = com.example.model.SettingsDataStore(context),
+            workspaceRepo = com.example.workspace.WorkspaceRepository(context),
+            runtimeManager = com.example.runtime.PythonRuntimeManager(context),
+            gitManager = com.example.git.GitRepositoryManager(),
+            initialSyncRepository = null,
+            updateService = mockService
+        )
+
+        // Background auto-check: manual = false
+        vm.checkForAppUpdates(manual = false)
+        var wait = 0L
+        while (vm.uiState.value.updateState !is com.example.update.UpdateCheckResult.UpdateAvailable && wait < 1500L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            kotlinx.coroutines.delay(20L)
+            wait += 20L
+        }
+
+        assertTrue(vm.uiState.value.updateState is com.example.update.UpdateCheckResult.UpdateAvailable)
+        // Background check must NOT pop up the modal dialog automatically
+        assertFalse(vm.uiState.value.showUpdateDialog)
+        assertTrue(vm.uiState.value.snackbarMessage?.contains("v0.3.0") == true)
+
+        // When user explicitly opens dialog or triggers manual check
+        vm.openUpdateDialog()
+        assertTrue(vm.uiState.value.showUpdateDialog)
     }
 }

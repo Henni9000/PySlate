@@ -46,6 +46,9 @@ class SettingsDataStore(private val context: Context) {
         val SAF_TREE_URI = stringPreferencesKey("saf_tree_uri")
         val RUNTIME_BOOTSTRAPPED = booleanPreferencesKey("runtime_bootstrapped")
         val DISABLED_EXTENSIONS = stringPreferencesKey("disabled_extensions")
+        val UPDATE_REPO_SLUG = stringPreferencesKey("update_repo_slug")
+        val INCLUDE_PRERELEASES = booleanPreferencesKey("include_prerelease_updates")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
     }
 
     val settingsFlow: Flow<IdeSettings> = context.ideDataStore.data.map { prefs ->
@@ -81,7 +84,10 @@ class SettingsDataStore(private val context: Context) {
             accentColorHex = prefs[Keys.ACCENT_COLOR_HEX] ?: "#38BDF8",
             gitUserName = prefs[Keys.GIT_NAME] ?: "PySlate Developer",
             gitUserEmail = prefs[Keys.GIT_EMAIL] ?: "dev@pyslate.local",
-            toolbarKeyIds = toolbarIds
+            toolbarKeyIds = toolbarIds,
+            updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG]?.ifBlank { null } ?: com.example.BuildConfig.DEFAULT_UPDATE_REPO,
+            includePreReleaseUpdates = prefs[Keys.INCLUDE_PRERELEASES] ?: true,
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
         )
     }
 
@@ -121,6 +127,9 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.GIT_NAME] = settings.gitUserName
             prefs[Keys.GIT_EMAIL] = settings.gitUserEmail
             prefs[Keys.TOOLBAR_KEYS] = settings.toolbarKeyIds.joinToString(",")
+            prefs[Keys.UPDATE_REPO_SLUG] = settings.updateRepoSlug.trim()
+            prefs[Keys.INCLUDE_PRERELEASES] = settings.includePreReleaseUpdates
+            prefs[Keys.AUTO_CHECK_UPDATES] = settings.autoCheckUpdates
         }
     }
 

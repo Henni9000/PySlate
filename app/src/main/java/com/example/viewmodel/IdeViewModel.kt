@@ -35,9 +35,14 @@ import com.example.runtime.PygameFrameState
 import com.example.runtime.PygameSession
 import com.example.runtime.PythonInterpreter
 import com.example.runtime.PythonRuntimeManager
+import com.example.BuildConfig
 import com.example.service.BackgroundRunStatus
 import com.example.service.PythonRunnerService
 import com.example.sync.CloudSyncRepository
+import com.example.update.AppVersion
+import com.example.update.GitHubUpdateChecker
+import com.example.update.UpdateCheckResult
+import com.example.update.UpdateCheckService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -100,7 +105,10 @@ data class IdeUiState(
     val binaryInspectFile: File? = null,
     val sitePackagesDir: File? = null,
     val showDocsHub: Boolean = false,
-    val docsHubInitialQuery: String = ""
+    val docsHubInitialQuery: String = "",
+    val appVersion: AppVersion = AppVersion.parseOrDefault(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
+    val updateState: UpdateCheckResult = UpdateCheckResult.Idle,
+    val showUpdateDialog: Boolean = false
 ) {
     val activeTab: EditorTab? get() = openTabs.getOrNull(activeTabIndex)
     val activeEnv: PythonEnvironment? get() = environments.firstOrNull { it.id == activeEnvId } ?: environments.firstOrNull()
@@ -121,7 +129,8 @@ class IdeViewModel(
     private val workspaceRepo: com.example.workspace.WorkspaceRepository,
     private val runtimeManager: PythonRuntimeManager,
     private val gitManager: GitRepositoryManager,
-    initialSyncRepository: CloudSyncRepository?
+    initialSyncRepository: CloudSyncRepository?,
+    private val updateService: UpdateCheckService = GitHubUpdateChecker()
 ) : ViewModel() {
 
     val deviceFileRepo = com.example.workspace.DeviceFileRepository(appContext)
@@ -238,6 +247,11 @@ class IdeViewModel(
                     envs.firstOrNull { it.id == activeEnv }?.packages?.map { it.name }?.toSet() ?: emptySet(),
                     activeEnv
                 )
+                if (savedSettings.autoCheckUpdates) {
+                    viewModelScope.launch {
+                        checkForAppUpdates(manual = false)
+                    }
+                }
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -346,6 +360,75 @@ class IdeViewModel(
 
     fun dismissBinaryInspect() {
         _uiState.update { it.copy(binaryInspectFile = null) }
+    }
+
+    fun checkForAppUpdates(manual: Boolean = true) {
+        val snapshot = _uiState.value
+        val currentVersion = snapshot.appVersion
+        val repoSlug = snapshot.settings.updateRepoSlug.ifBlank { BuildConfig.DEFAULT_UPDATE_REPO }
+        val includePre = snapshot.settings.includePreReleaseUpdates
+
+        viewModelScope.launch {
+            if (manual) {
+                _uiState.update { it.copy(updateState = UpdateCheckResult.Checking) }
+            }
+            val result = updateService.checkForUpdates(
+                repoSlug = repoSlug,
+                currentVersion = currentVersion,
+                includePreReleases = includePre
+            )
+            when (result) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _uiState.update {
+                        it.copy(
+                            updateState = result,
+                            showUpdateDialog = manual,
+                            snackbarMessage = if (!manual) "PySlate ${result.release.version.formattedTag} available · Tap version to update" else it.snackbarMessage
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _uiState.update {
+                        it.copy(
+                            updateState = result,
+                            snackbarMessage = if (manual) "PySlate ${currentVersion.formattedTag} is up to date" else it.snackbarMessage
+                        )
+                    }
+                }
+                is UpdateCheckResult.Failed -> {
+                    _uiState.update {
+                        it.copy(
+                            updateState = if (manual) result else UpdateCheckResult.Idle,
+                            snackbarMessage = if (manual) result.message else it.snackbarMessage
+                        )
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (_uiState.value.updateState is UpdateCheckResult.UpdateAvailable) {
+            _uiState.update { it.copy(showUpdateDialog = true) }
+        } else {
+            checkForAppUpdates(manual = true)
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _uiState.update { it.copy(showUpdateDialog = false) }
+    }
+
+    fun enqueueApkUpdateDownload(context: Context, apkUrl: String, versionTag: String): Long? {
+        return com.example.update.AppUpdateDownloader.enqueueApkDownload(context, apkUrl, versionTag)
+    }
+
+    fun createOpenUpdateIntent(rawUrl: String): android.content.Intent? {
+        val safeUrl = GitHubUpdateChecker.sanitizeHttpsUrl(rawUrl) ?: return null
+        return android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
     }
 
     fun clearSnackbar() {

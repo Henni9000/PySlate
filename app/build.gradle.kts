@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -8,6 +9,23 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val versionPropsFile = rootProject.file("version.properties")
+val versionProps = Properties().apply {
+  if (versionPropsFile.exists()) {
+    versionPropsFile.inputStream().use { load(it) }
+  }
+}
+
+val resolvedVersionCode = (findProperty("versionCode")?.toString()?.toIntOrNull()
+  ?: versionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull()
+  ?: 2)
+val resolvedVersionName = (findProperty("versionName")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+  ?: versionProps.getProperty("VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
+  ?: "0.2.0")
+val resolvedUpdateRepo = (findProperty("updateRepo")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+  ?: versionProps.getProperty("UPDATE_REPO")?.trim()?.takeIf { it.isNotEmpty() }
+  ?: "henni9000/pyslate")
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -16,8 +34,9 @@ android {
     applicationId = "com.aistudio.pyslate.qwmzkt"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
+    buildConfigField("String", "DEFAULT_UPDATE_REPO", "\"$resolvedUpdateRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

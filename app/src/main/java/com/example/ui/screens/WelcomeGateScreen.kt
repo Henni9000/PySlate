@@ -36,8 +36,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.ui.theme.SlateBg
+import com.example.ui.theme.SlateDimGray
 import com.example.ui.theme.SlateLightGray
 import com.example.ui.theme.SlateMutedGray
 import com.example.ui.theme.SlateSurface
@@ -138,6 +140,13 @@ fun WelcomeGateScreen(
             ) {
                 Text("Continue Offline (Local Workspace)", color = SlateLightGray)
             }
+
+            Text(
+                text = "v${BuildConfig.VERSION_NAME} · pre-1.0 dev (build ${BuildConfig.VERSION_CODE})",
+                style = MaterialTheme.typography.labelSmall,
+                color = SlateDimGray,
+                textAlign = TextAlign.Center
+            )
         }
     }
 }

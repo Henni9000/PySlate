@@ -720,4 +720,26 @@ class PySlateCoreUnitTest {
         val snippetMatches = com.example.editor.PythonDocsCatalog.search("dataclass", com.example.editor.DocCategory.SNIPPETS)
         assertTrue(snippetMatches.any { it.snippetCode.contains("@dataclass") })
     }
+
+    @Test
+    fun appVersion_parsesAndOrdersPreOneZeroSemVerAccurately() {
+        val alpha = com.example.update.AppVersion.parseOrNull("v0.2.0-alpha.1")!!
+        val beta = com.example.update.AppVersion.parseOrNull("v0.2.0-beta.2")!!
+        val v020 = com.example.update.AppVersion.parseOrNull("0.2.0", versionCode = 2)!!
+        val v020Build3 = com.example.update.AppVersion.parseOrNull("v0.2.0+build3")!!
+        val v021 = com.example.update.AppVersion.parseOrNull("v0.2.1")!!
+        val v0100 = com.example.update.AppVersion.parseOrNull("v0.10.0")!!
+        val v100 = com.example.update.AppVersion.parseOrNull("1.0.0")!!
+
+        assertTrue(v020.isPreOneZero)
+        assertTrue(!v100.isPreOneZero)
+        assertTrue(alpha < beta)
+        assertTrue(beta < v020)
+        assertTrue(v020 < v021)
+        assertTrue(v021 < v0100)
+        assertTrue(v0100 < v100)
+        assertTrue(v021.isNewerThan(v020))
+        assertTrue(v020Build3.isNewerThan(v020))
+        assertTrue(!v020.isNewerThan(v021))
+    }
 }

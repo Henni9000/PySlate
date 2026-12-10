@@ -420,7 +420,10 @@ data class IdeSettings(
     val accentColorHex: String = "#38BDF8",
     val gitUserName: String = "PySlate Developer",
     val gitUserEmail: String = "dev@pyslate.local",
-    val toolbarKeyIds: List<String> = DEFAULT_TOOLBAR_KEYS.map { it.id }
+    val toolbarKeyIds: List<String> = DEFAULT_TOOLBAR_KEYS.map { it.id },
+    val updateRepoSlug: String = com.example.BuildConfig.DEFAULT_UPDATE_REPO,
+    val includePreReleaseUpdates: Boolean = true,
+    val autoCheckUpdates: Boolean = true
 ) {
     fun resolveSyntaxPalette(): SyntaxColorPalette {
         if (syntaxThemeId == "custom") {

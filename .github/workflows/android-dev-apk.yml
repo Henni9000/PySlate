@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - '**'
+    tags:
+      - 'v*'
     paths-ignore:
       - '**.md'
   pull_request:
@@ -13,6 +15,15 @@ on:
       - dev
       - develop
   workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Optional SemVer override (e.g. 0.2.1)'
+        required: false
+        type: string
+      version_code:
+        description: 'Optional integer versionCode override'
+        required: false
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -26,10 +37,61 @@ jobs:
     name: Build Dev Debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      version_name: ${{ steps.version.outputs.name }}
+      version_code: ${{ steps.version.outputs.code }}
+      is_prerelease: ${{ steps.version.outputs.prerelease }}
+      artifact_name: pyslate-v${{ steps.version.outputs.name }}-build${{ steps.version.outputs.code }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Resolve app version metadata
+        id: version
+        shell: bash
+        run: |
+          PROP_NAME=$(grep -E '^VERSION_NAME=' version.properties | cut -d'=' -f2 | tr -d '[:space:]' || true)
+          PROP_CODE=$(grep -E '^VERSION_CODE=' version.properties | cut -d'=' -f2 | tr -d '[:space:]' || true)
+          PROP_NAME="${PROP_NAME:-0.2.0}"
+          PROP_CODE="${PROP_CODE:-2}"
+
+          RESOLVED_NAME="$PROP_NAME"
+          RESOLVED_CODE="$PROP_CODE"
+
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            RESOLVED_NAME="${GITHUB_REF#refs/tags/v}"
+          fi
+
+          if [ -n "${{ inputs.version_name }}" ]; then
+            RESOLVED_NAME="${{ inputs.version_name }}"
+          fi
+
+          if [[ "$RESOLVED_NAME" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+            MAJ="${BASH_REMATCH[1]}"
+            MIN="${BASH_REMATCH[2]}"
+            PAT="${BASH_REMATCH[3]}"
+            SEMVER_CODE=$((MAJ * 10000 + MIN * 100 + PAT))
+            if [ "$SEMVER_CODE" -gt "$RESOLVED_CODE" ]; then
+              RESOLVED_CODE="$SEMVER_CODE"
+            fi
+            if [ "$MAJ" -eq 0 ] || [[ "$RESOLVED_NAME" == *-* ]]; then
+              IS_PRERELEASE="true"
+            else
+              IS_PRERELEASE="false"
+            fi
+          else
+            IS_PRERELEASE="true"
+          fi
+
+          if [ -n "${{ inputs.version_code }}" ]; then
+            RESOLVED_CODE="${{ inputs.version_code }}"
+          fi
+
+          echo "Resolved version: v${RESOLVED_NAME} (versionCode=${RESOLVED_CODE}, prerelease=${IS_PRERELEASE})"
+          echo "name=$RESOLVED_NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$RESOLVED_CODE" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -92,28 +154,36 @@ jobs:
             gradle wrapper --gradle-version 9.3.1
           fi
 
-      - name: Run unit tests and build dev APK
+      - name: Run unit tests and build versioned APK
         env:
           GRADLE_OPTS: "-Xmx3g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8"
-        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+        run: >
+          ./gradlew testDebugUnitTest assembleDebug
+          -PversionName="${{ steps.version.outputs.name }}"
+          -PversionCode="${{ steps.version.outputs.code }}"
+          --no-daemon --stacktrace --max-workers=2
+          -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
 
-      - name: Locate generated dev APK
+      - name: Package versioned APK artifact
         id: apk
         shell: bash
         run: |
-          APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' | head -n 1)
-          if [ -z "$APK_PATH" ]; then
+          RAW_APK=$(find app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' | head -n 1)
+          if [ -z "$RAW_APK" ]; then
             echo "No debug APK found in app/build/outputs/apk/debug" >&2
             exit 1
           fi
-          echo "Found APK: $APK_PATH"
-          ls -lh "$APK_PATH"
-          echo "path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          OUT_DIR="dist-apk"
+          mkdir -p "$OUT_DIR"
+          VERSIONED_APK="${OUT_DIR}/pyslate-v${{ steps.version.outputs.name }}-build${{ steps.version.outputs.code }}.apk"
+          cp "$RAW_APK" "$VERSIONED_APK"
+          ls -lh "$VERSIONED_APK"
+          echo "path=$VERSIONED_APK" >> "$GITHUB_OUTPUT"
 
-      - name: Upload dev APK artifact
+      - name: Upload versioned APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: pyslate-dev-debug-apk-${{ github.run_number }}
+          name: pyslate-v${{ steps.version.outputs.name }}-build${{ steps.version.outputs.code }}
           path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
           retention-days: 14
@@ -126,3 +196,44 @@ jobs:
           path: app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
           retention-days: 7
+
+  publish-release:
+    name: Publish GitHub Release APK
+    needs: build-dev-apk
+    if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download versioned APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build-dev-apk.outputs.artifact_name }}
+          path: release-assets
+
+      - name: Create or update GitHub Release with APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          VER_CODE: ${{ needs.build-dev-apk.outputs.version_code }}
+          IS_PRE: ${{ needs.build-dev-apk.outputs.is_prerelease }}
+        shell: bash
+        run: |
+          APK_FILE=$(find release-assets -type f -name '*.apk' | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            echo "Missing APK in downloaded artifact" >&2
+            exit 1
+          fi
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$APK_FILE" --clobber
+          else
+            PRE_FLAG=""
+            if [ "$IS_PRE" = "true" ]; then
+              PRE_FLAG="--prerelease"
+            fi
+            gh release create "$TAG_NAME" "$APK_FILE" \
+              --title "PySlate $TAG_NAME" \
+              --notes "Pre-1.0 development release ($TAG_NAME, versionCode: $VER_CODE)" \
+              --generate-notes \
+              $PRE_FLAG
+          fi

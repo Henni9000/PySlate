@@ -4,6 +4,7 @@
 
 **A minimalist, adaptive Python IDE & on-device runtime built natively for Android.**
 
+[![Version](https://img.shields.io/badge/Version-v0.2.0%20(Pre--1.0%20Dev)-F59E0B?style=for-the-badge)](#versioning--in-app-updates)
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024--36)-3DDC84?style=for-the-badge&logo=android&logoColor=black)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4%20%7C%20Compose%20M3-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Python Runtime](https://img.shields.io/badge/Python-3.13%20On--Device-3776AB?style=for-the-badge&logo=python&logoColor=white)](#on-device-python-runtime--packages)
@@ -34,7 +35,8 @@
 - **Device-Wide File Explorer & Hex Inspector** — Browse local app workspaces, scoped external storage (SAF), or device directories anywhere you have permission, with MIME classification, text previews, image viewing, and an embedded binary hex dump viewer.
 - **Responsive Tablet & Foldable Graphics** — Adaptive side-by-side workspace panes on wide screens (`>= 720dp`) and aspect-ratio-accurate `pygame` / `PIL` rendering windows that scale seamlessly across portrait phones, tablets, and foldables.
 - **Deep Android System Integration** — Native `android` Python module (`toast`, `notify`, `vibrate`, clipboard, device & battery telemetry, share sheets), Android **Open With PySlate** intent support for `.py` / `.pyi` / `.txt` / `.json` files, Share-to-IDE snippet import, and App Launcher shortcuts.
-- **Repaired GitHub Actions CI Pipeline** — Updated CI workflow to Temurin **JDK 21** (matching AGP 9.1.1 / Gradle 9.3.1 / Android SDK 36), hardened SDK license acceptance, resilient `debug.keystore` decoding, and automated dev APK artifact uploads.
+- **Pre-1.0 Versioning & In-App Updates (`v0.2.0`)** — Tracks semantic pre-1.0 versions (`0.x.y`) from `version.properties`, compares against GitHub Releases (including optional pre-releases), and opens new APK downloads cleanly when a newer version is published.
+- **Repaired GitHub Actions CI Pipeline** — Updated CI workflow to Temurin **JDK 21** (matching AGP 9.1.1 / Gradle 9.3.1 / Android SDK 36), hardened SDK license acceptance, resilient `debug.keystore` decoding, and automated versioned APK & GitHub Release publishing on `v*` tags.
 
 ---
 
@@ -147,5 +149,5 @@ The compiled debug APK is written to:
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### Continuous Integration
-Every push and pull request to `main` or `master` runs [`.github/workflows/android-dev-apk.yml`](.github/workflows/android-dev-apk.yml) on **Ubuntu + JDK 21**, executes `:app:testDebugUnitTest`, builds `:app:assembleDebug`, and publishes `pyslate-dev-debug-apk` as a downloadable build artifact.
+### Versioning & In-App Updates
+PySlate is currently in pre-1.0 development (`v0.2.0`, configured in [`version.properties`](version.properties)). Every release must increment `VERSION_CODE` monotonically so Android upgrades in-place cleanly over earlier installs. Pushing a version tag (e.g. `git tag v0.2.1 && git push --tags`) triggers [`.github/workflows/android-dev-apk.yml`](.github/workflows/android-dev-apk.yml), computes a monotonic `versionCode`, runs `:app:testDebugUnitTest` and `:app:assembleDebug`, and publishes a GitHub Release with the versioned APK attached so installed copies detect the update in **Settings → Updates**.

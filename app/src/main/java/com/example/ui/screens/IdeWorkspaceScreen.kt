@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -106,6 +107,7 @@ import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.SlateSurfaceContainer
 import com.example.ui.theme.SlateSurfaceHigh
 import com.example.ui.theme.SlateWhite
+import com.example.update.UpdateCheckResult
 import com.example.viewmodel.IdeUiState
 import com.example.viewmodel.IdeViewModel
 import kotlinx.coroutines.launch
@@ -212,6 +214,7 @@ fun IdeWorkspaceScreen(
             PaletteCommand("docs", "Docs & Code Snippets Hub", "") { viewModel.openDocsHub("") },
             PaletteCommand("zen", "Toggle Zen Mode", "") { viewModel.toggleZenMode() },
             PaletteCommand("sync", "Open Cloud Sync Center", "") { viewModel.setShowSyncSheet(true) },
+            PaletteCommand("updates", "Check for App Updates (${state.appVersion.formattedTag})", "") { viewModel.openUpdateDialog() },
             PaletteCommand("settings", "Open IDE Settings", "") { viewModel.setShowSettings(true) },
             PaletteCommand("newfile", "Create New File", "") { activeModal = ActiveInputModal.NEW_FILE }
         )
@@ -316,6 +319,7 @@ fun IdeWorkspaceScreen(
                             },
                             onToggleZen = viewModel::toggleZenMode,
                             onOpenSync = { viewModel.setShowSyncSheet(true) },
+                            onCheckUpdates = viewModel::openUpdateDialog,
                             onOpenSettings = { viewModel.setShowSettings(true) }
                         )
                     }
@@ -536,9 +540,27 @@ fun IdeWorkspaceScreen(
         SettingsScreen(
             settings = state.settings,
             gitToken = state.gitToken,
+            currentVersion = state.appVersion,
+            updateState = state.updateState,
             onUpdateSettings = viewModel::updateSettings,
             onUpdateGitToken = viewModel::updateGitToken,
             onResetToolbarKeys = viewModel::resetToolbarKeysToDefault,
+            onCheckUpdates = { viewModel.checkForAppUpdates(manual = true) },
+            onOpenUpdateUrl = { url ->
+                if (url.endsWith(".apk", ignoreCase = true)) {
+                    val id = viewModel.enqueueApkUpdateDownload(context, url, state.appVersion.formattedTag)
+                    if (id != null) {
+                        viewModel.showInfoSnackbar("Downloading update via DownloadManager... Check Android notifications")
+                        return@SettingsScreen
+                    }
+                }
+                val intent = viewModel.createOpenUpdateIntent(url)
+                if (intent != null) {
+                    runCatching { context.startActivity(intent) }
+                } else {
+                    viewModel.showInfoSnackbar("Invalid release URL")
+                }
+            },
             onClose = { viewModel.setShowSettings(false) }
         )
     }
@@ -633,6 +655,36 @@ fun IdeWorkspaceScreen(
                 }
             },
             onDismiss = viewModel::dismissDocsHub
+        )
+    }
+
+    val availableUpdate = state.updateState as? UpdateCheckResult.UpdateAvailable
+    if (state.showUpdateDialog && availableUpdate != null) {
+        AppUpdateDialog(
+            currentVersion = availableUpdate.currentVersion,
+            release = availableUpdate.release,
+            onOpenDownload = { url ->
+                if (url.endsWith(".apk", ignoreCase = true)) {
+                    val id = viewModel.enqueueApkUpdateDownload(context, url, availableUpdate.release.version.formattedTag)
+                    if (id != null) {
+                        viewModel.showInfoSnackbar("Downloading update via DownloadManager... Check Android notifications")
+                        return@AppUpdateDialog
+                    }
+                }
+                val intent = viewModel.createOpenUpdateIntent(url)
+                if (intent != null) {
+                    runCatching { context.startActivity(intent) }
+                } else {
+                    viewModel.showInfoSnackbar("Invalid download URL")
+                }
+            },
+            onOpenReleasePage = { url ->
+                val intent = viewModel.createOpenUpdateIntent(url)
+                if (intent != null) {
+                    runCatching { context.startActivity(intent) }
+                }
+            },
+            onDismiss = viewModel::dismissUpdateDialog
         )
     }
 
@@ -744,6 +796,7 @@ private fun IdeTopBar(
     onShareFile: () -> Unit,
     onToggleZen: () -> Unit,
     onOpenSync: () -> Unit,
+    onCheckUpdates: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     var overflowExpanded by remember { mutableStateOf(false) }
@@ -843,8 +896,9 @@ private fun IdeTopBar(
                         modifier = Modifier.size(44.dp).testTag("top_overflow_menu_button")
                     ) {
                         Box(contentAlignment = Alignment.TopEnd) {
+                            val hasUpdate = state.updateState is UpdateCheckResult.UpdateAvailable
                             Icon(Icons.Outlined.MoreVert, contentDescription = "More actions", tint = SlateLightGray, modifier = Modifier.size(20.dp))
-                            if (isSignedIn) {
+                            if (isSignedIn || hasUpdate) {
                                 Box(
                                     modifier = Modifier
                                         .size(6.dp)
@@ -914,6 +968,28 @@ private fun IdeTopBar(
                             modifier = Modifier.testTag("cloud_sync_button")
                         )
                         HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
+                        val availableRel = (state.updateState as? UpdateCheckResult.UpdateAvailable)?.release
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (availableRel != null) {
+                                        "Update Available (${availableRel.version.formattedTag})"
+                                    } else {
+                                        "Check for Updates · ${state.appVersion.formattedTag}"
+                                    },
+                                    color = if (availableRel != null) accent else SlateWhite
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.SystemUpdateAlt,
+                                    contentDescription = null,
+                                    tint = if (availableRel != null) accent else SlateLightGray
+                                )
+                            },
+                            onClick = { overflowExpanded = false; onCheckUpdates() },
+                            modifier = Modifier.testTag("overflow_check_updates_button")
+                        )
                         DropdownMenuItem(
                             text = { Text("Settings", color = SlateWhite) },
                             leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null, tint = SlateLightGray) },
