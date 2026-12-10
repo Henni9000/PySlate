@@ -1325,6 +1325,8 @@ fun MissingImportDialog(
 @Composable
 fun QuickDocDialog(
     doc: PythonDocEntry,
+    onInsertExample: ((String) -> Unit)? = null,
+    onOpenDocsHub: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -1350,7 +1352,7 @@ fun QuickDocDialog(
                     Text(
                         doc.example,
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = SlateMutedGray,
+                        color = SlateWhite,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
@@ -1361,10 +1363,40 @@ fun QuickDocDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = MaterialTheme.colorScheme.primary)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (onInsertExample != null && doc.example.isNotBlank()) {
+                    Button(
+                        onClick = {
+                            onInsertExample(doc.example)
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier.testTag("quick_doc_insert_button")
+                    ) {
+                        Text("Insert Example")
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Close", color = SlateLightGray)
+                }
             }
-        }
+        },
+        dismissButton = if (onOpenDocsHub != null) {
+            {
+                TextButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenDocsHub()
+                    },
+                    modifier = Modifier.testTag("quick_doc_open_hub_button")
+                ) {
+                    Text("All Docs & Snippets", color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        } else null
     )
 }
 

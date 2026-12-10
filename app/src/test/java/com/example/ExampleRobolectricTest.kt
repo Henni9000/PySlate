@@ -255,4 +255,53 @@ class ExampleRobolectricTest {
             extDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `editorBridge insertSnippet indents multiline code and viewModel docs hub handles lookup`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val editor = io.github.rosemoe.sora.widget.CodeEditor(context).apply {
+            isEnabled = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isEditable = true
+        }
+        editor.setText("def demo():\n    ")
+        editor.setSelection(1, 4)
+        val bridge = com.example.ui.components.EditorBridge().apply {
+            editorRef = editor
+            isReadOnly = false
+        }
+        assertTrue(bridge.insertSnippet("for i in range(3):\n    print(i)"))
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals("def demo():\n    for i in range(3):\n        print(i)", editor.text.toString())
+
+        val vm = com.example.viewmodel.IdeViewModel(
+            appContext = context,
+            initialUserId = null,
+            settingsStore = com.example.model.SettingsDataStore(context),
+            workspaceRepo = com.example.workspace.WorkspaceRepository(context),
+            runtimeManager = com.example.runtime.PythonRuntimeManager(context),
+            gitManager = com.example.git.GitRepositoryManager(),
+            initialSyncRepository = null
+        )
+        var waitedMs = 0L
+        while (!vm.uiState.value.isInitialized && waitedMs < 4000L) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            kotlinx.coroutines.delay(50L)
+            waitedMs += 50L
+        }
+
+        // Known symbol opens QuickDocDialog
+        vm.inspectSymbolDocs("print")
+        assertEquals("print", vm.uiState.value.quickDocEntry?.symbol)
+
+        // Blank or unknown symbol opens full Docs & Snippets Hub pre-populated with query
+        vm.inspectSymbolDocs("pygame")
+        assertTrue(vm.uiState.value.showDocsHub)
+        assertEquals("pygame", vm.uiState.value.docsHubInitialQuery)
+        assertEquals(null, vm.uiState.value.quickDocEntry)
+
+        vm.dismissDocsHub()
+        assertTrue(!vm.uiState.value.showDocsHub)
+    }
 }

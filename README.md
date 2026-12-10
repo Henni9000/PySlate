@@ -1,119 +1,151 @@
+<div align="center">
+
 # PySlate
 
-> A modern, minimalist, and distraction-free Python IDE designed for Android.
+**A minimalist, adaptive Python IDE & on-device runtime built natively for Android.**
 
-PySlate provides an on-device Python development environment built with Jetpack Compose and Material Design 3. It combines code editing, an interactive REPL, an on-device Python runtime, interactive graphical window support (`pygame` & `PIL`), a visual debugger, built-in Git version control, and optional cloud synchronization.
+[![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024--36)-3DDC84?style=for-the-badge&logo=android&logoColor=black)](https://developer.android.com)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.4%20%7C%20Compose%20M3-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![Python Runtime](https://img.shields.io/badge/Python-3.13%20On--Device-3776AB?style=for-the-badge&logo=python&logoColor=white)](#on-device-python-runtime--packages)
+[![Android Dev APK CI](https://github.com/henni9000/pyslate/actions/workflows/android-dev-apk.yml/badge.svg?style=for-the-badge)](.github/workflows/android-dev-apk.yml)
+[![Built with Google AI Studio](https://img.shields.io/badge/Built%20with-Google%20AI%20Studio-4285F4?style=for-the-badge&logo=google&logoColor=white)](#ai-development-disclosure)
 
----
+[What's New](#whats-new) · [Core Capabilities](#core-capabilities) · [Stdlib & Android Bridge](#stdlib--android-bridge) · [Architecture](#architecture) · [Build & CI](#building-from-source)
 
-## AI Development Disclosure
-
-This application was engineered and developed with the assistance of **Google AI Studio**. From architecture design and Jetpack Compose user interfaces to the on-device Python interpreter, debugger, and automated testing suite, Google AI Studio was used as an integral part of the development lifecycle.
-
----
-
-## Highlights & Features
-
-### 1. Minimalist & Distraction-Free Mobile Coding
-- **Monochrome & Custom Theming:** Dark slate design system with customizable primary accent colors and a live preview palette.
-- **Multiple Syntax Themes:** Choose between PySlate Slate, Monokai, Dracula, One Dark, Nord, and GitHub Dark.
-- **Mobile Coding Toolbar:** Quick access toolbar docked above the soft keyboard for essential symbols (`Tab`, indent/outdent, `()`, `[]`, `{}`, `:`, quotes, and arrow keys).
-- **Line-Start Hashtag (#) Shortcut:** Toggling `#` inserts comments at column 0 for clean formatting (configurable in Settings).
-- **Physical & Soft Keyboard Aware:** Detects hardware keyboards while offering a one-tap soft keyboard toggle whenever needed.
-- **Zen Mode:** Fullscreen distraction-free editor mode with a single tap.
-
-### 2. Built-in On-Device Python Runtime & Graphics
-- **Python 3.13 Runtime:** Executes scripts directly on-device without requiring external servers or root access.
-- **Interactive REPL & Terminal:** Real-time output streaming, standard input support, and instant code snippet evaluation.
-- **File Generation & Live Workspace Sync:** Scripts generating output files (`open()`, `csv`, `pathlib.Path`, `PIL.Image`, `pygame.image.save()`) immediately sync with the workspace file explorer.
-- **Integrated Image Viewer:** Preview generated `.png`, `.jpg`, `.webp`, and `.bmp` files directly inside the IDE.
-- **Interactive Pygame Window Support:** Live graphical window dialog with touch-to-mouse event translation, toggleable virtual D-Pad and action buttons, live FPS counter, and PNG snapshot export.
-- **Smart Import Resolution:** Automatic detection for missing imports with one-click PyPI installation support.
-- **Background Execution:** Android Foreground Service support for long-running scripts and local servers.
-
-### 3. Visual Debugger
-- **Breakpoints:** Tap line numbers in the gutter to set or clear active breakpoints.
-- **Stepping Controls:** Step Over, Step Into, Step Out, and Continue execution flow.
-- **Inspect State:** Live Call Stack inspection, local and global variable evaluation, and custom watch expressions.
-
-### 4. Project & File Management
-- **Local & Scoped Storage:** Manage multiple local workspaces or open external directory trees using Android Storage Access Framework (SAF).
-- **Command Palette:** Quick-action modal (`Ctrl+P`) with jump-to-line (`:42`), file search, and IDE actions.
-- **Project-Wide Search & Replace:** Multi-file text search with case sensitivity and regular expression matching.
-- **Project Templates:** One-tap starter templates for Pygame games, Pillow digital art, and CSV reports.
-- **Developer QoL Tools:** Quick-fix auto-import chip (`+import`), duplicate line (`DUP`), delete line (`DEL`), and PEP 8 code formatting.
-
-### 5. Version Control & Cloud Sync
-- **Built-in Git (JGit):** Initialize repositories, clone via HTTPS, stage and commit changes, push/pull with remote branches, and view visual line diffs.
-- **Optional Firebase Cloud Sync:** Sign in with Google to back up and synchronize workspace source files and IDE settings across devices while excluding virtual environments and build caches.
+</div>
 
 ---
 
-## Tech Stack & Architecture
-
-- **Language:** Kotlin 2.0+
-- **UI Framework:** Jetpack Compose with Material Design 3
-- **Code Editor Component:** [Sora Editor](https://github.com/Rosemoe/sora-editor)
-- **Version Control Engine:** Eclipse JGit
-- **Persistence & Preferences:** Android Jetpack DataStore & Coroutines Flow
-- **Cloud Backend:** Firebase Firestore & Google Sign-In via Android Credential Manager
-- **Testing:** JUnit 4 & Robolectric for JVM-based verification
-- **CI/CD:** GitHub Actions automated workflow for continuous dev APK builds
+> [!NOTE]
+> ### AI Development Disclosure
+> PySlate was designed, engineered, and iterated using **Google AI Studio**. From Jetpack Compose Material 3 screens and adaptive tablet layouts to the on-device Python interpreter, intelligent code completion engine, Git integration, and Robolectric test suite, Google AI Studio played a central role across the entire development lifecycle.
 
 ---
 
-## Project Structure
+## What's New
 
+- **Context-Aware Python Autocomplete** — Real-time completion popup triggered automatically as you type or immediately after `.`, resolving:
+  - Imported packages and aliases (`import math`, `import json as js`, `from collections import Counter`)
+  - Workspace `.py` modules and installed pure-Python `site-packages` libraries
+  - Locally defined functions, classes, methods, `self.` / `cls.` fields, and inferred variable types
+  - Built-in functions, Python keywords, and multi-line snippet templates
+- **In-App Docs & Code Snippets Hub** — Searchable reference catalog categorized into **Builtins**, **Stdlib**, **Android & GUI**, and **Snippets**, featuring signatures, explanations, one-tap clipboard copy, and direct cursor-indented insertion into the active editor.
+- **Accidental Drawer Swipe Lock** — The left sidebar drawer no longer opens unintentionally while scrolling or panning horizontally through long code lines on phones; it opens cleanly via the menu button or command palette and closes on scrim tap, swipe-left, or system Back.
+- **Device-Wide File Explorer & Hex Inspector** — Browse local app workspaces, scoped external storage (SAF), or device directories anywhere you have permission, with MIME classification, text previews, image viewing, and an embedded binary hex dump viewer.
+- **Responsive Tablet & Foldable Graphics** — Adaptive side-by-side workspace panes on wide screens (`>= 720dp`) and aspect-ratio-accurate `pygame` / `PIL` rendering windows that scale seamlessly across portrait phones, tablets, and foldables.
+- **Deep Android System Integration** — Native `android` Python module (`toast`, `notify`, `vibrate`, clipboard, device & battery telemetry, share sheets), Android **Open With PySlate** intent support for `.py` / `.pyi` / `.txt` / `.json` files, Share-to-IDE snippet import, and App Launcher shortcuts.
+- **Repaired GitHub Actions CI Pipeline** — Updated CI workflow to Temurin **JDK 21** (matching AGP 9.1.1 / Gradle 9.3.1 / Android SDK 36), hardened SDK license acceptance, resilient `debug.keystore` decoding, and automated dev APK artifact uploads.
+
+---
+
+## Core Capabilities
+
+| Area | Highlights |
+| :--- | :--- |
+| **Code Editor & UX** | Built on **Sora Editor**, customizable accent colors & 6 dark syntax presets (*PySlate Slate, Monokai, Dracula, One Dark, Nord, GitHub Dark*), bracket matching, line-start `#` comment toggle, hardware-keyboard detection with manual IME toggle, and distraction-free **Zen Mode**. |
+| **Smart Tooling** | Live PEP 8 / unused-import linting, one-tap `+import` quick-fix chip, PEP 8 formatter, **Docs & Snippets Hub**, Quick Doc hover inspector, duplicate/delete line actions, and **Command Palette** (`Ctrl+P` / `:line` jump). |
+| **Python 3.13 Engine** | On-device execution supporting classes, inheritance, `@property`, decorators, generators (`yield` / `yield from`), `match`/`case`, `nonlocal`/`global` closures, f-strings with format specs, exceptions hierarchy, relative package imports, and circular import handling. |
+| **Packages & Venvs** | Multiple isolated virtual environments, one-tap PyPI pure-Python wheel (`.whl`) installation into `site-packages`, missing import auto-detection, and `requirements.txt` export. |
+| **Graphics & Output** | Live `pygame` window dialog (touch-to-mouse translation, toggleable virtual D-Pad + A/B buttons, FPS readout, PNG snapshot export), `PIL.Image` / `ImageDraw` rendering, and automatic file-tree sync when scripts generate files. |
+| **Debugger & Service** | Gutter breakpoints, **Step Over / Step Into / Step Out / Continue**, call stack & local/global variable inspector, watch expressions, interactive REPL, and an Android **Foreground Service** for background execution. |
+| **Files, Git & Sync** | Local multi-project workspaces, SAF external folders, **Device File Explorer**, project-wide regex Search & Replace, **Eclipse JGit** (`init`, `clone`, `commit`, `pull`, `push`, inline diffs), and optional **Google Sign-In + Firebase Firestore** project & settings sync. |
+
+---
+
+## Stdlib & Android Bridge
+
+<details>
+<summary><strong>Included Python Modules & Native Android APIs</strong></summary>
+
+### Built-in Python & Enriched Stdlib
+`math`, `cmath`, `random`, `statistics`, `decimal`, `fractions`, `json`, `csv`, `re`, `datetime`, `time`, `collections` (`Counter`, `deque`, `defaultdict`, `namedtuple`), `itertools`, `functools` (`lru_cache`, `reduce`), `dataclasses`, `typing`, `pathlib`, `io` (`StringIO`), `os`, `sys`, `hashlib`, `base64`, `heapq`, `bisect`, `sqlite3`, `asyncio`, `uuid`, `urllib.parse`, `yaml`, `pygame`, `PIL` (`Image`, `ImageDraw`, `ImageFont`).
+
+### Native `android` Python Module
+| Function | Description |
+| :--- | :--- |
+| `android.toast(msg, long=False)` | Displays a native Android toast notification. |
+| `android.notify(title, msg, id=1001)` | Posts a system notification in the Android notification shade. |
+| `android.vibrate(ms=100)` | Triggers haptic vibration feedback. |
+| `android.set_clipboard(text)` / `android.get_clipboard()` | Reads and writes to the Android system clipboard. |
+| `android.device_info()` | Returns a dictionary of device model, manufacturer, ABI, and SDK level. |
+| `android.battery_info()` | Returns current battery percentage, charging status, and temperature. |
+| `android.share_text(text, title="Share")` | Opens the system share chooser with generated text. |
+
+</details>
+
+---
+
+## Keyboard & Navigation Shortcuts
+
+| Shortcut / Gesture | Action |
+| :--- | :--- |
+| `Ctrl + R` | Run active script |
+| `F5` | Start visual debugger with breakpoints |
+| `Ctrl + S` | Save active file (runs PEP 8 format if enabled) |
+| `Ctrl + P` | Open Command Palette (`:42` jumps to line 42) |
+| `Ctrl + F` | Open project-wide Search & Replace |
+| Toolbar `#` | Toggle `# ` comment at line start (configurable in Settings) |
+| Menu button / Tablet toggle | Open file, environment, Git, and plugin sidebar |
+
+---
+
+## Architecture
+
+<details>
+<summary><strong>Tech Stack & Project Structure</strong></summary>
+
+### Tech Stack
+- **Language:** Kotlin `2.4.21` + Coroutines & `StateFlow`
+- **UI Framework:** Jetpack Compose (`BOM 2024.09.00`) + Material Design 3
+- **Editor Component:** Sora Editor `0.23.6`
+- **Version Control:** Eclipse JGit `5.13.5`
+- **Cloud & Auth:** Firebase Auth + Firestore (`BOM 35.1.0`), Jetpack Credential Manager (Google Sign-In)
+- **Persistence:** Jetpack DataStore Preferences `1.1.7`
+- **Verification:** JUnit `4.13.2` + Robolectric `4.16.1`
+
+### Repository Layout
 ```text
-├── .github/workflows/         # Continuous integration (dev APK builds)
-├── app/
-│   ├── src/main/java/com/example/
-│   │   ├── editor/            # Sora editor bindings, diagnostics, syntax highlighters
-│   │   ├── git/               # Git repository management via JGit
-│   │   ├── model/             # IDE state models, settings, and DataStore persistence
-│   │   ├── runtime/           # On-device Python interpreter, Pygame engine, stdlib
-│   │   ├── service/           # Background foreground execution service
-│   │   ├── sync/              # Firebase Firestore cloud sync repository
-│   │   ├── ui/
-│   │   │   ├── components/    # Coding toolbar, terminal pane, Pygame & image dialogs
-│   │   │   ├── screens/       # Workspace, settings, sync, and welcome screens
-│   │   │   └── theme/         # Material 3 colors, typography, and dark palette
-│   │   └── workspace/         # Local workspace and SAF document repository
-│   └── src/test/java/         # Unit and Robolectric tests
-├── build.gradle.kts           # Top-level Gradle configuration
-└── metadata.json              # Platform metadata
+├── .github/workflows/
+│   └── android-dev-apk.yml        # Automated CI unit tests & debug APK artifact build
+├── app/src/main/java/com/example/
+│   ├── editor/                    # Sora language bindings, autocomplete engine, docs catalog, linter
+│   ├── git/                       # Eclipse JGit wrapper (clone, commit, pull, push, diff)
+│   ├── model/                     # IDE UI models, syntax palettes, DataStore preferences
+│   ├── runtime/                   # On-device Python interpreter, stdlib modules, Pygame & Wheel resolver
+│   ├── service/                   # Foreground Service for background script execution
+│   ├── sync/                      # Optional Firebase cloud sync & Google Sign-In repository
+│   ├── ui/
+│   │   ├── components/            # Editor bridge, Docs & Snippets Hub, Device Explorer, Toolbar, Terminal
+│   │   ├── screens/               # Workspace IDE, Settings, Sync Center, Welcome screens
+│   │   └── theme/                 # Slate + Accent M3 theme and JetBrains Mono typography
+│   ├── viewmodel/                 # IdeViewModel state orchestration
+│   └── workspace/                 # Local project storage, SAF trees & device-wide file repository
+└── app/src/test/java/com/example/ # Core interpreter, completion, scaling & Robolectric UI/VM tests
 ```
+
+</details>
 
 ---
 
 ## Building from Source
 
 ### Prerequisites
-- Android Studio Ladybug (or newer)
-- JDK 17
-- Android SDK 36 (Minimum SDK: 24)
+- **JDK 21** (Eclipse Temurin 21 recommended — required by AGP 9.1.1 & Gradle 9.3.1)
+- **Android SDK 36** (`minSdk = 24`, `targetSdk = 36`, `compileSdk = 36`)
+- Android Studio Meerkat / Ladybug Feature Drop or newer
 
-### Steps
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/henni9000/pyslate.git
-   cd pyslate
-   ```
-2. Build the debug APK with Gradle:
-   ```bash
-   ./gradlew assembleDebug
-   ```
-3. Run the unit and Robolectric tests:
-   ```bash
-   ./gradlew testDebugUnitTest
-   ```
-4. Output APK location:
-   ```text
-   app/build/outputs/apk/debug/app-debug.apk
-   ```
+### Local Build & Test Commands
+```bash
+git clone https://github.com/henni9000/pyslate.git
+cd pyslate
 
----
+# Run JVM unit + Robolectric tests and assemble the debug APK
+./gradlew :app:testDebugUnitTest assembleDebug
+```
+The compiled debug APK is written to:
+```text
+app/build/outputs/apk/debug/app-debug.apk
+```
 
-## Automated Builds (CI)
-
-A GitHub Actions workflow is configured under `.github/workflows/android-dev-apk.yml`. Every push and pull request runs unit tests and automatically produces downloadable debug APK artifacts.
+### Continuous Integration
+Every push and pull request to `main` or `master` runs [`.github/workflows/android-dev-apk.yml`](.github/workflows/android-dev-apk.yml) on **Ubuntu + JDK 21**, executes `:app:testDebugUnitTest`, builds `:app:assembleDebug`, and publishes `pyslate-dev-debug-apk` as a downloadable build artifact.

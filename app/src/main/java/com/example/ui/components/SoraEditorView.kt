@@ -306,6 +306,24 @@ class EditorBridge {
         return if (end > start) text.substring(start, end) else ""
     }
 
+    fun insertSnippet(snippetText: String): Boolean {
+        val editor = ensureFocus() ?: return false
+        if (isReadOnly) return false
+        val line = editor.cursor.leftLine
+        val currentLineStr = editor.text.getLineString(line)
+        val baseIndent = currentLineStr.takeWhile { it == ' ' }
+        val normalized = snippetText.replace("\r\n", "\n")
+        val indented = if (baseIndent.isNotEmpty() && normalized.contains("\n")) {
+            normalized.lines().mapIndexed { idx, l ->
+                if (idx == 0) l else "$baseIndent$l"
+            }.joinToString("\n")
+        } else {
+            normalized
+        }
+        insertOrReplaceAtCursor(editor, indented, indented.length)
+        return true
+    }
+
     fun syncTextFromState(newText: String) {
         val editor = editorRef ?: return
         if (editor.text.toString() == newText) return
@@ -328,6 +346,8 @@ fun SoraEditorView(
     missingAutoImports: List<String> = emptyList(),
     pausedLine: Int?,
     installedPackageNames: List<String>,
+    workspaceDir: java.io.File? = null,
+    sitePackagesDir: java.io.File? = null,
     bridge: EditorBridge,
     onContentChange: (String) -> Unit,
     onCursorMoved: (Int, Int) -> Unit,
@@ -349,6 +369,8 @@ fun SoraEditorView(
     val latestOnCursorMoved by rememberUpdatedState(onCursorMoved)
     val latestSettings by rememberUpdatedState(settings)
     val latestPackages by rememberUpdatedState(installedPackageNames)
+    val latestWorkspaceDir by rememberUpdatedState(workspaceDir)
+    val latestSitePackagesDir by rememberUpdatedState(sitePackagesDir)
 
     val monoTypeface = remember(context) {
         ResourcesCompat.getFont(context, R.font.jetbrains_mono) ?: Typeface.MONOSPACE
@@ -359,6 +381,8 @@ fun SoraEditorView(
             autoIndentEnabled = { latestSettings.autoIndent },
             tabWidthProvider = { latestSettings.tabWidth },
             installedPackagesProvider = { latestPackages },
+            workspaceDirProvider = { latestWorkspaceDir },
+            sitePackagesDirProvider = { latestSitePackagesDir },
             boldKeywordsEnabled = { latestSettings.boldKeywords },
             italicCommentsEnabled = { latestSettings.italicComments }
         )
@@ -594,13 +618,24 @@ fun SoraEditorView(
                     isLigatureEnabled = settings.ligaturesEnabled
                     isHighlightCurrentLine = settings.highlightCurrentLine
                     isHighlightBracketPair = true
+                    getComponent(io.github.rosemoe.sora.widget.component.EditorAutoCompletion::class.java).isEnabled = true
                     isScalable = true
                     setPinLineNumber(true)
                     setText(tab.content)
 
-                    subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
+                    subscribeEvent(ContentChangeEvent::class.java) { event, _ ->
                         if (!bridge.isCallbackSuppressed()) {
                             latestOnContentChange(text.toString())
+                            if (event.action == ContentChangeEvent.ACTION_INSERT &&
+                                event.changedText.toString() == "."
+                            ) {
+                                post {
+                                    runCatching {
+                                        getComponent(io.github.rosemoe.sora.widget.component.EditorAutoCompletion::class.java)
+                                            .requireCompletion()
+                                    }
+                                }
+                            }
                         }
                     }
                     subscribeEvent(SelectionChangeEvent::class.java) { event, _ ->

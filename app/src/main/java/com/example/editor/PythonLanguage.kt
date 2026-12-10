@@ -34,6 +34,8 @@ class PythonLanguage(
     private val autoIndentEnabled: () -> Boolean = { true },
     private val tabWidthProvider: () -> Int = { 4 },
     private val installedPackagesProvider: () -> List<String> = { emptyList() },
+    private val workspaceDirProvider: () -> java.io.File? = { null },
+    private val sitePackagesDirProvider: () -> java.io.File? = { null },
     private val boldKeywordsEnabled: () -> Boolean = { true },
     private val italicCommentsEnabled: () -> Boolean = { true }
 ) : Language {
@@ -57,51 +59,31 @@ class PythonLanguage(
         publisher: CompletionPublisher,
         extraArguments: Bundle
     ) {
-        val lineStr = content.getLine(position.line).toString()
-        val col = position.column.coerceAtMost(lineStr.length)
-        val prefixStart = findWordStart(lineStr, col)
-        val prefix = lineStr.substring(prefixStart, col)
-        if (prefix.isEmpty()) return
-
-        val lower = prefix.lowercase()
         val sourceText = content.reference.toString()
-
-        PYTHON_KEYWORDS.filter { it.lowercase().startsWith(lower) }.forEach { kw ->
-            publisher.addItem(
-                SimpleCompletionItem(kw, "keyword", prefix.length, kw)
-                    .kind(CompletionItemKind.Keyword)
-            )
-        }
-
-        PYTHON_BUILTINS.filter { it.first.lowercase().startsWith(lower) }.forEach { (fn, sig) ->
-            publisher.addItem(
-                SimpleCompletionItem(fn, sig, prefix.length, "$fn()")
-                    .kind(CompletionItemKind.Function)
-            )
-        }
-
-        PYTHON_STDLIB_MODULES.filter { it.lowercase().startsWith(lower) }.forEach { mod ->
-            publisher.addItem(
-                SimpleCompletionItem(mod, "stdlib module", prefix.length, mod)
-                    .kind(CompletionItemKind.Module)
-            )
-        }
-
-        installedPackagesProvider().filter { it.lowercase().startsWith(lower) }.forEach { pkg ->
-            publisher.addItem(
-                SimpleCompletionItem(pkg, "installed package", prefix.length, pkg)
-                    .kind(CompletionItemKind.Module)
-            )
-        }
-
-        PythonDiagnosticsEngine.extractSymbols(sourceText)
-            .filter { it.lowercase().startsWith(lower) && it != prefix }
-            .forEach { sym ->
-                publisher.addItem(
-                    SimpleCompletionItem(sym, "local symbol", prefix.length, sym)
-                        .kind(CompletionItemKind.Variable)
-                )
+        val suggestions = PythonCompletionEngine.computeCompletions(
+            sourceText = sourceText,
+            lineIndex = position.line,
+            column = position.column,
+            installedPackages = installedPackagesProvider(),
+            workspaceDir = workspaceDirProvider(),
+            sitePackagesDir = sitePackagesDirProvider()
+        )
+        suggestions.forEach { item ->
+            val kind = when (item.kind) {
+                CompletionSuggestionKind.KEYWORD -> CompletionItemKind.Keyword
+                CompletionSuggestionKind.FUNCTION -> CompletionItemKind.Function
+                CompletionSuggestionKind.METHOD -> CompletionItemKind.Method
+                CompletionSuggestionKind.FIELD -> CompletionItemKind.Field
+                CompletionSuggestionKind.CLASS -> CompletionItemKind.Class
+                CompletionSuggestionKind.MODULE -> CompletionItemKind.Module
+                CompletionSuggestionKind.VARIABLE -> CompletionItemKind.Variable
+                CompletionSuggestionKind.SNIPPET -> CompletionItemKind.Snippet
             }
+            publisher.addItem(
+                SimpleCompletionItem(item.label, item.description, item.prefixLength, item.insertText)
+                    .kind(kind)
+            )
+        }
     }
 
     override fun getIndentAdvance(content: ContentReference, line: Int, column: Int): Int {
@@ -122,14 +104,6 @@ class PythonLanguage(
 
     override fun destroy() {
         analyzer.destroy()
-    }
-
-    private fun findWordStart(line: String, col: Int): Int {
-        var idx = col
-        while (idx > 0 && (line[idx - 1].isLetterOrDigit() || line[idx - 1] == '_')) {
-            idx--
-        }
-        return idx
     }
 
     companion object {

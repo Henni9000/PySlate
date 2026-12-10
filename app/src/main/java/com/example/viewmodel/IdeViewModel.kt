@@ -97,7 +97,10 @@ data class IdeUiState(
     val snackbarMessage: String? = null,
     val activeSidebarExpandedOnTablet: Boolean = true,
     val showDeviceExplorer: Boolean = false,
-    val binaryInspectFile: File? = null
+    val binaryInspectFile: File? = null,
+    val sitePackagesDir: File? = null,
+    val showDocsHub: Boolean = false,
+    val docsHubInitialQuery: String = ""
 ) {
     val activeTab: EditorTab? get() = openTabs.getOrNull(activeTabIndex)
     val activeEnv: PythonEnvironment? get() = environments.firstOrNull { it.id == activeEnvId } ?: environments.firstOrNull()
@@ -225,6 +228,7 @@ class IdeViewModel(
                         } ?: emptyList(),
                         environments = envs,
                         activeEnvId = activeEnv,
+                        sitePackagesDir = runtimeManager.sitePackagesDir(activeEnv),
                         gitState = git,
                         zenMode = savedSettings.zenModeByDefault
                     )
@@ -330,6 +334,14 @@ class IdeViewModel(
 
     fun setShowDeviceExplorer(show: Boolean) {
         _uiState.update { it.copy(showDeviceExplorer = show) }
+    }
+
+    fun openDocsHub(initialQuery: String = "") {
+        _uiState.update { it.copy(showDocsHub = true, docsHubInitialQuery = initialQuery, quickDocEntry = null) }
+    }
+
+    fun dismissDocsHub() {
+        _uiState.update { it.copy(showDocsHub = false) }
     }
 
     fun dismissBinaryInspect() {
@@ -878,12 +890,17 @@ class IdeViewModel(
     }
 
     fun inspectSymbolDocs(symbol: String) {
+        val clean = symbol.trim()
+        if (clean.isEmpty()) {
+            openDocsHub("")
+            return
+        }
         val source = _uiState.value.activeTab?.content ?: ""
-        val doc = PythonDiagnosticsEngine.getSymbolDocumentation(symbol, source)
+        val doc = PythonDiagnosticsEngine.getSymbolDocumentation(clean, source)
         if (doc != null) {
             _uiState.update { it.copy(quickDocEntry = doc) }
         } else {
-            _uiState.update { it.copy(snackbarMessage = "No docstring found for '$symbol'") }
+            openDocsHub(clean)
         }
     }
 
@@ -1341,7 +1358,8 @@ class IdeViewModel(
         viewModelScope.launch {
             settingsStore.saveActiveEnvId(envId)
             val pkgs = _uiState.value.environments.firstOrNull { it.id == envId }?.packages?.map { it.name }?.toSet() ?: emptySet()
-            _uiState.update { it.copy(activeEnvId = envId, snackbarMessage = "Activated environment $envId") }
+            val spDir = runtimeManager.sitePackagesDir(envId)
+            _uiState.update { it.copy(activeEnvId = envId, sitePackagesDir = spDir, snackbarMessage = "Activated environment $envId") }
             resetReplInterpreter(_uiState.value.activeProjectDir, pkgs, envId)
         }
     }
@@ -1351,7 +1369,8 @@ class IdeViewModel(
             val envs = runtimeManager.createVirtualEnv(name)
             val newest = envs.lastOrNull()?.id ?: _uiState.value.activeEnvId
             settingsStore.saveActiveEnvId(newest)
-            _uiState.update { it.copy(environments = envs, activeEnvId = newest, snackbarMessage = "Created venv '$name'") }
+            val spDir = runtimeManager.sitePackagesDir(newest)
+            _uiState.update { it.copy(environments = envs, activeEnvId = newest, sitePackagesDir = spDir, snackbarMessage = "Created venv '$name'") }
             resetReplInterpreter(_uiState.value.activeProjectDir, emptySet(), newest)
         }
     }

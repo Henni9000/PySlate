@@ -576,4 +576,148 @@ class PySlateCoreUnitTest {
         val missing = PythonDiagnosticsEngine.detectMissingAutoImports(modern)
         assertTrue(missing.contains("android"))
     }
+
+    @Test
+    fun completionEngine_resolvesImportsAliasesDefinedFunctionsSelfFieldsAndSitePackages() {
+        val wsDir = java.nio.file.Files.createTempDirectory("pyslate_comp_ws_").toFile()
+        val spDir = java.nio.file.Files.createTempDirectory("pyslate_comp_sp_").toFile()
+        try {
+            java.io.File(wsDir, "helpers.py").writeText(
+                """
+                DEFAULT_SCALE = 2
+                def format_score(pts: int) -> str:
+                    return f"{pts}"
+                class Box:
+                    def size(self) -> int:
+                        return 1
+                """.trimIndent()
+            )
+            val extPkg = java.io.File(spDir, "tinylib").apply { mkdirs() }
+            java.io.File(extPkg, "__init__.py").writeText("VERSION = '1.0'\ndef ping() -> str:\n    return 'pong'\n")
+            java.io.File(extPkg, "submod.py").writeText("def fast_add(a, b):\n    return a + b\n")
+
+            val src = """
+                import math
+                import json as js
+                from collections import Counter
+                import helpers
+                import tinylib
+
+                def compute_bonus(level: int) -> int:
+                    return level * 10
+
+                class Tracker:
+                    def __init__(self, initial):
+                        self.total = initial
+
+                    def bump(self):
+                        self.
+                        return self.total
+
+                msg = "alpha beta"
+                tracker = Tracker(5)
+                math.
+                js.
+                helpers.
+                tinylib.
+                tracker.
+                msg.spl
+                comp
+            """.trimIndent()
+
+            val lines = src.lines()
+
+            // 1. Direct stdlib member completion after `.`
+            val mathLine = lines.indexOfFirst { it.trim() == "math." }
+            val mathItems = com.example.editor.PythonCompletionEngine.computeCompletions(
+                src, mathLine, lines[mathLine].length, listOf("tinylib"), wsDir, spDir
+            )
+            assertTrue(mathItems.any { it.label == "sqrt" })
+            assertTrue(mathItems.any { it.label == "pi" })
+
+            // 2. Module alias `import json as js`
+            val jsLine = lines.indexOfFirst { it.trim() == "js." }
+            val jsItems = com.example.editor.PythonCompletionEngine.computeCompletions(
+                src, jsLine, lines[jsLine].length, listOf("tinylib"), wsDir, spDir
+            )
+            assertTrue(jsItems.any { it.label == "dumps" })
+            assertTrue(jsItems.any { it.label == "loads" })
+
+            // 3. `self.` inside class completes fields & methods
+            val selfLine = lines.indexOfFirst { it.trim() == "self." }
+            val selfItems = com.example.editor.PythonCompletionEngine.computeCompletions(
+                src, selfLine, lines[selfLine].length, listOf("tinylib"), wsDir, spDir
+            )
+            assertTrue(selfItems.any { it.label == "total" })
+            assertTrue(selfItems.any { it.label == "bump" })
+
+            // 4. Local workspace .py module members
+            val helperLine = lines.indexOfFirst { it.trim() == "helpers." }
+            val helperItems = com.example.editor.PythonCompletionEngine.computeCompletions(
+                src, helperLine, lines[helperLine].length, listOf("tinylib"), wsDir, spDir
+            )
+            assertTrue(helperItems.any { it.label == "format_score" })
+            assertTrue(helperItems.any { it.label == "DEFAULT_SCALE" })
+
+            // 5. Installed site-packages symbols and submodules
+            val tinyLine = lines.indexOfFirst { it.trim() == "tinylib." }
+            val tinyItems = com.example.editor.PythonCompletionEngine.computeCompletions(
+                src, tinyLine, lines[tinyLine].length, listOf("tinylib"), wsDir, spDir
+            )
+            assertTrue(tinyItems.any { it.label == "ping" })
+            assertTrue(tinyItems.any { it.label == "submod" })
+
+            // 6. Variable inferred from local class (`tracker = Tracker(5)`)
+            val trLine = lines.indexOfFirst { it.trim() == "tracker." }
+            val trItems = com.example.editor.PythonCompletionEngine.computeCompletions(
+                src, trLine, lines[trLine].length, listOf("tinylib"), wsDir, spDir
+            )
+            assertTrue(trItems.any { it.label == "bump" })
+            assertTrue(trItems.any { it.label == "total" })
+
+            // 7. Inferred str variable methods (`msg.spl`)
+            val msgLine = lines.indexOfFirst { it.trim() == "msg.spl" }
+            val msgItems = com.example.editor.PythonCompletionEngine.computeCompletions(
+                src, msgLine, lines[msgLine].length, listOf("tinylib"), wsDir, spDir
+            )
+            assertTrue(msgItems.any { it.label == "split" })
+
+            // 8. Locally defined function (`compute_bonus`)
+            val compLine = lines.indexOfFirst { it.trim() == "comp" }
+            val compItems = com.example.editor.PythonCompletionEngine.computeCompletions(
+                src, compLine, lines[compLine].length, listOf("tinylib"), wsDir, spDir
+            )
+            assertTrue(compItems.any { it.label == "compute_bonus" })
+
+            // 9. `from collections import Co` & `from helpers import for`
+            val fromStd = com.example.editor.PythonCompletionEngine.computeCompletions(
+                "from collections import Co", 0, "from collections import Co".length, emptyList(), wsDir, spDir
+            )
+            assertTrue(fromStd.any { it.label == "Counter" })
+
+            val fromWs = com.example.editor.PythonCompletionEngine.computeCompletions(
+                "from helpers import for", 0, "from helpers import for".length, emptyList(), wsDir, spDir
+            )
+            assertTrue(fromWs.any { it.label == "format_score" })
+        } finally {
+            wsDir.deleteRecursively()
+            spDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun docsCatalog_filtersCategoriesAndMatchesQueries() {
+        val all = com.example.editor.PythonDocsCatalog.search("", com.example.editor.DocCategory.ALL)
+        assertTrue(all.size >= 25)
+
+        val androidItems = com.example.editor.PythonDocsCatalog.search("toast", com.example.editor.DocCategory.ANDROID_GUI)
+        assertEquals(1, androidItems.size)
+        assertEquals("android.toast", androidItems.first().title)
+
+        val builtinOnly = com.example.editor.PythonDocsCatalog.search("toast", com.example.editor.DocCategory.BUILTINS)
+        assertTrue(builtinOnly.isEmpty())
+
+        val snippetMatches = com.example.editor.PythonDocsCatalog.search("dataclass", com.example.editor.DocCategory.SNIPPETS)
+        assertTrue(snippetMatches.any { it.snippetCode.contains("@dataclass") })
+    }
 }

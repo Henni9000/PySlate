@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -90,6 +91,7 @@ import com.example.ui.components.BinaryFileInspectDialog
 import com.example.ui.components.BottomToolPane
 import com.example.ui.components.CodingToolbar
 import com.example.ui.components.DeviceFileExplorerDialog
+import com.example.ui.components.DocsAndSnippetsDialog
 import com.example.ui.components.EditorBridge
 import com.example.ui.components.ImagePreviewDialog
 import com.example.ui.components.PygameWindowDialog
@@ -207,6 +209,7 @@ fun IdeWorkspaceScreen(
             PaletteCommand("tpl_pygame", "New Pygame Bounce Demo", "") { viewModel.createFileFromTemplate("pygame_demo") },
             PaletteCommand("tpl_pillow", "New Pillow Art Template", "") { viewModel.createFileFromTemplate("pillow_art") },
             PaletteCommand("refresh", "Refresh Workspace Files", "") { viewModel.refreshWorkspaceFiles() },
+            PaletteCommand("docs", "Docs & Code Snippets Hub", "") { viewModel.openDocsHub("") },
             PaletteCommand("zen", "Toggle Zen Mode", "") { viewModel.toggleZenMode() },
             PaletteCommand("sync", "Open Cloud Sync Center", "") { viewModel.setShowSyncSheet(true) },
             PaletteCommand("settings", "Open IDE Settings", "") { viewModel.setShowSettings(true) },
@@ -301,6 +304,7 @@ fun IdeWorkspaceScreen(
                             onDebug = { viewModel.runActiveScript(debug = true, background = false) },
                             onRunBackground = { launchBackgroundExecution() },
                             onCommandPalette = { viewModel.setShowCommandPalette(true) },
+                            onOpenDocsHub = { viewModel.openDocsHub("") },
                             onOpenDeviceExplorer = { viewModel.setShowDeviceExplorer(true) },
                             onShareFile = {
                                 val intent = viewModel.createShareActiveFileIntent()
@@ -504,9 +508,12 @@ fun IdeWorkspaceScreen(
         if (isWideScreen) {
             WorkspaceBody(onMenuClick = viewModel::toggleTabletSidebar)
         } else {
+            if (drawerState.isOpen) {
+                BackHandler { scope.launch { drawerState.close() } }
+            }
             ModalNavigationDrawer(
                 drawerState = drawerState,
-                gesturesEnabled = !state.zenMode,
+                gesturesEnabled = !state.zenMode && (drawerState.isOpen || drawerState.isAnimationRunning),
                 drawerContent = {
                     ModalDrawerSheet(
                         drawerContainerColor = SlateSurface,
@@ -608,7 +615,24 @@ fun IdeWorkspaceScreen(
     state.quickDocEntry?.let { doc ->
         QuickDocDialog(
             doc = doc,
+            onInsertExample = if (state.activeTab != null && state.activeTab?.isReadOnly == false) {
+                { exampleCode -> editorBridge.insertSnippet(exampleCode) }
+            } else null,
+            onOpenDocsHub = { viewModel.openDocsHub(doc.symbol) },
             onDismiss = viewModel::dismissQuickDoc
+        )
+    }
+
+    if (state.showDocsHub) {
+        DocsAndSnippetsDialog(
+            initialQuery = state.docsHubInitialQuery,
+            hasActiveEditableTab = state.activeTab != null && state.activeTab?.isReadOnly == false,
+            onInsertSnippet = { code ->
+                if (!editorBridge.insertSnippet(code)) {
+                    viewModel.showInfoSnackbar("Open an editable file to insert snippet")
+                }
+            },
+            onDismiss = viewModel::dismissDocsHub
         )
     }
 
@@ -690,6 +714,8 @@ private fun ActiveEditorArea(
             missingAutoImports = state.missingAutoImports,
             pausedLine = state.debuggerState.pausedLine,
             installedPackageNames = state.activeEnv?.packages?.map { it.name } ?: emptyList(),
+            workspaceDir = state.activeProjectDir,
+            sitePackagesDir = state.sitePackagesDir,
             bridge = editorBridge,
             onContentChange = viewModel::onActiveContentChanged,
             onCursorMoved = viewModel::onCursorMoved,
@@ -713,6 +739,7 @@ private fun IdeTopBar(
     onDebug: () -> Unit,
     onRunBackground: () -> Unit,
     onCommandPalette: () -> Unit,
+    onOpenDocsHub: () -> Unit,
     onOpenDeviceExplorer: () -> Unit,
     onShareFile: () -> Unit,
     onToggleZen: () -> Unit,
@@ -838,6 +865,12 @@ private fun IdeTopBar(
                             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = SlateLightGray) },
                             onClick = { overflowExpanded = false; onCommandPalette() },
                             modifier = Modifier.testTag("command_palette_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Docs & Code Snippets", color = SlateWhite) },
+                            leadingIcon = { Icon(Icons.Outlined.MenuBook, contentDescription = null, tint = SlateLightGray) },
+                            onClick = { overflowExpanded = false; onOpenDocsHub() },
+                            modifier = Modifier.testTag("overflow_docs_hub_button")
                         )
                         DropdownMenuItem(
                             text = { Text("Device File Explorer", color = SlateWhite) },
