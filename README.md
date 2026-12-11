@@ -4,7 +4,7 @@
 
 **A minimalist, adaptive Python IDE & on-device runtime built natively for Android.**
 
-[![Version](https://img.shields.io/badge/Version-v0.3.0%20(Pre--1.0%20Dev)-F59E0B?style=for-the-badge)](#versioning--in-app-updates)
+[![Version](https://img.shields.io/badge/Version-v0.3.3%20(Pre--1.0%20Dev)-F59E0B?style=for-the-badge)](#versioning--in-app-updates)
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024--36)-3DDC84?style=for-the-badge&logo=android&logoColor=black)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4%20%7C%20Compose%20M3-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Python Runtime](https://img.shields.io/badge/Python-3.13%20On--Device-3776AB?style=for-the-badge&logo=python&logoColor=white)](#on-device-python-runtime--packages)
