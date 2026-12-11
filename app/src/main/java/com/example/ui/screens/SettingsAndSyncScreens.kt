@@ -797,9 +797,13 @@ fun SettingsScreen(
                                                         .height(42.dp)
                                                         .testTag("open_update_download_button")
                                                 ) {
-                                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Icon(
+                                                        imageVector = if (rel.apkDownloadUrl != null) Icons.Outlined.SystemUpdateAlt else Icons.AutoMirrored.Outlined.OpenInNew,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
                                                     Spacer(Modifier.width(6.dp))
-                                                    Text(if (rel.apkDownloadUrl != null) "Download APK (${rel.version.formattedTag})" else "Open Release Page")
+                                                    Text(if (rel.apkDownloadUrl != null) "Download & Install (${rel.version.formattedTag})" else "Open Release Page")
                                                 }
                                                 if (rel.apkDownloadUrl != null) {
                                                     OutlinedButton(
@@ -1152,117 +1156,6 @@ private fun HexColorPickerDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Cancel", color = SlateLightGray)
-            }
-        }
-    )
-}
-
-@Composable
-fun AppUpdateDialog(
-    currentVersion: AppVersion,
-    release: AppReleaseInfo,
-    onOpenDownload: (String) -> Unit,
-    onOpenReleasePage: ((String) -> Unit)? = null,
-    onDismiss: () -> Unit
-) {
-    val accent = MaterialTheme.colorScheme.primary
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = SlateSurface,
-        titleContentColor = SlateWhite,
-        textContentColor = SlateLightGray,
-        modifier = Modifier.testTag("app_update_dialog"),
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Outlined.SystemUpdateAlt, contentDescription = null, tint = accent)
-                Text(
-                    text = "Update Available · ${release.version.formattedTag}",
-                    style = MaterialTheme.typography.titleMedium
-                )
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(SlateBg)
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${currentVersion.formattedTag} → ${release.version.formattedTag}",
-                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = accent
-                    )
-                    if (release.isPreRelease) {
-                        Text(
-                            text = "pre-release",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SlateMutedGray
-                        )
-                    }
-                }
-                if (release.releaseName.isNotBlank() && release.releaseName != release.rawTag) {
-                    Text(
-                        text = release.releaseName,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = SlateWhite
-                    )
-                }
-                val notes = release.changelog.ifBlank {
-                    "A newer build of PySlate is ready. Open the release link or download the APK to install the update."
-                }
-                Text(
-                    text = notes.take(420),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SlateLightGray
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onOpenDownload(release.apkDownloadUrl ?: release.htmlUrl)
-                    onDismiss()
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = accent,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                modifier = Modifier.testTag("update_download_button")
-            ) {
-                Icon(
-                    imageVector = if (release.apkDownloadUrl != null) Icons.Outlined.CloudDownload else Icons.AutoMirrored.Outlined.OpenInNew,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(if (release.apkDownloadUrl != null) "Download APK" else "Open Release")
-            }
-        },
-        dismissButton = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (onOpenReleasePage != null && release.apkDownloadUrl != null) {
-                    TextButton(
-                        onClick = {
-                            onOpenReleasePage(release.htmlUrl)
-                            onDismiss()
-                        }
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Notes", color = SlateLightGray)
-                    }
-                }
-                TextButton(onClick = onDismiss) {
-                    Text("Later", color = SlateMutedGray)
-                }
             }
         }
     )

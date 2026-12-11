@@ -88,6 +88,7 @@ import com.example.model.BottomPaneTab
 import com.example.model.EditorTab
 import com.example.model.ToolbarActionType
 import com.example.model.WorkspaceFileNode
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.BinaryFileInspectDialog
 import com.example.ui.components.BottomToolPane
 import com.example.ui.components.CodingToolbar
@@ -108,6 +109,7 @@ import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.SlateSurfaceContainer
 import com.example.ui.theme.SlateSurfaceHigh
 import com.example.ui.theme.SlateWhite
+import com.example.update.AppUpdateDownloader
 import com.example.update.UpdateCheckResult
 import com.example.viewmodel.IdeUiState
 import com.example.viewmodel.IdeViewModel
@@ -181,6 +183,12 @@ fun IdeWorkspaceScreen(
         ActivityResultContracts.RequestPermission()
     ) { _ ->
         viewModel.runActiveScript(debug = false, background = true)
+    }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.onUnknownSourcesSettingsReturned(context)
     }
 
     fun launchBackgroundExecution() {
@@ -623,11 +631,11 @@ fun IdeWorkspaceScreen(
             onCheckUpdates = { viewModel.checkForAppUpdates(manual = true) },
             onOpenUpdateUrl = { url ->
                 if (url.endsWith(".apk", ignoreCase = true)) {
-                    val id = viewModel.enqueueApkUpdateDownload(context, url, state.appVersion.formattedTag)
-                    if (id != null) {
-                        viewModel.showInfoSnackbar("Downloading update via DownloadManager... Check Android notifications")
-                        return@SettingsScreen
-                    }
+                    val targetTag = (state.updateState as? UpdateCheckResult.UpdateAvailable)
+                        ?.release?.version?.formattedTag
+                        ?: state.appVersion.formattedTag
+                    viewModel.startDirectApkUpdate(context, url, targetTag)
+                    return@SettingsScreen
                 }
                 val intent = viewModel.createOpenUpdateIntent(url)
                 if (intent != null) {
@@ -762,28 +770,31 @@ fun IdeWorkspaceScreen(
         AppUpdateDialog(
             currentVersion = availableUpdate.currentVersion,
             release = availableUpdate.release,
-            onOpenDownload = { url ->
-                if (url.endsWith(".apk", ignoreCase = true)) {
-                    val id = viewModel.enqueueApkUpdateDownload(context, url, availableUpdate.release.version.formattedTag)
-                    if (id != null) {
-                        viewModel.showInfoSnackbar("Downloading update via DownloadManager... Check Android notifications")
-                        return@AppUpdateDialog
-                    }
-                }
-                val intent = viewModel.createOpenUpdateIntent(url)
-                if (intent != null) {
-                    runCatching { context.startActivity(intent) }
-                } else {
-                    viewModel.showInfoSnackbar("Invalid download URL")
+            installState = state.apkInstallState,
+            onInstallApk = { url, tag ->
+                viewModel.startDirectApkUpdate(context, url, tag)
+            },
+            onRequestInstallPermission = {
+                runCatching {
+                    unknownSourcesLauncher.launch(AppUpdateDownloader.createUnknownSourcesSettingsIntent(context))
+                }.onFailure {
+                    viewModel.showInfoSnackbar("Unable to open install permission settings")
                 }
             },
+            onRetryInstall = {
+                viewModel.retryInstallPendingApk(context)
+            },
+            onCancelDownload = viewModel::cancelApkUpdateDownload,
             onOpenReleasePage = { url ->
                 val intent = viewModel.createOpenUpdateIntent(url)
                 if (intent != null) {
                     runCatching { context.startActivity(intent) }
                 }
             },
-            onDismiss = viewModel::dismissUpdateDialog
+            onDismiss = {
+                viewModel.dismissUpdateDialog()
+                viewModel.resetApkInstallState()
+            }
         )
     }
 

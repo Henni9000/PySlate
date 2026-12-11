@@ -4,18 +4,233 @@ import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
+
+sealed interface ApkInstallState {
+    data object Idle : ApkInstallState
+
+    data class Downloading(
+        val versionTag: String,
+        val bytesRead: Long,
+        val totalBytes: Long
+    ) : ApkInstallState {
+        val progressFraction: Float?
+            get() = if (totalBytes > 0L) (bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+    }
+
+    data class Verifying(
+        val versionTag: String,
+        val fileSizeBytes: Long
+    ) : ApkInstallState
+
+    data class NeedsInstallPermission(
+        val versionTag: String,
+        val apkFile: File
+    ) : ApkInstallState
+
+    data class LaunchingInstaller(
+        val versionTag: String,
+        val apkFile: File
+    ) : ApkInstallState
+
+    data class InstallerOpened(
+        val versionTag: String,
+        val apkFile: File
+    ) : ApkInstallState
+
+    data class Failed(
+        val versionTag: String,
+        val message: String,
+        val apkUrl: String? = null
+    ) : ApkInstallState
+}
+
+interface ApkPackageInstaller {
+    suspend fun downloadApkToCache(
+        context: Context,
+        apkUrl: String,
+        versionTag: String,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit
+    ): Result<File>
+
+    fun isValidApkArchive(file: File): Boolean
+
+    fun canRequestPackageInstalls(context: Context): Boolean
+
+    fun launchApkInstaller(context: Context, apkFile: File): Boolean
+}
 
 /**
- * Handles APK downloads using the Android system [DownloadManager]
- * and provides safe intent helpers for installing or viewing releases.
+ * Handles in-app APK downloading (streaming into app cache via OkHttp),
+ * package integrity verification, Android unknown-sources permission routing,
+ * and FileProvider-backed Package Installer launching.
  */
-object AppUpdateDownloader {
+object AppUpdateDownloader : ApkPackageInstaller {
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun updateCacheDir(context: Context): File =
+        File(context.cacheDir, "updates").apply { mkdirs() }
+
+    private fun sanitizedApkFileName(versionTag: String): String {
+        val cleanTag = versionTag.removePrefix("v").replace(Regex("""[^0-9A-Za-z._-]"""), "_")
+        return "PySlate-v$cleanTag.apk"
+    }
+
+    override suspend fun downloadApkToCache(
+        context: Context,
+        apkUrl: String,
+        versionTag: String,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val safeUrl = GitHubUpdateChecker.sanitizeHttpsUrl(apkUrl)
+            ?: return@withContext Result.failure(IllegalArgumentException("Only HTTPS APK URLs are allowed"))
+
+        val updatesDir = updateCacheDir(context)
+        val targetName = sanitizedApkFileName(versionTag)
+        val targetFile = File(updatesDir, targetName)
+        val tempFile = File(updatesDir, "$targetName.part")
+
+        runCatching {
+            // Remove stale cached APKs from older updates so device cache stays clean
+            updatesDir.listFiles()?.forEach { existing ->
+                if (existing.name != targetName && existing.name != tempFile.name) {
+                    existing.delete()
+                }
+            }
+            if (tempFile.exists()) tempFile.delete()
+
+            val request = Request.Builder()
+                .url(safeUrl)
+                .header("Accept", "application/vnd.android.package-archive, application/octet-stream")
+                .header("User-Agent", "PySlate-Updater/${versionTag}")
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Download failed with HTTP ${response.code}")
+                }
+                val body = response.body ?: throw IllegalStateException("Empty download response")
+                val totalBytes = body.contentLength()
+                var totalRead = 0L
+                var lastEmitTime = 0L
+
+                body.byteStream().use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            totalRead += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitTime >= 45L || (totalBytes > 0L && totalRead >= totalBytes)) {
+                                lastEmitTime = now
+                                onProgress(totalRead, totalBytes)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                onProgress(totalRead, if (totalBytes > 0L) totalBytes else totalRead)
+            }
+
+            if (targetFile.exists()) targetFile.delete()
+            if (!tempFile.renameTo(targetFile)) {
+                tempFile.copyTo(targetFile, overwrite = true)
+                tempFile.delete()
+            }
+            targetFile
+        }.onFailure {
+            tempFile.delete()
+        }
+    }
+
+    override fun isValidApkArchive(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() < 64L) return false
+        return runCatching {
+            file.inputStream().use { input ->
+                val header = ByteArray(4)
+                val read = input.read(header)
+                read == 4 &&
+                    header[0] == 0x50.toByte() && // 'P'
+                    header[1] == 0x4B.toByte() && // 'K'
+                    header[2] == 0x03.toByte() &&
+                    header[3] == 0x04.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    override fun canRequestPackageInstalls(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+        } else {
+            true
+        }
+    }
+
+    fun createUnknownSourcesSettingsIntent(context: Context): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            )
+        } else {
+            Intent(Settings.ACTION_SECURITY_SETTINGS)
+        }
+    }
+
+    fun createInstallApkIntent(context: Context, apkFile: File): Intent? {
+        if (!apkFile.exists()) return null
+        return runCatching {
+            val contentUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    apkFile
+                )
+            } else {
+                Uri.fromFile(apkFile)
+            }
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+            }
+        }.getOrNull()
+    }
+
+    override fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+        val intent = createInstallApkIntent(context, apkFile) ?: return false
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
 
     /**
-     * Enqueues an APK download via the Android [DownloadManager].
-     * The download is stored in the public Downloads directory with system notifications.
-     * Returns the download ID if queued successfully, or null if DownloadManager fails.
+     * Legacy system [DownloadManager] helper retained for optional background downloads.
      */
     fun enqueueApkDownload(
         context: Context,
@@ -26,8 +241,7 @@ object AppUpdateDownloader {
         return runCatching {
             val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
                 ?: return null
-            val cleanTag = versionTag.removePrefix("v").replace(Regex("""[^0-9A-Za-z._-]"""), "_")
-            val fileName = "PySlate-v$cleanTag.apk"
+            val fileName = sanitizedApkFileName(versionTag)
 
             val request = DownloadManager.Request(Uri.parse(safeUrl)).apply {
                 setTitle("PySlate $versionTag")
@@ -40,9 +254,6 @@ object AppUpdateDownloader {
         }.getOrNull()
     }
 
-    /**
-     * Queries [DownloadManager] for the completed file URI and opens the Android Package Installer.
-     */
     fun openDownloadedApk(context: Context, downloadId: Long): Boolean {
         return runCatching {
             val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
@@ -58,9 +269,6 @@ object AppUpdateDownloader {
         }.getOrDefault(false)
     }
 
-    /**
-     * Opens any safe HTTPS release URL in the system browser or default handler.
-     */
     fun openBrowserUrl(context: Context, rawUrl: String): Boolean {
         val safeUrl = GitHubUpdateChecker.sanitizeHttpsUrl(rawUrl) ?: return false
         return runCatching {

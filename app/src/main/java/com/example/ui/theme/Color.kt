@@ -19,6 +19,8 @@ val SlateDimGray = Color(0xFF71717A)
 
 val SlateBorder = Color(0xFF2E2E34)
 val SlateBorderStrong = Color(0xFF3F3F46)
+val SlateSuccess = Color(0xFF34D399)
+val SlateWarning = Color(0xFFFBBF24)
 
 // Editor-specific monochrome tokens
 val EditorGutterBg = Color(0xFF141417)

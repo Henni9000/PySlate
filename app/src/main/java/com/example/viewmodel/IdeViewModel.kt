@@ -46,6 +46,7 @@ import com.example.update.UpdateCheckService
 import com.example.workspace.ImportResult
 import com.example.workspace.ProjectSummary
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -111,7 +112,8 @@ data class IdeUiState(
     val docsHubInitialQuery: String = "",
     val appVersion: AppVersion = AppVersion.parseOrDefault(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
     val updateState: UpdateCheckResult = UpdateCheckResult.Idle,
-    val showUpdateDialog: Boolean = false
+    val showUpdateDialog: Boolean = false,
+    val apkInstallState: com.example.update.ApkInstallState = com.example.update.ApkInstallState.Idle
 ) {
     val activeTab: EditorTab? get() = openTabs.getOrNull(activeTabIndex)
     val activeEnv: PythonEnvironment? get() = environments.firstOrNull { it.id == activeEnvId } ?: environments.firstOrNull()
@@ -133,12 +135,14 @@ class IdeViewModel(
     private val runtimeManager: PythonRuntimeManager,
     private val gitManager: GitRepositoryManager,
     initialSyncRepository: CloudSyncRepository?,
-    private val updateService: UpdateCheckService = GitHubUpdateChecker()
+    private val updateService: UpdateCheckService = GitHubUpdateChecker(),
+    private val apkInstaller: com.example.update.ApkPackageInstaller = com.example.update.AppUpdateDownloader
 ) : ViewModel() {
 
     val deviceFileRepo = com.example.workspace.DeviceFileRepository(appContext)
     private var currentUserId: String? = initialUserId
     private var syncRepository: CloudSyncRepository? = initialSyncRepository
+    private var apkDownloadJob: Job? = null
 
     private val _uiState = MutableStateFlow(IdeUiState())
     val uiState: StateFlow<IdeUiState> = _uiState.asStateFlow()
@@ -387,7 +391,7 @@ class IdeViewModel(
                     _uiState.update {
                         it.copy(
                             updateState = result,
-                            showUpdateDialog = manual,
+                            showUpdateDialog = it.showUpdateDialog || manual,
                             snackbarMessage = if (!manual) "PySlate ${result.release.version.formattedTag} available · Tap version to update" else it.snackbarMessage
                         )
                     }
@@ -423,6 +427,172 @@ class IdeViewModel(
 
     fun dismissUpdateDialog() {
         _uiState.update { it.copy(showUpdateDialog = false) }
+    }
+
+    fun startDirectApkUpdate(context: Context, apkUrl: String, versionTag: String) {
+        apkDownloadJob?.cancel()
+        apkDownloadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    showUpdateDialog = true,
+                    apkInstallState = com.example.update.ApkInstallState.Downloading(
+                        versionTag = versionTag,
+                        bytesRead = 0L,
+                        totalBytes = -1L
+                    )
+                )
+            }
+
+            val downloadResult = apkInstaller.downloadApkToCache(
+                context = context,
+                apkUrl = apkUrl,
+                versionTag = versionTag,
+                onProgress = { read, total ->
+                    _uiState.update { cur ->
+                        if (cur.apkInstallState is com.example.update.ApkInstallState.Downloading) {
+                            cur.copy(
+                                apkInstallState = com.example.update.ApkInstallState.Downloading(
+                                    versionTag = versionTag,
+                                    bytesRead = read,
+                                    totalBytes = total
+                                )
+                            )
+                        } else cur
+                    }
+                }
+            )
+
+            downloadResult.fold(
+                onSuccess = { apkFile ->
+                    _uiState.update {
+                        it.copy(
+                            apkInstallState = com.example.update.ApkInstallState.Verifying(
+                                versionTag = versionTag,
+                                fileSizeBytes = apkFile.length()
+                            )
+                        )
+                    }
+                    delay(420L)
+                    if (!apkInstaller.isValidApkArchive(apkFile)) {
+                        apkFile.delete()
+                        _uiState.update {
+                            it.copy(
+                                apkInstallState = com.example.update.ApkInstallState.Failed(
+                                    versionTag = versionTag,
+                                    message = "Downloaded file is not a valid Android APK package.",
+                                    apkUrl = apkUrl
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+
+                    proceedWithVerifiedApkInstall(context, versionTag, apkFile)
+                },
+                onFailure = { err ->
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    _uiState.update {
+                        it.copy(
+                            apkInstallState = com.example.update.ApkInstallState.Failed(
+                                versionTag = versionTag,
+                                message = err.localizedMessage ?: "Failed to download APK update.",
+                                apkUrl = apkUrl
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    private suspend fun proceedWithVerifiedApkInstall(
+        context: Context,
+        versionTag: String,
+        apkFile: File
+    ) {
+        if (!apkInstaller.canRequestPackageInstalls(context)) {
+            _uiState.update {
+                it.copy(
+                    apkInstallState = com.example.update.ApkInstallState.NeedsInstallPermission(
+                        versionTag = versionTag,
+                        apkFile = apkFile
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                apkInstallState = com.example.update.ApkInstallState.LaunchingInstaller(
+                    versionTag = versionTag,
+                    apkFile = apkFile
+                )
+            )
+        }
+        delay(320L)
+        val launched = apkInstaller.launchApkInstaller(context, apkFile)
+        if (launched) {
+            _uiState.update {
+                it.copy(
+                    apkInstallState = com.example.update.ApkInstallState.InstallerOpened(
+                        versionTag = versionTag,
+                        apkFile = apkFile
+                    )
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    apkInstallState = com.example.update.ApkInstallState.Failed(
+                        versionTag = versionTag,
+                        message = "Android package installer could not be launched on this device.",
+                        apkUrl = null
+                    )
+                )
+            }
+        }
+    }
+
+    fun onUnknownSourcesSettingsReturned(context: Context) {
+        val pending = (_uiState.value.apkInstallState as? com.example.update.ApkInstallState.NeedsInstallPermission)
+            ?: return
+        if (apkInstaller.canRequestPackageInstalls(context)) {
+            viewModelScope.launch {
+                proceedWithVerifiedApkInstall(context, pending.versionTag, pending.apkFile)
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = "Enable 'Allow from this source' to install PySlate ${pending.versionTag}"
+                )
+            }
+        }
+    }
+
+    fun retryInstallPendingApk(context: Context) {
+        val current = _uiState.value.apkInstallState
+        val (tag, file) = when (current) {
+            is com.example.update.ApkInstallState.NeedsInstallPermission -> current.versionTag to current.apkFile
+            is com.example.update.ApkInstallState.InstallerOpened -> current.versionTag to current.apkFile
+            is com.example.update.ApkInstallState.LaunchingInstaller -> current.versionTag to current.apkFile
+            else -> return
+        }
+        viewModelScope.launch {
+            proceedWithVerifiedApkInstall(context, tag, file)
+        }
+    }
+
+    fun cancelApkUpdateDownload() {
+        apkDownloadJob?.cancel()
+        apkDownloadJob = null
+        _uiState.update { it.copy(apkInstallState = com.example.update.ApkInstallState.Idle) }
+    }
+
+    fun resetApkInstallState() {
+        if (apkDownloadJob?.isActive != true) {
+            _uiState.update { it.copy(apkInstallState = com.example.update.ApkInstallState.Idle) }
+        }
     }
 
     fun enqueueApkUpdateDownload(context: Context, apkUrl: String, versionTag: String): Long? {

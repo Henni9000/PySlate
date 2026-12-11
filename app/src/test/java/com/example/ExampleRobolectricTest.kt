@@ -780,4 +780,178 @@ class ExampleRobolectricTest {
         // Cannot delete the last remaining project
         assertFalse(repo.deleteLocalProject("pyslate_starter"))
     }
+
+    @Test
+    fun `appUpdateDownloader validates APK header, builds FileProvider install intent, and routes unknown-sources settings`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cacheUpdates = com.example.update.AppUpdateDownloader.updateCacheDir(context)
+        val validApk = File(cacheUpdates, "PySlate-v0.4.0-test.apk")
+        val invalidApk = File(cacheUpdates, "PySlate-invalid.apk")
+        val tinyFile = File(cacheUpdates, "PySlate-tiny.apk")
+
+        try {
+            val zipBytes = ByteArray(128).apply {
+                this[0] = 0x50 // P
+                this[1] = 0x4B // K
+                this[2] = 0x03
+                this[3] = 0x04
+            }
+            validApk.writeBytes(zipBytes)
+            assertTrue(com.example.update.AppUpdateDownloader.isValidApkArchive(validApk))
+
+            invalidApk.writeBytes("<html><body>Not an APK</body></html>".repeat(4).toByteArray())
+            assertFalse(com.example.update.AppUpdateDownloader.isValidApkArchive(invalidApk))
+
+            tinyFile.writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04))
+            assertFalse(com.example.update.AppUpdateDownloader.isValidApkArchive(tinyFile))
+
+            val installIntent = com.example.update.AppUpdateDownloader.createInstallApkIntent(context, validApk)
+            assertNotNull(installIntent)
+            assertEquals(android.content.Intent.ACTION_VIEW, installIntent!!.action)
+            assertEquals("application/vnd.android.package-archive", installIntent.type)
+            assertEquals("content", installIntent.data?.scheme)
+            assertEquals("${context.packageName}.fileprovider", installIntent.data?.authority)
+            assertTrue((installIntent.flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+
+            val settingsIntent = com.example.update.AppUpdateDownloader.createUnknownSourcesSettingsIntent(context)
+            assertEquals(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, settingsIntent.action)
+            assertEquals(context.packageName, settingsIntent.data?.schemeSpecificPart)
+
+            val httpReject = com.example.update.AppUpdateDownloader.downloadApkToCache(
+                context = context,
+                apkUrl = "http://insecure.example.com/app.apk",
+                versionTag = "v0.4.0",
+                onProgress = { _, _ -> }
+            )
+            assertTrue(httpReject.isFailure)
+        } finally {
+            validApk.delete()
+            invalidApk.delete()
+            tinyFile.delete()
+        }
+    }
+
+    @Test
+    fun `ideViewModel handles direct APK download, permission resume, failure on invalid archive, and cancellation`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tempApk = File.createTempFile("pyslate_fake_update_", ".apk", context.cacheDir)
+        tempApk.writeBytes(ByteArray(128).apply {
+            this[0] = 0x50
+            this[1] = 0x4B
+            this[2] = 0x03
+            this[3] = 0x04
+        })
+
+        try {
+            var canInstall = false
+            var isArchiveValid = true
+            var launchedInstallerCount = 0
+            var hangDownload = false
+
+            val fakeInstaller = object : com.example.update.ApkPackageInstaller {
+                override suspend fun downloadApkToCache(
+                    context: Context,
+                    apkUrl: String,
+                    versionTag: String,
+                    onProgress: (bytesRead: Long, totalBytes: Long) -> Unit
+                ): Result<File> {
+                    onProgress(256_000L, 1_024_000L)
+                    if (hangDownload) {
+                        kotlinx.coroutines.delay(5_000L)
+                    }
+                    onProgress(1_024_000L, 1_024_000L)
+                    return Result.success(tempApk)
+                }
+
+                override fun isValidApkArchive(file: File): Boolean = isArchiveValid
+
+                override fun canRequestPackageInstalls(context: Context): Boolean = canInstall
+
+                override fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+                    launchedInstallerCount += 1
+                    return true
+                }
+            }
+
+            val fastUpdateService = object : com.example.update.UpdateCheckService {
+                override suspend fun checkForUpdates(
+                    repoSlug: String,
+                    currentVersion: com.example.update.AppVersion,
+                    includePreReleases: Boolean
+                ): com.example.update.UpdateCheckResult =
+                    com.example.update.UpdateCheckResult.UpToDate(currentVersion, null)
+            }
+
+            val vm = com.example.viewmodel.IdeViewModel(
+                appContext = context,
+                initialUserId = null,
+                settingsStore = com.example.model.SettingsDataStore(context),
+                workspaceRepo = com.example.workspace.WorkspaceRepository(context),
+                runtimeManager = com.example.runtime.PythonRuntimeManager(context),
+                gitManager = com.example.git.GitRepositoryManager(),
+                initialSyncRepository = null,
+                updateService = fastUpdateService,
+                apkInstaller = fakeInstaller
+            )
+
+            var initWait = 0L
+            while (!vm.uiState.value.isInitialized && initWait < 4000L) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                kotlinx.coroutines.delay(25L)
+                initWait += 25L
+            }
+            assertTrue(vm.uiState.value.isInitialized)
+
+            // 1. Download succeeds, verification passes, permission is missing -> NeedsInstallPermission
+            val apkUrl = "https://github.com/henni9000/pyslate/releases/download/v0.4.0/pyslate-v0.4.0.apk"
+            vm.startDirectApkUpdate(context, apkUrl, "v0.4.0")
+            var waitMs = 0L
+            while (vm.uiState.value.apkInstallState !is com.example.update.ApkInstallState.NeedsInstallPermission && waitMs < 2500L) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(50L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                kotlinx.coroutines.delay(10L)
+                waitMs += 50L
+            }
+            assertTrue(vm.uiState.value.showUpdateDialog)
+            assertTrue(vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.NeedsInstallPermission)
+            assertEquals(0, launchedInstallerCount)
+
+            // 2. User grants unknown-sources permission and returns -> installer launches automatically
+            canInstall = true
+            vm.onUnknownSourcesSettingsReturned(context)
+            waitMs = 0L
+            while (vm.uiState.value.apkInstallState !is com.example.update.ApkInstallState.InstallerOpened && waitMs < 2500L) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(50L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                kotlinx.coroutines.delay(10L)
+                waitMs += 50L
+            }
+            assertTrue(vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.InstallerOpened)
+            assertEquals(1, launchedInstallerCount)
+
+            // 3. Corrupted archive transitions cleanly to Failed
+            isArchiveValid = false
+            vm.startDirectApkUpdate(context, apkUrl, "v0.4.0")
+            waitMs = 0L
+            while (vm.uiState.value.apkInstallState !is com.example.update.ApkInstallState.Failed && waitMs < 2500L) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(50L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                kotlinx.coroutines.delay(10L)
+                waitMs += 50L
+            }
+            assertTrue(vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.Failed)
+
+            // 4. Cancel in-flight download resets state to Idle
+            hangDownload = true
+            vm.startDirectApkUpdate(context, apkUrl, "v0.4.0")
+            kotlinx.coroutines.delay(30L)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue(vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.Downloading)
+            vm.cancelApkUpdateDownload()
+            assertTrue(vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.Idle)
+        } finally {
+            tempApk.delete()
+        }
+    }
 }
+
