@@ -104,11 +104,27 @@ jobs:
           if [ -z "$SDK_ROOT" ]; then
             SDK_ROOT="$HOME/android-sdk"
           fi
-          mkdir -p "$SDK_ROOT/licenses"
+
+          if ! mkdir -p "$SDK_ROOT/licenses" 2>/dev/null \
+            || [ ! -w "$SDK_ROOT" ] \
+            || [ ! -w "$SDK_ROOT/licenses" ] \
+            || { [ -e "$SDK_ROOT/licenses/android-sdk-license" ] && [ ! -w "$SDK_ROOT/licenses/android-sdk-license" ]; }; then
+            if command -v sudo >/dev/null 2>&1; then
+              sudo mkdir -p "$SDK_ROOT/licenses"
+              sudo chown -R "$(id -un):$(id -gn)" "$SDK_ROOT"
+            else
+              SDK_ROOT="$HOME/android-sdk"
+              mkdir -p "$SDK_ROOT/licenses"
+            fi
+          fi
+
+          echo "Using ANDROID_HOME=$SDK_ROOT"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          # Pre-seed standard Google Android SDK license hashes
+          # Pre-seed standard Google Android SDK license hashes without failing on read-only license files
+          chmod u+w "$SDK_ROOT/licenses" 2>/dev/null || true
+          chmod u+w "$SDK_ROOT/licenses/"* 2>/dev/null || true
           printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_ROOT/licenses/android-sdk-license"
           printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_ROOT/licenses/android-sdk-preview-license"
           printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" > "$SDK_ROOT/licenses/google-gdk-license"
@@ -128,19 +144,22 @@ jobs:
             SDK_MANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           fi
 
-          chmod +x "$SDK_MANAGER"
+          if [ ! -x "$SDK_MANAGER" ]; then
+            chmod +x "$SDK_MANAGER"
+          fi
           echo "$(dirname "$SDK_MANAGER")" >> "$GITHUB_PATH"
           echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
 
-          # Accept any remaining licenses (ignore SIGPIPE from `yes` when sdkmanager exits)
+          # Accept any remaining licenses and install modern SDK components (explicitly avoiding deprecated 'tools')
           set +o pipefail
           yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+          (
+            yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36.1" \
+              || yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36" \
+              || true
+          )
           set -o pipefail
-
-          # Explicitly avoid deprecated 'tools' package; only install modern SDK packages
-          "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36.1" \
-            || "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36" \
-            || true
+          ls -la "$SDK_ROOT/platforms" "$SDK_ROOT/build-tools" 2>/dev/null || true
 
       - name: Prepare debug signing keystore
         shell: bash
