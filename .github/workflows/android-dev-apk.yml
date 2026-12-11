@@ -147,26 +147,16 @@ jobs:
         shell: bash
         run: |
           if [ ! -s debug.keystore ]; then
-            DECODED=false
             if [ -s debug.keystore.base64 ]; then
-              if tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore 2>/dev/null && [ -s debug.keystore ]; then
-                DECODED=true
-              else
-                rm -f debug.keystore
-              fi
-            fi
-            if [ "$DECODED" != "true" ]; then
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
+              python3 -c "import base64; open('debug.keystore','wb').write(base64.b64decode(open('debug.keystore.base64').read().strip()))"
             fi
           fi
+          if [ ! -s debug.keystore ]; then
+            echo "::error::debug.keystore or debug.keystore.base64 is missing! A stable keystore is required for package update compatibility." >&2
+            exit 1
+          fi
+          echo "Verified debug signing certificate fingerprint:"
+          keytool -list -v -keystore debug.keystore -storepass android | grep -E 'Alias name:|SHA256:' || true
 
       - name: Ensure Gradle wrapper is ready
         shell: bash

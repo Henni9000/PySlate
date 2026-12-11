@@ -655,7 +655,7 @@ fun ApkInstallAnimationStage(
                     color = SlateSuccess
                 )
                 Text(
-                    text = "Confirm 'Update' in the Android prompt to finish installing PySlate $targetVersionTag.",
+                    text = "Confirm 'Update' in the Android prompt to finish installing PySlate $targetVersionTag.\n\nTip: If Android reports 'Package conflicts with an existing package', uninstall the older instance first so the signing certificates align.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SlateLightGray
                 )
