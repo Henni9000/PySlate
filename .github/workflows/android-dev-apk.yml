@@ -6,8 +6,6 @@ on:
       - '**'
     tags:
       - 'v*'
-    paths-ignore:
-      - '**.md'
   pull_request:
     branches:
       - main
@@ -51,8 +49,8 @@ jobs:
         id: version
         shell: bash
         run: |
-          PROP_NAME=$(grep -E '^VERSION_NAME=' version.properties | cut -d'=' -f2 | tr -d '[:space:]' || true)
-          PROP_CODE=$(grep -E '^VERSION_CODE=' version.properties | cut -d'=' -f2 | tr -d '[:space:]' || true)
+          PROP_NAME=$(grep -E '^VERSION_NAME=' version.properties 2>/dev/null | cut -d'=' -f2 | tr -d '[:space:]' || true)
+          PROP_CODE=$(grep -E '^VERSION_CODE=' version.properties 2>/dev/null | cut -d'=' -f2 | tr -d '[:space:]' || true)
           PROP_NAME="${PROP_NAME:-0.2.0}"
           PROP_CODE="${PROP_CODE:-2}"
 
@@ -68,9 +66,9 @@ jobs:
           fi
 
           if [[ "$RESOLVED_NAME" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
-            MAJ="${BASH_REMATCH[1]}"
-            MIN="${BASH_REMATCH[2]}"
-            PAT="${BASH_REMATCH[3]}"
+            MAJ=$((10#${BASH_REMATCH[1]}))
+            MIN=$((10#${BASH_REMATCH[2]}))
+            PAT=$((10#${BASH_REMATCH[3]}))
             SEMVER_CODE=$((MAJ * 10000 + MIN * 100 + PAT))
             if [ "$SEMVER_CODE" -gt "$RESOLVED_CODE" ]; then
               RESOLVED_CODE="$SEMVER_CODE"
@@ -102,7 +100,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Accept Android SDK licenses
+      - name: Accept Android SDK licenses and install SDK 36.1 components
         shell: bash
         run: |
           set +o pipefail
@@ -110,11 +108,14 @@ jobs:
           mkdir -p "$SDK_ROOT/licenses"
           printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee" >> "$SDK_ROOT/licenses/android-sdk-license"
           printf "\n84831b9409646a918e30573bab4c9c91346d8abd" >> "$SDK_ROOT/licenses/android-sdk-preview-license"
+
           SDK_MANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [ -x "$SDK_MANAGER" ]; then
+          if [ ! -x "$SDK_MANAGER" ]; then
+            SDK_MANAGER="$(command -v sdkmanager || true)"
+          fi
+          if [ -n "$SDK_MANAGER" ]; then
             yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
-          elif command -v sdkmanager >/dev/null 2>&1; then
-            yes | sdkmanager --licenses > /dev/null 2>&1 || true
+            "$SDK_MANAGER" --install "platforms;android-36.1" "build-tools;36.0.0" "platform-tools" || true
           fi
 
       - name: Prepare debug signing keystore
@@ -142,27 +143,64 @@ jobs:
             fi
           fi
 
+      - name: Ensure Gradle wrapper is ready
+        shell: bash
+        run: |
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+          if [ ! -s gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "gradle/wrapper/gradle-wrapper.jar missing; bootstrapping Gradle 9.3.1 wrapper..."
+            TMP_DIST="$(mktemp -d)"
+            curl -fsSL --retry 3 "https://services.gradle.org/distributions/gradle-9.3.1-bin.zip" -o "$TMP_DIST/gradle.zip"
+            unzip -q "$TMP_DIST/gradle.zip" -d "$TMP_DIST"
+            mkdir -p "$TMP_DIST/boot" gradle/wrapper
+            (cd "$TMP_DIST/boot" && "$TMP_DIST/gradle-9.3.1/bin/gradle" wrapper --gradle-version 9.3.1)
+            cp "$TMP_DIST/boot/gradle/wrapper/gradle-wrapper.jar" gradle/wrapper/gradle-wrapper.jar
+            rm -rf "$TMP_DIST"
+          fi
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Ensure Gradle wrapper is executable
+      - name: Cache Robolectric Android 16 SDK jar
+        id: robolectric-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-sdk36-16-robolectric-13921718-i7
+
+      - name: Pre-fetch Robolectric SDK jar if missing
         shell: bash
         run: |
-          chmod +x gradlew
-          if [ ! -s gradle/wrapper/gradle-wrapper.jar ]; then
-            echo "gradle-wrapper.jar missing; checking system gradle..."
-            gradle wrapper --gradle-version 9.3.1
+          ROBO_DIR="$HOME/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7"
+          ROBO_JAR="$ROBO_DIR/android-all-instrumented-16-robolectric-13921718-i7.jar"
+          if [ ! -s "$ROBO_JAR" ]; then
+            mkdir -p "$ROBO_DIR"
+            curl -fsSL --retry 5 --retry-delay 3 \
+              "https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7/android-all-instrumented-16-robolectric-13921718-i7.jar" \
+              -o "$ROBO_JAR.tmp"
+            mv "$ROBO_JAR.tmp" "$ROBO_JAR"
           fi
 
-      - name: Run unit tests and build versioned APK
+      - name: Build versioned debug APK
         env:
-          GRADLE_OPTS: "-Xmx3g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8"
+          GRADLE_OPTS: "-Xmx512m -Dfile.encoding=UTF-8"
         run: >
-          ./gradlew testDebugUnitTest assembleDebug
+          ./gradlew :app:assembleDebug
           -PversionName="${{ steps.version.outputs.name }}"
           -PversionCode="${{ steps.version.outputs.code }}"
-          --no-daemon --stacktrace --max-workers=2
-          -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+          --no-configuration-cache --stacktrace --max-workers=2
+          -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+
+      - name: Run unit and Robolectric tests
+        env:
+          GRADLE_OPTS: "-Xmx512m -Dfile.encoding=UTF-8"
+        run: >
+          ./gradlew :app:testDebugUnitTest
+          -PversionName="${{ steps.version.outputs.name }}"
+          -PversionCode="${{ steps.version.outputs.code }}"
+          --no-configuration-cache --stacktrace --max-workers=2
+          -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
       - name: Package versioned APK artifact
         id: apk
@@ -193,7 +231,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: unit-test-report-${{ github.run_number }}
-          path: app/build/reports/tests/testDebugUnitTest/
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
           if-no-files-found: ignore
           retention-days: 7
 

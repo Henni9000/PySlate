@@ -310,8 +310,13 @@ class ExampleRobolectricTest {
     @Test
     fun `ideViewModel exposes pre-1_0 version and handles version-based update check`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        assertEquals("0.2.0", BuildConfig.VERSION_NAME)
-        assertEquals(2, BuildConfig.VERSION_CODE)
+        assertTrue(BuildConfig.VERSION_NAME.isNotBlank())
+        assertTrue(BuildConfig.VERSION_CODE >= 1)
+        val parsedBuildVersion = com.example.update.AppVersion.parseOrNull(
+            BuildConfig.VERSION_NAME,
+            BuildConfig.VERSION_CODE
+        )
+        assertNotNull(parsedBuildVersion)
 
         val fakeUpdater = object : com.example.update.UpdateCheckService {
             override suspend fun checkForUpdates(
@@ -319,17 +324,22 @@ class ExampleRobolectricTest {
                 currentVersion: com.example.update.AppVersion,
                 includePreReleases: Boolean
             ): com.example.update.UpdateCheckResult {
-                val newer = com.example.update.AppVersion(0, 3, 0, versionCode = 300)
+                val newer = com.example.update.AppVersion(
+                    major = currentVersion.major,
+                    minor = currentVersion.minor + 1,
+                    patch = 0,
+                    versionCode = (currentVersion.versionCode ?: 1) + 100
+                )
                 return com.example.update.UpdateCheckResult.UpdateAvailable(
                     currentVersion = currentVersion,
                     release = com.example.update.AppReleaseInfo(
                         version = newer,
-                        rawTag = "v0.3.0",
-                        releaseName = "PySlate v0.3.0",
+                        rawTag = newer.formattedTag,
+                        releaseName = "PySlate ${newer.formattedTag}",
                         changelog = "Added new modules.",
-                        htmlUrl = "https://github.com/henni9000/pyslate/releases/tag/v0.3.0",
-                        apkDownloadUrl = "https://github.com/henni9000/pyslate/releases/download/v0.3.0/pyslate-v0.3.0.apk",
-                        isPreRelease = true,
+                        htmlUrl = "https://github.com/henni9000/pyslate/releases/tag/${newer.formattedTag}",
+                        apkDownloadUrl = "https://github.com/henni9000/pyslate/releases/download/${newer.formattedTag}/pyslate-${newer.formattedTag}.apk",
+                        isPreRelease = newer.isPreOneZero,
                         publishedAt = "2026-12-10"
                     )
                 )
@@ -353,8 +363,8 @@ class ExampleRobolectricTest {
             waitedMs += 50L
         }
 
-        assertTrue(vm.uiState.value.appVersion.isPreOneZero)
-        assertEquals("v0.2.0", vm.uiState.value.appVersion.formattedTag)
+        assertEquals(parsedBuildVersion!!.formattedTag, vm.uiState.value.appVersion.formattedTag)
+        assertEquals(BuildConfig.VERSION_CODE, vm.uiState.value.appVersion.versionCode)
 
         vm.checkForAppUpdates(manual = true)
         var checkWait = 0L
