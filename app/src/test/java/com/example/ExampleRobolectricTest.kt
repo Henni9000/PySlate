@@ -518,4 +518,266 @@ class ExampleRobolectricTest {
         vm.openUpdateDialog()
         assertTrue(vm.uiState.value.showUpdateDialog)
     }
+
+    @Test
+    fun `pygame runs multi-file Boids sprite simulation with Vector2, rotozoom, gfxdraw, and Color from_hex`() = runBlocking {
+        val tempDir = Files.createTempDirectory("pyslate_boids_test_").toFile()
+        try {
+            val texturesDir = File(tempDir, "textures").apply { mkdirs() }
+            val boidBmp = android.graphics.Bitmap.createBitmap(32, 32, android.graphics.Bitmap.Config.ARGB_8888).apply {
+                val c = android.graphics.Canvas(this)
+                c.drawColor(android.graphics.Color.argb(0, 0, 0, 0))
+                val p = android.graphics.Paint().apply { color = android.graphics.Color.WHITE }
+                c.drawRect(8f, 8f, 24f, 24f, p)
+            }
+            java.io.FileOutputStream(File(texturesDir, "boid.png")).use { fos ->
+                boidBmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fos)
+            }
+            boidBmp.recycle()
+
+            val iconBmp = android.graphics.Bitmap.createBitmap(24, 24, android.graphics.Bitmap.Config.ARGB_8888).apply {
+                eraseColor(android.graphics.Color.CYAN)
+            }
+            java.io.FileOutputStream(File(texturesDir, "icon.png")).use { fos ->
+                iconBmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fos)
+            }
+            iconBmp.recycle()
+
+            val session = PygameSession()
+            val errors = mutableListOf<String>()
+            val interpreter = PythonInterpreter(
+                workspaceDir = tempDir,
+                installedPackages = emptySet(),
+                onPrint = { msg, isErr -> if (isErr) errors.add(msg) },
+                pygameSession = session
+            )
+
+            // Uses the exact constructs from the user's Boids project (Sprite inheritance, super(), Vector2.distance_to,
+            // Vector2 != (0, 0), rect.center += ..., rotozoom, gfxdraw.circle, Color.from_hex, Font(None, 25), display.set_icon)
+            val boidsScript = """
+                import math
+                import pygame
+                import pygame.gfxdraw
+                from os.path import join
+                from random import randint
+
+                class Boid(pygame.sprite.Sprite):
+                    def __init__(self, groups):
+                        super().__init__(groups)
+                        self.surf = pygame.image.load(join("textures", "boid.png")).convert_alpha()
+                        self.rect = self.surf.get_frect(center = (randint(0, screen_width), randint(0, screen_height)))
+                        self.angle = randint(0, 360)
+                        self.acceleration = (pygame.math.Vector2(math.sin(math.radians(self.angle)), math.cos(math.radians(self.angle))))
+                        self.velocity = pygame.math.Vector2()
+                        self.separation = pygame.math.Vector2()
+                        self.alignment = pygame.math.Vector2()
+                        self.cohesion = pygame.math.Vector2()
+                        self.guidance = pygame.math.Vector2()
+                        self.max_speed = 10
+                        self.turning_speed = 0.7
+                        self.view_distance = 50
+                        self.wrapscreen = True
+
+                    def update(self, delta_time):
+                        index_counter = 0
+                        average_position = pygame.math.Vector2(0)
+                        average_velocity = pygame.math.Vector2(0)
+                        average_distance = pygame.math.Vector2(0)
+                        for boid in all_sprites:
+                            distance = pygame.math.Vector2.distance_to(pygame.math.Vector2(self.rect.x, self.rect.y), (boid.rect.x, boid.rect.y))
+                            if distance <= self.view_distance and boid != self and distance != 0:
+                                index_counter += 1
+                                average_position += boid.rect.center
+                                average_velocity += boid.velocity
+                                average_distance += pygame.math.Vector2(boid.rect.x - self.rect.x, boid.rect.y - self.rect.y) / -distance
+                            if index_counter != 0 and distance != 0:
+                                self.cohesion = (average_position / index_counter) - self.rect.center
+                                self.alignment = (average_velocity / index_counter) - self.velocity
+                                self.separation = (average_distance / index_counter)
+                            if self.cohesion != (0, 0) and self.alignment != (0, 0) and self.separation != (0, 0) and distance != 0:
+                                self.cohesion.clamp_magnitude_ip(self.turning_speed)
+                                self.alignment.clamp_magnitude_ip(self.turning_speed)
+
+                        if debug_draw:
+                            pygame.gfxdraw.circle(screen, int(self.rect.center[0]), int(self.rect.center[1]), self.view_distance, (255, 0, 0))
+
+                        if mouse_guidance:
+                            self.guidance = pygame.math.Vector2(pygame.mouse.get_pos()[0] - self.rect.x, pygame.mouse.get_pos()[1] - self.rect.y)
+                            self.guidance.clamp_magnitude_ip(self.turning_speed * 4)
+                            self.alignment = pygame.math.Vector2(0)
+                            self.cohesion = pygame.math.Vector2(0)
+                            self.separation = pygame.math.Vector2(0)
+                        else:
+                            self.guidance = pygame.math.Vector2(0)
+                        self.acceleration += (self.separation + self.alignment + self.cohesion) / 3 + self.velocity + self.guidance
+                        self.acceleration.clamp_magnitude_ip(self.max_speed)
+                        self.velocity += self.acceleration
+                        self.velocity.clamp_magnitude_ip(self.max_speed)
+
+                        self.rect.center += self.velocity * 25 * delta_time
+                        self.angle = math.degrees(math.atan2(-self.velocity.x, -self.velocity.y))
+                        self.image = pygame.transform.rotozoom(self.surf, self.angle - 45, 1)
+
+                        if self.wrapscreen:
+                            if self.rect.x > screen_width:
+                                self.rect.x -= screen_width
+                            elif self.rect.x < 0:
+                                self.rect.x += screen_width
+                            if self.rect.y > screen_height:
+                                self.rect.y -= screen_height
+                            elif self.rect.y < 0:
+                                self.rect.y += screen_height
+
+                pygame.init()
+                screen_width, screen_height = 1280, 720
+                screen = pygame.display.set_mode((screen_width, screen_height), pygame.RESIZABLE)
+                debug_draw = True
+                mouse_guidance = False
+                font = pygame.font.Font(None, 25)
+                pygame.display.set_caption("Boids Simulation")
+                pygame.display.set_icon(pygame.image.load(join("textures", "icon.png")).convert_alpha())
+                clock = pygame.time.Clock()
+                framerate = pygame.display.get_current_refresh_rate()
+                running = True
+
+                all_sprites = pygame.sprite.Group()
+                boid_count = 16
+                for boids in range(boid_count):
+                    Boid(all_sprites)
+
+                frame_i = 0
+                while running:
+                    delta_time = clock.tick(framerate) / 1000
+                    for event in pygame.event.get():
+                        if event.type == pygame.QUIT:
+                            running = False
+                        if event.type == pygame.VIDEORESIZE:
+                            screen_width = event.w
+                            screen_height = event.h
+                            screen = pygame.display.set_mode((screen_width, screen_height), pygame.RESIZABLE)
+                        if event.type == pygame.KEYDOWN and event.key == pygame.K_SPACE:
+                            debug_draw = not debug_draw
+                        if pygame.mouse.get_pressed()[0]:
+                            mouse_guidance = True
+                        else:
+                            mouse_guidance = False
+
+                    debug_fps_surf = font.render("FPS: " + str(round(clock.get_fps(), 0)), True, "magenta")
+                    debug_frametime = font.render("ms/Frame: " + str(round(clock.get_time(), 10)), True, "magenta")
+                    background_color = pygame.Color.from_hex("#4b6584")
+                    screen.fill(background_color)
+
+                    all_sprites.update(delta_time)
+                    all_sprites.draw(screen)
+                    if debug_draw:
+                        screen.blit(debug_fps_surf, (0, 0))
+                        screen.blit(debug_frametime, (0, 15))
+                    pygame.display.update()
+                    frame_i += 1
+                    if frame_i >= 3:
+                        running = False
+
+                pygame.quit()
+            """.trimIndent()
+
+            interpreter.executeScript("main.py", boidsScript)
+            assertTrue("Expected no stderr output, got: $errors", errors.isEmpty())
+
+            val frame = session.frameState.value
+            assertEquals("Boids Simulation", frame.title)
+            assertEquals(1280, frame.width)
+            assertEquals(720, frame.height)
+            assertNotNull("Display icon bitmap should be loaded", frame.iconBitmap)
+            assertTrue("Expected 3+ rendered frames", frame.frameCount >= 3L)
+            assertTrue("Expected rotated sprite bitmaps", frame.ops.count { it is PyDrawOp.DrawBitmap } == 16)
+            assertTrue("Expected debug gfxdraw circles", frame.ops.any { it is PyDrawOp.Circle })
+            assertTrue("Expected HUD text renders", frame.ops.count { it is PyDrawOp.Text } >= 2)
+
+            val rendered = session.getCurrentSurfaceSnapshot()?.renderToBitmap()
+            assertNotNull(rendered)
+            assertEquals(1280, rendered!!.width)
+            assertEquals(720, rendered.height)
+            assertEquals(android.graphics.Color.parseColor("#4b6584"), rendered.getPixel(1279, 719))
+            rendered.recycle()
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `workspaceRepository supports folder import, zip project import, ZipSlip guard, project management, and boids starter`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = com.example.workspace.WorkspaceRepository(context)
+        repo.workspacesRoot.listFiles()?.forEach { it.deleteRecursively() }
+
+        val starter = repo.ensureStarterProject()
+        assertTrue(File(starter, "main.py").exists())
+
+        // 1. Create Boids starter inside a project and verify multi-file layout + png assets
+        val boidsProj = repo.createLocalProject("boids_demo", populateStarter = false)
+        val (boidsEntry, boidsRes) = repo.createPygameBoidsStarter(boidsProj)
+        assertEquals("main.py", boidsEntry.relativePath)
+        assertEquals(3, boidsRes.importedFiles)
+        assertTrue(File(boidsProj, "textures/boid.png").exists())
+        assertTrue(File(boidsProj, "textures/icon.png").exists())
+
+        // 2. Import nested external folder (preserving root folder name & skipping __pycache__)
+        val externalSrc = Files.createTempDirectory("pyslate_ext_src_").toFile()
+        try {
+            val texturesSrc = File(externalSrc, "assets_pack").apply { mkdirs() }
+            File(texturesSrc, "hero.png").writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47))
+            File(texturesSrc, "sub").apply { mkdirs() }
+            File(texturesSrc, "sub/config.json").writeText("{\"speed\": 10}\n")
+            File(texturesSrc, "__pycache__").apply { mkdirs() }
+            File(texturesSrc, "__pycache__/skip.pyc").writeText("ignored")
+
+            val importRes = repo.importDeviceEntry(boidsProj, texturesSrc, targetSubdir = "", preserveFolderName = true)
+            assertEquals(2, importRes.importedFiles)
+            assertTrue(File(boidsProj, "assets_pack/hero.png").exists())
+            assertTrue(File(boidsProj, "assets_pack/sub/config.json").exists())
+            assertFalse(File(boidsProj, "assets_pack/__pycache__").exists())
+        } finally {
+            externalSrc.deleteRecursively()
+        }
+
+        // 3. Import ZIP archive as new project (strips top wrapper folder & blocks ZipSlip)
+        val baos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("space-shooter-main/main.py"))
+            zos.write("print('space')\n".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("space-shooter-main/textures/ship.png"))
+            zos.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47))
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("../../escape.txt"))
+            zos.write("blocked".toByteArray())
+            zos.closeEntry()
+        }
+        val (zipProjDir, zipRes) = repo.importZipBytes(
+            targetDir = repo.workspacesRoot,
+            zipBytes = baos.toByteArray(),
+            projectNameHint = "fallback_name",
+            asNewProject = true
+        )
+        assertEquals("space-shooter-main", zipProjDir.name)
+        assertEquals(2, zipRes.importedFiles)
+        assertEquals("main.py", zipRes.firstEntryFile?.relativePath)
+        assertTrue(File(zipProjDir, "main.py").exists())
+        assertTrue(File(zipProjDir, "textures/ship.png").exists())
+        assertTrue(zipRes.warnings.isNotEmpty())
+        assertFalse(File(repo.workspacesRoot.parentFile, "escape.txt").exists())
+
+        // 4. Summaries, Rename, and Delete guard
+        val summaries = repo.listProjectSummaries()
+        assertTrue(summaries.any { it.name == "boids_demo" && it.fileCount >= 5 && it.entryScript == "main.py" })
+        assertTrue(summaries.any { it.name == "space-shooter-main" })
+
+        val renamed = repo.renameLocalProject("space-shooter-main", "space_shooter_v2")
+        assertNotNull(renamed)
+        assertTrue(File(renamed!!, "main.py").exists())
+        assertTrue(repo.deleteLocalProject("space_shooter_v2"))
+        assertTrue(repo.deleteLocalProject("boids_demo"))
+        // Cannot delete the last remaining project
+        assertFalse(repo.deleteLocalProject("pyslate_starter"))
+    }
 }

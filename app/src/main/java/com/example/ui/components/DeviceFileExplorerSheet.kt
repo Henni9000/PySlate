@@ -42,8 +42,12 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.DriveFolderUpload
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -90,6 +94,7 @@ fun DeviceFileExplorerDialog(
     deviceFileRepo: DeviceFileRepository,
     workspacesRoot: File,
     onOpenDeviceFile: (File) -> Unit,
+    onImportDeviceEntry: (File, Boolean) -> Unit,
     onOpenSafDocumentUri: (Uri) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -285,6 +290,51 @@ fun DeviceFileExplorerDialog(
                             .background(SlateBg)
                             .padding(horizontal = 10.dp, vertical = 8.dp)
                     )
+                    val curDirFile = File(currentPath)
+                    if (curDirFile.exists() && curDirFile.isDirectory && curDirFile.canRead() && currentPath != "/" && curDirFile.parentFile != null) {
+                        var dirImportMenu by remember { mutableStateOf(false) }
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(accent.copy(alpha = 0.14f))
+                                    .clickable { dirImportMenu = true }
+                                    .padding(horizontal = 8.dp)
+                                    .testTag("device_import_current_dir_button"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DriveFolderUpload,
+                                    contentDescription = "Import current directory",
+                                    tint = accent,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text("Import Dir", style = MaterialTheme.typography.labelSmall, color = accent)
+                            }
+                            DropdownMenu(
+                                expanded = dirImportMenu,
+                                onDismissRequest = { dirImportMenu = false },
+                                containerColor = SlateSurfaceContainer
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Import Folder into Project", color = SlateWhite) },
+                                    onClick = {
+                                        dirImportMenu = false
+                                        onImportDeviceEntry(curDirFile, false)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Import Folder as New Project", color = SlateWhite) },
+                                    onClick = {
+                                        dirImportMenu = false
+                                        onImportDeviceEntry(curDirFile, true)
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Filter input
@@ -450,6 +500,50 @@ fun DeviceFileExplorerDialog(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = SlateMutedGray
                                     )
+                                }
+                                if (entry.canRead) {
+                                    var entryImportMenu by remember { mutableStateOf(false) }
+                                    Box {
+                                        IconButton(
+                                            onClick = {
+                                                if (entry.isDirectory) {
+                                                    entryImportMenu = true
+                                                } else {
+                                                    onImportDeviceEntry(File(entry.path), false)
+                                                }
+                                            },
+                                            modifier = Modifier.size(40.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (entry.isDirectory) Icons.Outlined.DriveFolderUpload else Icons.Outlined.Download,
+                                                contentDescription = "Import ${entry.name} to project",
+                                                tint = accent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        if (entry.isDirectory) {
+                                            DropdownMenu(
+                                                expanded = entryImportMenu,
+                                                onDismissRequest = { entryImportMenu = false },
+                                                containerColor = SlateSurfaceContainer
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Import into Active Project", color = SlateWhite) },
+                                                    onClick = {
+                                                        entryImportMenu = false
+                                                        onImportDeviceEntry(File(entry.path), false)
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Import as New Project", color = SlateWhite) },
+                                                    onClick = {
+                                                        entryImportMenu = false
+                                                        onImportDeviceEntry(File(entry.path), true)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

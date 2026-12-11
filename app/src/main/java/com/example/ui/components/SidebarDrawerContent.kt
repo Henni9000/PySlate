@@ -21,14 +21,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.DriveFolderUpload
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
@@ -38,7 +43,10 @@ import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.MergeType
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -50,10 +58,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -89,9 +101,15 @@ fun SidebarDrawerContent(
     state: IdeUiState,
     onSelectSection: (SidebarSection) -> Unit,
     onOpenFile: (WorkspaceFileNode) -> Unit,
-    onRequestNewFile: () -> Unit,
-    onRequestNewFolder: () -> Unit,
+    onRunFileNode: (WorkspaceFileNode) -> Unit,
+    onRequestNewFile: (String) -> Unit,
+    onRequestNewFolder: (String) -> Unit,
     onRequestNewProject: () -> Unit,
+    onRequestManageProjects: () -> Unit,
+    onRequestImportFiles: (String) -> Unit,
+    onRequestImportFolder: (String) -> Unit,
+    onRequestImportZip: (Boolean) -> Unit,
+    onRequestImportFolderAsProject: () -> Unit,
     onRefreshFiles: () -> Unit,
     onCreateTemplate: (String) -> Unit,
     onSwitchProject: (String) -> Unit,
@@ -190,9 +208,15 @@ fun SidebarDrawerContent(
                 SidebarSection.FILES -> FilesPanel(
                     state = state,
                     onOpenFile = onOpenFile,
+                    onRunFileNode = onRunFileNode,
                     onRequestNewFile = onRequestNewFile,
                     onRequestNewFolder = onRequestNewFolder,
                     onRequestNewProject = onRequestNewProject,
+                    onRequestManageProjects = onRequestManageProjects,
+                    onRequestImportFiles = onRequestImportFiles,
+                    onRequestImportFolder = onRequestImportFolder,
+                    onRequestImportZip = onRequestImportZip,
+                    onRequestImportFolderAsProject = onRequestImportFolderAsProject,
                     onRefreshFiles = onRefreshFiles,
                     onCreateTemplate = onCreateTemplate,
                     onSwitchProject = onSwitchProject,
@@ -282,9 +306,15 @@ private fun SidebarRailIcon(
 private fun FilesPanel(
     state: IdeUiState,
     onOpenFile: (WorkspaceFileNode) -> Unit,
-    onRequestNewFile: () -> Unit,
-    onRequestNewFolder: () -> Unit,
+    onRunFileNode: (WorkspaceFileNode) -> Unit,
+    onRequestNewFile: (String) -> Unit,
+    onRequestNewFolder: (String) -> Unit,
     onRequestNewProject: () -> Unit,
+    onRequestManageProjects: () -> Unit,
+    onRequestImportFiles: (String) -> Unit,
+    onRequestImportFolder: (String) -> Unit,
+    onRequestImportZip: (Boolean) -> Unit,
+    onRequestImportFolderAsProject: () -> Unit,
     onRefreshFiles: () -> Unit,
     onCreateTemplate: (String) -> Unit,
     onSwitchProject: (String) -> Unit,
@@ -296,7 +326,11 @@ private fun FilesPanel(
     val accent = MaterialTheme.colorScheme.primary
     var projectMenuExpanded by remember { mutableStateOf(false) }
     var templateMenuExpanded by remember { mutableStateOf(false) }
+    var importMenuExpanded by remember { mutableStateOf(false) }
     val expandedFolders = remember(state.activeProjectName) { mutableStateMapOf<String, Boolean>() }
+    val activeSummary = remember(state.projectSummaries, state.activeProjectName) {
+        state.projectSummaries.firstOrNull { it.name == state.activeProjectName }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Clean Workspace Selector Card
@@ -331,8 +365,13 @@ private fun FilesPanel(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val subtitle = when {
+                            state.isSafWorkspace -> "External SAF workspace"
+                            activeSummary != null -> "${activeSummary.fileCount} files · ${activeSummary.folderCount} folders"
+                            else -> "Local project"
+                        }
                         Text(
-                            text = if (state.isSafWorkspace) "External SAF workspace" else "Local workspace",
+                            text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = SlateDimGray,
                             maxLines = 1
@@ -354,17 +393,32 @@ private fun FilesPanel(
             ) {
                 state.localProjects.forEach { proj ->
                     val active = !state.isSafWorkspace && proj == state.activeProjectName
+                    val info = state.projectSummaries.firstOrNull { it.name == proj }
                     DropdownMenuItem(
                         text = {
-                            Text(
-                                text = proj,
-                                color = if (active) accent else SlateWhite,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = proj,
+                                    color = if (active) accent else SlateWhite,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (info != null) {
+                                    Text(
+                                        text = "${info.fileCount}f",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateDimGray
+                                    )
+                                }
+                            }
                         },
                         leadingIcon = {
                             Icon(
-                                Icons.Outlined.Folder,
+                                if (active) Icons.Outlined.Check else Icons.Outlined.Folder,
                                 contentDescription = null,
                                 tint = if (active) accent else SlateMutedGray,
                                 modifier = Modifier.size(17.dp)
@@ -378,10 +432,28 @@ private fun FilesPanel(
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
                 DropdownMenuItem(
-                    text = { Text("New Workspace...", color = SlateWhite) },
+                    text = { Text("New Project...", color = SlateWhite) },
                     leadingIcon = { Icon(Icons.Outlined.Add, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp)) },
                     onClick = { projectMenuExpanded = false; onRequestNewProject() },
                     modifier = Modifier.testTag("new_project_button")
+                )
+                DropdownMenuItem(
+                    text = { Text("Manage Projects...", color = SlateWhite) },
+                    leadingIcon = { Icon(Icons.Outlined.Tune, contentDescription = null, tint = SlateLightGray, modifier = Modifier.size(17.dp)) },
+                    onClick = { projectMenuExpanded = false; onRequestManageProjects() },
+                    modifier = Modifier.testTag("manage_projects_button")
+                )
+                DropdownMenuItem(
+                    text = { Text("Import Folder as Project...", color = SlateWhite) },
+                    leadingIcon = { Icon(Icons.Outlined.DriveFolderUpload, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp)) },
+                    onClick = { projectMenuExpanded = false; onRequestImportFolderAsProject() },
+                    modifier = Modifier.testTag("import_folder_project_button")
+                )
+                DropdownMenuItem(
+                    text = { Text("Import ZIP as Project...", color = SlateWhite) },
+                    leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp)) },
+                    onClick = { projectMenuExpanded = false; onRequestImportZip(true) },
+                    modifier = Modifier.testTag("import_zip_project_button")
                 )
                 DropdownMenuItem(
                     text = { Text("Open External SAF Folder", color = SlateWhite) },
@@ -394,39 +466,103 @@ private fun FilesPanel(
 
         Spacer(Modifier.height(8.dp))
 
-        // Device-Wide File Explorer Trigger
+        // Row 1: Prominent Import & Device Files quick triggers
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(accent.copy(alpha = 0.12f))
-                .clickable(onClick = onOpenDeviceExplorer)
-                .padding(horizontal = 10.dp, vertical = 9.dp)
-                .testTag("open_device_explorer_button"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            Box(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(accent.copy(alpha = 0.14f))
+                        .clickable { importMenuExpanded = true }
+                        .padding(horizontal = 8.dp)
+                        .testTag("import_menu_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Download,
+                        contentDescription = "Import files or folder",
+                        tint = accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Import",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = accent,
+                        maxLines = 1
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = importMenuExpanded,
+                    onDismissRequest = { importMenuExpanded = false },
+                    containerColor = SlateSurfaceContainer
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Import Files...", color = SlateWhite) },
+                        leadingIcon = { Icon(Icons.Outlined.UploadFile, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp)) },
+                        onClick = { importMenuExpanded = false; onRequestImportFiles("") },
+                        modifier = Modifier.testTag("import_files_action")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Import Folder (e.g. textures/)...", color = SlateWhite) },
+                        leadingIcon = { Icon(Icons.Outlined.DriveFolderUpload, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp)) },
+                        onClick = { importMenuExpanded = false; onRequestImportFolder("") },
+                        modifier = Modifier.testTag("import_folder_action")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Import ZIP into Project...", color = SlateWhite) },
+                        leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null, tint = SlateLightGray, modifier = Modifier.size(17.dp)) },
+                        onClick = { importMenuExpanded = false; onRequestImportZip(false) },
+                        modifier = Modifier.testTag("import_zip_into_project_action")
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
+                    DropdownMenuItem(
+                        text = { Text("Import Folder as New Project...", color = SlateWhite) },
+                        leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp)) },
+                        onClick = { importMenuExpanded = false; onRequestImportFolderAsProject() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Import ZIP as New Project...", color = SlateWhite) },
+                        leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null, tint = SlateLightGray, modifier = Modifier.size(17.dp)) },
+                        onClick = { importMenuExpanded = false; onRequestImportZip(true) }
+                    )
+                }
+            }
+
             Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(SlateSurfaceContainer)
+                    .clickable(onClick = onOpenDeviceExplorer)
+                    .padding(horizontal = 8.dp)
+                    .testTag("open_device_explorer_button"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.Center
             ) {
                 Icon(
                     imageVector = Icons.Outlined.PhoneAndroid,
                     contentDescription = "Open device file explorer",
-                    tint = accent,
-                    modifier = Modifier.size(16.dp)
+                    tint = SlateLightGray,
+                    modifier = Modifier.size(15.dp)
                 )
-                Column {
-                    Text("Device Files", style = MaterialTheme.typography.labelLarge, color = accent)
-                    Text("Browse any storage path", style = MaterialTheme.typography.labelSmall, color = SlateMutedGray)
-                }
+                Spacer(Modifier.width(5.dp))
+                Text("Device", style = MaterialTheme.typography.labelLarge, color = SlateLightGray, maxLines = 1)
             }
-            Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
 
-        // Sleek 4-Button File Action Strip
+        // Row 2: Create File, Folder, Starters, Refresh
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -436,14 +572,14 @@ private fun FilesPanel(
                 icon = Icons.Outlined.Add,
                 label = "File",
                 testTag = "new_file_button",
-                onClick = onRequestNewFile,
+                onClick = { onRequestNewFile("") },
                 modifier = Modifier.weight(1f)
             )
             CompactIconAction(
                 icon = Icons.Outlined.CreateNewFolder,
                 label = "Dir",
                 testTag = "new_folder_button",
-                onClick = onRequestNewFolder,
+                onClick = { onRequestNewFolder("") },
                 modifier = Modifier.weight(1f)
             )
             Box(modifier = Modifier.weight(1f)) {
@@ -459,6 +595,10 @@ private fun FilesPanel(
                     onDismissRequest = { templateMenuExpanded = false },
                     containerColor = SlateSurfaceContainer
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Pygame Boids (Sprites + textures/)", color = SlateWhite) },
+                        onClick = { templateMenuExpanded = false; onCreateTemplate("pygame_boids") }
+                    )
                     DropdownMenuItem(
                         text = { Text("Pygame Bounce Game", color = SlateWhite) },
                         onClick = { templateMenuExpanded = false; onCreateTemplate("pygame_demo") }
@@ -536,7 +676,7 @@ private fun FilesPanel(
                         Icon(
                             imageVector = if (isExpanded) Icons.Outlined.FolderOpen else Icons.Outlined.Folder,
                             contentDescription = null,
-                            tint = SlateLightGray,
+                            tint = accent,
                             modifier = Modifier.size(16.dp)
                         )
                     } else {
@@ -580,7 +720,7 @@ private fun FilesPanel(
                         Box {
                             IconButton(
                                 onClick = { nodeMenuOpen = true },
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(28.dp)
                             ) {
                                 Icon(
                                     Icons.Outlined.MoreVert,
@@ -594,6 +734,51 @@ private fun FilesPanel(
                                 onDismissRequest = { nodeMenuOpen = false },
                                 containerColor = SlateSurfaceContainer
                             ) {
+                                if (isPy) {
+                                    DropdownMenuItem(
+                                        text = { Text("Run Script", color = accent) },
+                                        leadingIcon = { Icon(Icons.Outlined.PlayArrow, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp)) },
+                                        onClick = {
+                                            nodeMenuOpen = false
+                                            onRunFileNode(node)
+                                        }
+                                    )
+                                }
+                                if (node.isDirectory) {
+                                    DropdownMenuItem(
+                                        text = { Text("New File Here...", color = SlateWhite) },
+                                        leadingIcon = { Icon(Icons.Outlined.Add, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp)) },
+                                        onClick = {
+                                            nodeMenuOpen = false
+                                            onRequestNewFile(node.relativePath)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("New Folder Here...", color = SlateWhite) },
+                                        leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, tint = SlateLightGray, modifier = Modifier.size(16.dp)) },
+                                        onClick = {
+                                            nodeMenuOpen = false
+                                            onRequestNewFolder(node.relativePath)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Import Files Here...", color = SlateWhite) },
+                                        leadingIcon = { Icon(Icons.Outlined.UploadFile, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp)) },
+                                        onClick = {
+                                            nodeMenuOpen = false
+                                            onRequestImportFiles(node.relativePath)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Import Folder Here...", color = SlateWhite) },
+                                        leadingIcon = { Icon(Icons.Outlined.DriveFolderUpload, contentDescription = null, tint = SlateLightGray, modifier = Modifier.size(16.dp)) },
+                                        onClick = {
+                                            nodeMenuOpen = false
+                                            onRequestImportFolder(node.relativePath)
+                                        }
+                                    )
+                                    HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Rename", color = SlateWhite) },
                                     leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = null, tint = SlateLightGray, modifier = Modifier.size(16.dp)) },
@@ -613,6 +798,194 @@ private fun FilesPanel(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ProjectManagerDialog(
+    state: IdeUiState,
+    onSwitchProject: (String) -> Unit,
+    onRenameProject: (String) -> Unit,
+    onDeleteProject: (String) -> Unit,
+    onNewProject: () -> Unit,
+    onImportFolderAsProject: () -> Unit,
+    onImportZipAsProject: () -> Unit,
+    onOpenSafFolder: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 620.dp)
+                .testTag("project_manager_dialog"),
+            shape = RoundedCornerShape(16.dp),
+            color = SlateSurface
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Projects & Workspaces", style = MaterialTheme.typography.titleMedium, color = SlateWhite)
+                        Text(
+                            text = "${state.projectSummaries.size} local project(s) · Switch, rename, delete, or import",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateMutedGray
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close project manager", tint = SlateWhite)
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
+                Spacer(Modifier.height(10.dp))
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(state.projectSummaries, key = { it.name }) { proj ->
+                        val isActive = !state.isSafWorkspace && proj.name == state.activeProjectName
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isActive) accent.copy(alpha = 0.14f) else SlateSurfaceContainer)
+                                .clickable {
+                                    onSwitchProject(proj.name)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (isActive) Icons.Outlined.FolderOpen else Icons.Outlined.Folder,
+                                contentDescription = null,
+                                tint = if (isActive) accent else SlateLightGray,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = proj.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isActive) accent else SlateWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isActive) {
+                                        Text(
+                                            text = "ACTIVE",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = accent
+                                        )
+                                    }
+                                }
+                                val entryPart = proj.entryScript?.let { " · $it" } ?: ""
+                                Text(
+                                    text = "${proj.fileCount} files · ${proj.folderCount} folders$entryPart",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateMutedGray
+                                )
+                            }
+                            IconButton(
+                                onClick = { onRenameProject(proj.name) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.DriveFileRenameOutline,
+                                    contentDescription = "Rename ${proj.name}",
+                                    tint = SlateLightGray,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            if (state.projectSummaries.size > 1) {
+                                IconButton(
+                                    onClick = { onDeleteProject(proj.name) },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.DeleteOutline,
+                                        contentDescription = "Delete ${proj.name}",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onNewProject()
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("New", color = SlateWhite, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onImportFolderAsProject()
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.DriveFolderUpload, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Folder", color = SlateWhite, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onImportZipAsProject()
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.Archive, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("ZIP", color = SlateWhite, maxLines = 1)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenSafFolder()
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = SlateLightGray, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open External SAF Folder In-Place", color = SlateLightGray)
                 }
             }
         }

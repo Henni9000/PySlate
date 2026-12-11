@@ -95,6 +95,7 @@ import com.example.ui.components.DeviceFileExplorerDialog
 import com.example.ui.components.DocsAndSnippetsDialog
 import com.example.ui.components.EditorBridge
 import com.example.ui.components.ImagePreviewDialog
+import com.example.ui.components.ProjectManagerDialog
 import com.example.ui.components.PygameWindowDialog
 import com.example.ui.components.SidebarDrawerContent
 import com.example.ui.components.SoraEditorView
@@ -113,7 +114,7 @@ import com.example.viewmodel.IdeViewModel
 import kotlinx.coroutines.launch
 
 private enum class ActiveInputModal {
-    NONE, NEW_FILE, NEW_FOLDER, NEW_PROJECT, RENAME_NODE
+    NONE, NEW_FILE, NEW_FOLDER, NEW_PROJECT, RENAME_NODE, RENAME_PROJECT
 }
 
 @Composable
@@ -134,6 +135,11 @@ fun IdeWorkspaceScreen(
 
     var activeModal by remember { mutableStateOf(ActiveInputModal.NONE) }
     var nodeToRename by remember { mutableStateOf<WorkspaceFileNode?>(null) }
+    var projectToRename by remember { mutableStateOf<String?>(null) }
+    var pendingCreatePrefix by remember { mutableStateOf("") }
+    var pendingImportTargetDir by remember { mutableStateOf("") }
+    var pendingZipAsNewProject by remember { mutableStateOf(false) }
+    var showProjectManager by remember { mutableStateOf(false) }
 
     val safLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -144,6 +150,30 @@ fun IdeWorkspaceScreen(
                 )
             }
             viewModel.openSafFolder(uri)
+        }
+    }
+
+    val importFilesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importSafFiles(uris, pendingImportTargetDir)
+        }
+    }
+
+    val importFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            viewModel.importSafFolder(uri, pendingImportTargetDir)
+        }
+    }
+
+    val importProjectFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            viewModel.importSafFolderAsProject(uri)
+        }
+    }
+
+    val importZipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            viewModel.importSafZip(uri, asNewProject = pendingZipAsNewProject, targetRelativeDir = pendingImportTargetDir)
         }
     }
 
@@ -208,15 +238,33 @@ fun IdeWorkspaceScreen(
             PaletteCommand("search", "Project Search & Replace", "Ctrl+F") {
                 viewModel.selectBottomPaneTab(BottomPaneTab.SEARCH)
             },
+            PaletteCommand("tpl_boids", "New Pygame Boids Sprites Demo", "") { viewModel.createFileFromTemplate("pygame_boids") },
             PaletteCommand("tpl_pygame", "New Pygame Bounce Demo", "") { viewModel.createFileFromTemplate("pygame_demo") },
             PaletteCommand("tpl_pillow", "New Pillow Art Template", "") { viewModel.createFileFromTemplate("pillow_art") },
+            PaletteCommand("import_files", "Import Files into Project...", "") {
+                pendingImportTargetDir = ""
+                importFilesLauncher.launch(arrayOf("*/*"))
+            },
+            PaletteCommand("import_folder", "Import Folder (e.g. textures/)...", "") {
+                pendingImportTargetDir = ""
+                importFolderLauncher.launch(null)
+            },
+            PaletteCommand("import_zip", "Import ZIP as New Project...", "") {
+                pendingImportTargetDir = ""
+                pendingZipAsNewProject = true
+                importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+            },
+            PaletteCommand("manage_projects", "Manage Projects...", "") { showProjectManager = true },
             PaletteCommand("refresh", "Refresh Workspace Files", "") { viewModel.refreshWorkspaceFiles() },
             PaletteCommand("docs", "Docs & Code Snippets Hub", "") { viewModel.openDocsHub("") },
             PaletteCommand("zen", "Toggle Zen Mode", "") { viewModel.toggleZenMode() },
             PaletteCommand("sync", "Open Cloud Sync Center", "") { viewModel.setShowSyncSheet(true) },
             PaletteCommand("updates", "Check for App Updates (${state.appVersion.formattedTag})", "") { viewModel.openUpdateDialog() },
             PaletteCommand("settings", "Open IDE Settings", "") { viewModel.setShowSettings(true) },
-            PaletteCommand("newfile", "Create New File", "") { activeModal = ActiveInputModal.NEW_FILE }
+            PaletteCommand("newfile", "Create New File", "") {
+                pendingCreatePrefix = ""
+                activeModal = ActiveInputModal.NEW_FILE
+            }
         )
     }
 
@@ -259,9 +307,36 @@ fun IdeWorkspaceScreen(
                     viewModel.openFileNode(node)
                     onNodeOpened()
                 },
-                onRequestNewFile = { activeModal = ActiveInputModal.NEW_FILE },
-                onRequestNewFolder = { activeModal = ActiveInputModal.NEW_FOLDER },
+                onRunFileNode = { node ->
+                    viewModel.runFileNode(node)
+                    onNodeOpened()
+                },
+                onRequestNewFile = { targetDir ->
+                    pendingCreatePrefix = if (targetDir.isNotBlank()) "${targetDir.trimEnd('/')}/" else ""
+                    activeModal = ActiveInputModal.NEW_FILE
+                },
+                onRequestNewFolder = { targetDir ->
+                    pendingCreatePrefix = if (targetDir.isNotBlank()) "${targetDir.trimEnd('/')}/" else ""
+                    activeModal = ActiveInputModal.NEW_FOLDER
+                },
                 onRequestNewProject = { activeModal = ActiveInputModal.NEW_PROJECT },
+                onRequestManageProjects = { showProjectManager = true },
+                onRequestImportFiles = { targetDir ->
+                    pendingImportTargetDir = targetDir
+                    importFilesLauncher.launch(arrayOf("*/*"))
+                },
+                onRequestImportFolder = { targetDir ->
+                    pendingImportTargetDir = targetDir
+                    importFolderLauncher.launch(null)
+                },
+                onRequestImportZip = { asNewProject ->
+                    pendingImportTargetDir = ""
+                    pendingZipAsNewProject = asNewProject
+                    importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+                },
+                onRequestImportFolderAsProject = {
+                    importProjectFolderLauncher.launch(null)
+                },
                 onRefreshFiles = viewModel::refreshWorkspaceFiles,
                 onCreateTemplate = viewModel::createFileFromTemplate,
                 onSwitchProject = viewModel::switchOrCreateProject,
@@ -620,8 +695,32 @@ fun IdeWorkspaceScreen(
             deviceFileRepo = viewModel.deviceFileRepo,
             workspacesRoot = viewModel.workspacesRoot,
             onOpenDeviceFile = { file -> viewModel.openDeviceFile(file) },
+            onImportDeviceEntry = { file, asNewProject ->
+                viewModel.importDeviceFileOrFolder(file, asNewProject = asNewProject)
+            },
             onOpenSafDocumentUri = { uri -> viewModel.openExternalUri(uri) },
             onDismiss = { viewModel.setShowDeviceExplorer(false) }
+        )
+    }
+
+    if (showProjectManager) {
+        ProjectManagerDialog(
+            state = state,
+            onSwitchProject = viewModel::switchOrCreateProject,
+            onRenameProject = { oldName ->
+                projectToRename = oldName
+                activeModal = ActiveInputModal.RENAME_PROJECT
+            },
+            onDeleteProject = viewModel::deleteProject,
+            onNewProject = { activeModal = ActiveInputModal.NEW_PROJECT },
+            onImportFolderAsProject = { importProjectFolderLauncher.launch(null) },
+            onImportZipAsProject = {
+                pendingImportTargetDir = ""
+                pendingZipAsNewProject = true
+                importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+            },
+            onOpenSafFolder = { safLauncher.launch(null) },
+            onDismiss = { showProjectManager = false }
         )
     }
 
@@ -692,26 +791,36 @@ fun IdeWorkspaceScreen(
         ActiveInputModal.NEW_FILE -> TextInputDialog(
             title = "New File",
             placeholder = "e.g. app.py or utils/helpers.py",
+            initialValue = pendingCreatePrefix,
             confirmLabel = "Create",
             onConfirm = { path ->
                 viewModel.createNewFile(path)
+                pendingCreatePrefix = ""
                 activeModal = ActiveInputModal.NONE
             },
-            onDismiss = { activeModal = ActiveInputModal.NONE }
+            onDismiss = {
+                pendingCreatePrefix = ""
+                activeModal = ActiveInputModal.NONE
+            }
         )
         ActiveInputModal.NEW_FOLDER -> TextInputDialog(
             title = "New Folder",
-            placeholder = "e.g. tests or core/models",
+            placeholder = "e.g. textures or core/models",
+            initialValue = pendingCreatePrefix,
             confirmLabel = "Create",
             onConfirm = { path ->
                 viewModel.createNewFolder(path)
+                pendingCreatePrefix = ""
                 activeModal = ActiveInputModal.NONE
             },
-            onDismiss = { activeModal = ActiveInputModal.NONE }
+            onDismiss = {
+                pendingCreatePrefix = ""
+                activeModal = ActiveInputModal.NONE
+            }
         )
         ActiveInputModal.NEW_PROJECT -> TextInputDialog(
-            title = "New Python Workspace",
-            placeholder = "e.g. api_service",
+            title = "New Python Project",
+            placeholder = "e.g. boids_simulation",
             confirmLabel = "Create",
             onConfirm = { name ->
                 viewModel.switchOrCreateProject(name)
@@ -730,6 +839,23 @@ fun IdeWorkspaceScreen(
                     activeModal = ActiveInputModal.NONE
                 },
                 onDismiss = { activeModal = ActiveInputModal.NONE }
+            )
+        }
+        ActiveInputModal.RENAME_PROJECT -> projectToRename?.let { oldName ->
+            TextInputDialog(
+                title = "Rename Project $oldName",
+                placeholder = "New project name",
+                initialValue = oldName,
+                confirmLabel = "Rename",
+                onConfirm = { newName ->
+                    viewModel.renameProject(oldName, newName)
+                    projectToRename = null
+                    activeModal = ActiveInputModal.NONE
+                },
+                onDismiss = {
+                    projectToRename = null
+                    activeModal = ActiveInputModal.NONE
+                }
             )
         }
         ActiveInputModal.NONE -> Unit

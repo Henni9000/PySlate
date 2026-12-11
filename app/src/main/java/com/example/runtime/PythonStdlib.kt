@@ -66,10 +66,17 @@ object PythonStdlib {
                 is Collection<*> -> x.size.toLong()
                 is Map<*, *> -> x.size.toLong()
                 is PyInstance -> {
-                    val lenFn = x.fields["__len__"] ?: interp.lookupClassMember(x.pyClass, "__len__")
-                    when (lenFn) {
-                        is PyFunction -> toLong(interp.callCallable(PyBoundMethod(x, lenFn), emptyList(), emptyMap(), 0))
-                        is PyBuiltin -> toLong(lenFn.invoke(emptyList(), emptyMap()))
+                    val bList = x.fields["_backing_list"] as? Collection<*>
+                    val bMap = x.fields["_backing_map"] as? Map<*, *>
+                    val instLen = x.fields["__len__"]
+                    val clsLen = interp.lookupClassMember(x.pyClass, "__len__")
+                    when {
+                        instLen is PyFunction -> toLong(interp.callCallable(PyBoundMethod(x, instLen), emptyList(), emptyMap(), 0))
+                        instLen is PyBuiltin -> toLong(instLen.invoke(emptyList(), emptyMap()))
+                        clsLen is PyFunction -> toLong(interp.callCallable(PyBoundMethod(x, clsLen), emptyList(), emptyMap(), 0))
+                        clsLen is PyBuiltin -> toLong(clsLen.invoke(if (clsLen.isStatic) emptyList() else listOf(x), emptyMap()))
+                        bList != null -> bList.size.toLong()
+                        bMap != null -> bMap.size.toLong()
                         else -> throw PyInterpreterException("TypeError: object of type '${x.pyClass.name}' has no len()", 0, "TypeError")
                     }
                 }
@@ -82,10 +89,13 @@ object PythonStdlib {
             when (x) {
                 is PyGenerator -> x
                 is PyInstance -> {
-                    val iterFn = x.fields["__iter__"] ?: interp.lookupClassMember(x.pyClass, "__iter__")
-                    when (iterFn) {
-                        is PyFunction -> interp.callCallable(PyBoundMethod(x, iterFn), emptyList(), emptyMap(), 0)
-                        is PyBuiltin -> iterFn.invoke(emptyList(), emptyMap())
+                    val instIter = x.fields["__iter__"]
+                    val clsIter = interp.lookupClassMember(x.pyClass, "__iter__")
+                    when {
+                        instIter is PyFunction -> interp.callCallable(PyBoundMethod(x, instIter), emptyList(), emptyMap(), 0)
+                        instIter is PyBuiltin -> instIter.invoke(emptyList(), emptyMap())
+                        clsIter is PyFunction -> interp.callCallable(PyBoundMethod(x, clsIter), emptyList(), emptyMap(), 0)
+                        clsIter is PyBuiltin -> clsIter.invoke(if (clsIter.isStatic) emptyList() else listOf(x), emptyMap())
                         else -> PyGenerator(toIterable(x, 0, interp).toList())
                     }
                 }
@@ -104,10 +114,13 @@ object PythonStdlib {
                     else throw PyInterpreterException("StopIteration", 0, "StopIteration")
                 }
                 is PyInstance -> {
-                    val nextFn = it.fields["__next__"] ?: interp.lookupClassMember(it.pyClass, "__next__")
-                    when (nextFn) {
-                        is PyFunction -> interp.callCallable(PyBoundMethod(it, nextFn), emptyList(), emptyMap(), 0)
-                        is PyBuiltin -> nextFn.invoke(emptyList(), emptyMap())
+                    val instNext = it.fields["__next__"]
+                    val clsNext = interp.lookupClassMember(it.pyClass, "__next__")
+                    when {
+                        instNext is PyFunction -> interp.callCallable(PyBoundMethod(it, instNext), emptyList(), emptyMap(), 0)
+                        instNext is PyBuiltin -> instNext.invoke(emptyList(), emptyMap())
+                        clsNext is PyFunction -> interp.callCallable(PyBoundMethod(it, clsNext), emptyList(), emptyMap(), 0)
+                        clsNext is PyBuiltin -> clsNext.invoke(if (clsNext.isStatic) emptyList() else listOf(it), emptyMap())
                         else -> throw PyInterpreterException("TypeError: '${it.pyClass.name}' object is not an iterator", 0, "TypeError")
                     }
                 }
@@ -430,7 +443,7 @@ object PythonStdlib {
 
         scope.setLocal("callable", PyBuiltin("callable") { args, _ ->
             val x = args.firstOrNull()
-            x is PyFunction || x is PyBuiltin || x is PyBuiltinType || x is PyClass || x is PyBoundMethod
+            x is PyFunction || x is PyBuiltin || x is PyBoundBuiltin || x is PyBuiltinType || x is PyClass || x is PyBoundMethod
         })
 
         scope.setLocal("chr", PyBuiltin("chr") { args, _ ->
@@ -694,7 +707,16 @@ object PythonStdlib {
             "os" -> {
                 val pathMod = PyModule("os.path", linkedMapOf(
                     "join" to PyBuiltin("join") { args, _ ->
-                        args.joinToString("/") { it.toString().trimEnd('/') }
+                        var acc = ""
+                        for (arg in args) {
+                            val s = arg?.toString() ?: ""
+                            when {
+                                s.startsWith("/") -> acc = s
+                                acc.isEmpty() -> acc = s
+                                s.isNotEmpty() -> acc = acc.trimEnd('/') + "/" + s
+                            }
+                        }
+                        acc
                     },
                     "exists" to PyBuiltin("exists") { args, _ ->
                         resolveFile(workspaceDir, args.firstOrNull()?.toString() ?: "").exists()
@@ -809,7 +831,7 @@ object PythonStdlib {
 
             "csv" -> createCsvModule()
             "pathlib" -> createPathlibModule(workspaceDir)
-            "pygame" -> (interp.pygameSession ?: PygameSession()).buildPygameModule(workspaceDir)
+            "pygame" -> (interp.pygameSession ?: PygameSession()).buildPygameModule(workspaceDir, interp)
             "PIL" -> (interp.pygameSession ?: PygameSession()).buildPilModule(workspaceDir)
 
             else -> PythonExtendedStdlib.createModule(name, workspaceDir, interp)
@@ -910,8 +932,8 @@ object PythonStdlib {
             )
             return PyInstance(dtClass, fields)
         }
-        dtClass.members["now"] = PyBuiltin("now") { _, _ -> makeDatetimeInstance(Calendar.getInstance()) }
-        dtClass.members["today"] = PyBuiltin("today") { _, _ -> makeDatetimeInstance(Calendar.getInstance()) }
+        dtClass.members["now"] = PyBuiltin("now", isStatic = true) { _, _ -> makeDatetimeInstance(Calendar.getInstance()) }
+        dtClass.members["today"] = PyBuiltin("today", isStatic = true) { _, _ -> makeDatetimeInstance(Calendar.getInstance()) }
         dtClass.members["__call_override__"] = PyBuiltin("datetime") { args, _ ->
             val cal = Calendar.getInstance().apply {
                 set(
@@ -1344,6 +1366,43 @@ object PythonStdlib {
             }
         }
         if (target is PySurfaceData) {
+            fun extractVecOrPair(arg: Any?): Pair<Float, Float>? = when (arg) {
+                is PyInstance -> {
+                    val vx = arg.fields["x"]
+                    val vy = arg.fields["y"]
+                    if (vx != null && vy != null) toDouble(vx).toFloat() to toDouble(vy).toFloat()
+                    else null
+                }
+                is List<*> -> toDouble(arg.getOrNull(0)).toFloat() to toDouble(arg.getOrNull(1)).toFloat()
+                else -> null
+            }
+            fun buildSurfaceRect(kwargs: Map<String, Any?>): PyRectData {
+                val rect = PyRectData(0f, 0f, target.width.toFloat(), target.height.toFloat())
+                kwargs["width"]?.let { rect.w = toDouble(it).toFloat() }
+                kwargs["height"]?.let { rect.h = toDouble(it).toFloat() }
+                extractVecOrPair(kwargs["size"])?.let { (w, h) -> rect.w = w; rect.h = h }
+                kwargs["x"]?.let { rect.x = toDouble(it).toFloat() }
+                kwargs["y"]?.let { rect.y = toDouble(it).toFloat() }
+                kwargs["left"]?.let { rect.x = toDouble(it).toFloat() }
+                kwargs["top"]?.let { rect.y = toDouble(it).toFloat() }
+                kwargs["right"]?.let { rect.x = toDouble(it).toFloat() - rect.w }
+                kwargs["bottom"]?.let { rect.y = toDouble(it).toFloat() - rect.h }
+                kwargs["centerx"]?.let { rect.x = toDouble(it).toFloat() - rect.w / 2f }
+                kwargs["centery"]?.let { rect.y = toDouble(it).toFloat() - rect.h / 2f }
+                extractVecOrPair(kwargs["center"])?.let { (cx, cy) ->
+                    rect.x = cx - rect.w / 2f
+                    rect.y = cy - rect.h / 2f
+                }
+                extractVecOrPair(kwargs["topleft"])?.let { (px, py) -> rect.x = px; rect.y = py }
+                extractVecOrPair(kwargs["topright"])?.let { (px, py) -> rect.x = px - rect.w; rect.y = py }
+                extractVecOrPair(kwargs["bottomleft"])?.let { (px, py) -> rect.x = px; rect.y = py - rect.h }
+                extractVecOrPair(kwargs["bottomright"])?.let { (px, py) -> rect.x = px - rect.w; rect.y = py - rect.h }
+                extractVecOrPair(kwargs["midtop"])?.let { (px, py) -> rect.x = px - rect.w / 2f; rect.y = py }
+                extractVecOrPair(kwargs["midbottom"])?.let { (px, py) -> rect.x = px - rect.w / 2f; rect.y = py - rect.h }
+                extractVecOrPair(kwargs["midleft"])?.let { (px, py) -> rect.x = px; rect.y = py - rect.h / 2f }
+                extractVecOrPair(kwargs["midright"])?.let { (px, py) -> rect.x = px - rect.w; rect.y = py - rect.h / 2f }
+                return rect
+            }
             return when (attr) {
                 "fill" -> PyBuiltin("fill") { args, _ ->
                     target.clearWithColor(parsePyColor(args.firstOrNull()))
@@ -1355,29 +1414,21 @@ object PythonStdlib {
                     val dest = args.getOrNull(1)
                     val (dx, dy) = when (dest) {
                         is PyRectData -> dest.x to dest.y
-                        is List<*> -> toDouble(dest.getOrNull(0)).toFloat() to toDouble(dest.getOrNull(1)).toFloat()
-                        else -> 0f to 0f
+                        else -> extractVecOrPair(dest) ?: (0f to 0f)
                     }
                     target.blitFrom(src, dx, dy)
                     PyRectData(dx, dy, src.width.toFloat(), src.height.toFloat())
                 }
+                "convert" -> PyBuiltin("convert") { _, _ -> target }
+                "convert_alpha" -> PyBuiltin("convert_alpha") { _, _ -> target }
+                "copy" -> PyBuiltin("copy") { _, _ -> target.copySurface() }
+                "set_alpha" -> PyBuiltin("set_alpha") { _, _ -> null }
+                "set_colorkey" -> PyBuiltin("set_colorkey") { _, _ -> null }
                 "get_width" -> PyBuiltin("get_width") { _, _ -> target.width.toLong() }
                 "get_height" -> PyBuiltin("get_height") { _, _ -> target.height.toLong() }
                 "get_size" -> PyBuiltin("get_size") { _, _ -> PyTuple(listOf(target.width.toLong(), target.height.toLong())) }
-                "get_rect" -> PyBuiltin("get_rect") { _, kwargs ->
-                    val rect = PyRectData(0f, 0f, target.width.toFloat(), target.height.toFloat())
-                    (kwargs["center"] as? List<*>)?.let { pt ->
-                        val cx = toDouble(pt.getOrNull(0)).toFloat()
-                        val cy = toDouble(pt.getOrNull(1)).toFloat()
-                        rect.x = cx - rect.w / 2f
-                        rect.y = cy - rect.h / 2f
-                    }
-                    (kwargs["topleft"] as? List<*>)?.let { pt ->
-                        rect.x = toDouble(pt.getOrNull(0)).toFloat()
-                        rect.y = toDouble(pt.getOrNull(1)).toFloat()
-                    }
-                    rect
-                }
+                "get_rect" -> PyBuiltin("get_rect") { _, kwargs -> buildSurfaceRect(kwargs) }
+                "get_frect" -> PyBuiltin("get_frect") { _, kwargs -> buildSurfaceRect(kwargs) }
                 "save" -> PyBuiltin("save") { args, _ ->
                     val path = args.firstOrNull()?.toString() ?: "image.png"
                     target.saveToFile(resolveFile(interp.workspaceDir, path))
@@ -1403,6 +1454,13 @@ object PythonStdlib {
                 "centery" -> target.centery.toDouble()
                 "center" -> PyTuple(listOf(target.centerx.toDouble(), target.centery.toDouble()))
                 "topleft" -> PyTuple(listOf(target.x.toDouble(), target.y.toDouble()))
+                "topright" -> PyTuple(listOf(target.right.toDouble(), target.top.toDouble()))
+                "bottomleft" -> PyTuple(listOf(target.left.toDouble(), target.bottom.toDouble()))
+                "bottomright" -> PyTuple(listOf(target.right.toDouble(), target.bottom.toDouble()))
+                "midtop" -> PyTuple(listOf(target.centerx.toDouble(), target.top.toDouble()))
+                "midbottom" -> PyTuple(listOf(target.centerx.toDouble(), target.bottom.toDouble()))
+                "midleft" -> PyTuple(listOf(target.left.toDouble(), target.centery.toDouble()))
+                "midright" -> PyTuple(listOf(target.right.toDouble(), target.centery.toDouble()))
                 "size" -> PyTuple(listOf(target.w.toDouble(), target.h.toDouble()))
                 "copy" -> PyBuiltin("copy") { _, _ -> target.copyRect() }
                 "colliderect" -> PyBuiltin("colliderect") { args, _ ->
@@ -1415,9 +1473,31 @@ object PythonStdlib {
                     val py = if (pt != null) toDouble(pt.getOrNull(1)).toFloat() else toDouble(args.getOrNull(1)).toFloat()
                     target.containsPoint(px, py)
                 }
+                "move" -> PyBuiltin("move") { args, _ ->
+                    PyRectData(
+                        target.x + toDouble(args.getOrNull(0)).toFloat(),
+                        target.y + toDouble(args.getOrNull(1)).toFloat(),
+                        target.w,
+                        target.h
+                    )
+                }
                 "move_ip" -> PyBuiltin("move_ip") { args, _ ->
                     target.x += toDouble(args.getOrNull(0)).toFloat()
                     target.y += toDouble(args.getOrNull(1)).toFloat()
+                    null
+                }
+                "inflate" -> PyBuiltin("inflate") { args, _ ->
+                    val dw = toDouble(args.getOrNull(0)).toFloat()
+                    val dh = toDouble(args.getOrNull(1)).toFloat()
+                    PyRectData(target.x - dw / 2f, target.y - dh / 2f, (target.w + dw).coerceAtLeast(0f), (target.h + dh).coerceAtLeast(0f))
+                }
+                "inflate_ip" -> PyBuiltin("inflate_ip") { args, _ ->
+                    val dw = toDouble(args.getOrNull(0)).toFloat()
+                    val dh = toDouble(args.getOrNull(1)).toFloat()
+                    target.x -= dw / 2f
+                    target.y -= dh / 2f
+                    target.w = (target.w + dw).coerceAtLeast(0f)
+                    target.h = (target.h + dh).coerceAtLeast(0f)
                     null
                 }
                 "clamp_ip" -> PyBuiltin("clamp_ip") { args, _ ->
@@ -1578,38 +1658,64 @@ object PythonStdlib {
                 bList != null -> bList
                 bMap != null -> bMap.keys
                 else -> {
-                    val iterFn = v.fields["__iter__"] ?: interp?.lookupClassMember(v.pyClass, "__iter__")
+                    val instIter = v.fields["__iter__"]
+                    val clsIter = interp?.lookupClassMember(v.pyClass, "__iter__")
                     when {
-                        iterFn is PyFunction && interp != null -> {
+                        instIter is PyFunction && interp != null -> {
                             val res = kotlinx.coroutines.runBlocking {
-                                interp.callCallable(PyBoundMethod(v, iterFn), emptyList(), emptyMap(), line)
+                                interp.callCallable(PyBoundMethod(v, instIter), emptyList(), emptyMap(), line)
                             }
-                            if (res === v) {
-                                val nextFn = v.fields["__next__"] ?: interp.lookupClassMember(v.pyClass, "__next__")
-                                val items = mutableListOf<Any?>()
-                                if (nextFn is PyFunction) {
-                                    for (guard in 0 until 50_000) {
-                                        try {
-                                            items.add(kotlinx.coroutines.runBlocking {
-                                                interp.callCallable(PyBoundMethod(v, nextFn), emptyList(), emptyMap(), line)
-                                            })
-                                        } catch (e: PyInterpreterException) {
-                                            if (e.errorType == "StopIteration") break else throw e
-                                        }
-                                    }
-                                }
-                                items
-                            } else {
-                                toIterable(res, line, interp)
-                            }
+                            if (res === v) drainNextIterator(v, line, interp) else toIterable(res, line, interp)
                         }
-                        iterFn is PyBuiltin -> toIterable(kotlinx.coroutines.runBlocking { iterFn.invoke(emptyList(), emptyMap()) }, line, interp)
+                        instIter is PyBuiltin -> {
+                            val res = kotlinx.coroutines.runBlocking { instIter.invoke(emptyList(), emptyMap()) }
+                            if (res === v) drainNextIterator(v, line, interp) else toIterable(res, line, interp)
+                        }
+                        clsIter is PyFunction -> {
+                            val res = kotlinx.coroutines.runBlocking {
+                                interp!!.callCallable(PyBoundMethod(v, clsIter), emptyList(), emptyMap(), line)
+                            }
+                            if (res === v) drainNextIterator(v, line, interp) else toIterable(res, line, interp)
+                        }
+                        clsIter is PyBuiltin -> {
+                            val res = kotlinx.coroutines.runBlocking {
+                                clsIter.invoke(if (clsIter.isStatic) emptyList() else listOf(v), emptyMap())
+                            }
+                            if (res === v) drainNextIterator(v, line, interp) else toIterable(res, line, interp)
+                        }
                         else -> throw PyInterpreterException("TypeError: '${pyTypeName(v)}' object is not iterable", line, "TypeError")
                     }
                 }
             }
         }
         else -> throw PyInterpreterException("TypeError: '${pyTypeName(v)}' object is not iterable", line, "TypeError")
+    }
+
+    private fun drainNextIterator(v: PyInstance, line: Int, interp: PythonInterpreter?): Iterable<Any?> {
+        val nextFn = v.fields["__next__"] ?: interp?.lookupClassMember(v.pyClass, "__next__")
+        val items = mutableListOf<Any?>()
+        if (nextFn is PyFunction && interp != null) {
+            for (guard in 0 until 50_000) {
+                try {
+                    items.add(kotlinx.coroutines.runBlocking {
+                        interp.callCallable(PyBoundMethod(v, nextFn), emptyList(), emptyMap(), line)
+                    })
+                } catch (e: PyInterpreterException) {
+                    if (e.errorType == "StopIteration") break else throw e
+                }
+            }
+        } else if (nextFn is PyBuiltin) {
+            for (guard in 0 until 50_000) {
+                try {
+                    items.add(kotlinx.coroutines.runBlocking {
+                        nextFn.invoke(if (nextFn.isStatic) emptyList() else listOf(v), emptyMap())
+                    })
+                } catch (e: PyInterpreterException) {
+                    if (e.errorType == "StopIteration") break else throw e
+                }
+            }
+        }
+        return items
     }
 
     fun containsValue(container: Any?, needle: Any?): Boolean = when (container) {
@@ -1660,12 +1766,13 @@ object PythonStdlib {
         is Map<*, *> -> "{${v.entries.joinToString(", ") { "${formatPyRepr(it.key)}: ${formatPyRepr(it.value)}" }}}"
         is PyInstance -> {
             val pathStr = if (v.pyClass.name == "Path") (v.fields["_path_str"] ?: v.fields["_path"])?.toString() else null
-            pathStr ?: v.fields["__str__"]?.let { fn ->
-                when (fn) {
-                    is PyBuiltin -> kotlinx.coroutines.runBlocking { fn.invoke(emptyList(), emptyMap())?.toString() ?: "" }
-                    else -> "<${v.pyClass.name}>"
-                }
-            } ?: "<${v.pyClass.name} object>"
+            val instStr = v.fields["__str__"]
+            val clsStr = v.pyClass.members["__str__"]
+            pathStr ?: when {
+                instStr is PyBuiltin -> kotlinx.coroutines.runBlocking { instStr.invoke(emptyList(), emptyMap())?.toString() ?: "" }
+                clsStr is PyBuiltin -> kotlinx.coroutines.runBlocking { clsStr.invoke(if (clsStr.isStatic) emptyList() else listOf(v), emptyMap())?.toString() ?: "" }
+                else -> "<${v.pyClass.name} object>"
+            }
         }
         is PyExceptionValue -> v.message
         else -> v.toString()

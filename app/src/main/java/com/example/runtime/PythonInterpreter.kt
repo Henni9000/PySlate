@@ -280,6 +280,11 @@ data class PyBoundMethod(
     val fn: PyFunction
 )
 
+data class PyBoundBuiltin(
+    val instance: PyInstance,
+    val fn: PyBuiltin
+)
+
 data class PySuper(
     val targetClass: PyClass,
     val instance: PyInstance
@@ -287,6 +292,7 @@ data class PySuper(
 
 data class PyBuiltin(
     val name: String,
+    val isStatic: Boolean = false,
     val invoke: suspend (List<Any?>, Map<String, Any?>) -> Any?
 )
 
@@ -385,6 +391,7 @@ class PythonInterpreter(
 
     private val callStack = mutableListOf<DebugFrame>()
     private val moduleCache = linkedMapOf<String, PyModule>()
+    private val exprTokenCache = HashMap<String, List<PyToken>>(256)
     private val queuedInputs = ArrayDeque<String>()
     private var stepCounter = 0
     internal var activeScope: PyScope = globalScope
@@ -618,19 +625,21 @@ class PythonInterpreter(
             val pendingDecorators = mutableListOf<String>()
             var i = 0
         while (i < stmts.size) {
-            if (++stepCounter % 200 == 0) yield()
+            if (++stepCounter % 500 == 0) yield()
             if (controller.stopRequested) throw InterruptedException("Execution stopped")
 
             val stmt = stmts[i]
-            controller.checkPause(
-                fileName = fileName,
-                lineNumber = stmt.line,
-                depth = callStack.size,
-                callStack = callStack.toList(),
-                localsMap = scope.locals,
-                globalsMap = globals,
-                onPaused = onPaused
-            )
+            if (controller.isDebugMode) {
+                controller.checkPause(
+                    fileName = fileName,
+                    lineNumber = stmt.line,
+                    depth = callStack.size,
+                    callStack = callStack.toList(),
+                    localsMap = scope.locals,
+                    globalsMap = globals,
+                    onPaused = onPaused
+                )
+            }
 
             val raw = stmt.raw
             when {
@@ -1287,7 +1296,16 @@ class PythonInterpreter(
     }
 
     internal suspend fun evalExpr(expr: String, scope: PyScope, line: Int): Any? {
-        val tokens = tokenize(expr.trim())
+        val trimmed = expr.trim()
+        if (trimmed.isEmpty()) return null
+        val tokens = if (trimmed.length <= 512) {
+            exprTokenCache[trimmed] ?: tokenize(trimmed).also { toks ->
+                if (exprTokenCache.size >= 2048) exprTokenCache.clear()
+                exprTokenCache[trimmed] = toks
+            }
+        } else {
+            tokenize(trimmed)
+        }
         if (tokens.isEmpty()) return null
         val parser = ExprParser(tokens, scope, line)
         return parser.parseExprOrTuple()
@@ -1303,11 +1321,13 @@ class PythonInterpreter(
 
     internal suspend fun formatPyStrAsync(v: Any?, line: Int): String {
         if (v is PyInstance) {
-            val strFn = v.fields["__str__"] ?: lookupClassMember(v.pyClass, "__str__")
-            if (strFn is PyFunction) {
-                return callCallable(PyBoundMethod(v, strFn), emptyList(), emptyMap(), line)?.toString() ?: ""
-            } else if (strFn is PyBuiltin) {
-                return strFn.invoke(emptyList(), emptyMap())?.toString() ?: ""
+            val instStr = v.fields["__str__"]
+            val clsStr = lookupClassMember(v.pyClass, "__str__")
+            when {
+                instStr is PyFunction -> return callCallable(PyBoundMethod(v, instStr), emptyList(), emptyMap(), line)?.toString() ?: ""
+                instStr is PyBuiltin -> return instStr.invoke(emptyList(), emptyMap())?.toString() ?: ""
+                clsStr is PyFunction -> return callCallable(PyBoundMethod(v, clsStr), emptyList(), emptyMap(), line)?.toString() ?: ""
+                clsStr is PyBuiltin -> return clsStr.invoke(if (clsStr.isStatic) emptyList() else listOf(v), emptyMap())?.toString() ?: ""
             }
         }
         return PythonStdlib.formatPyStr(v)
@@ -1581,10 +1601,28 @@ class PythonInterpreter(
                         is Int -> -v.toLong()
                         is Number -> -v.toDouble()
                         is Boolean -> if (v) -1L else 0L
+                        is PyInstance -> {
+                            val negFn = v.fields["__neg__"] ?: lookupClassMember(v.pyClass, "__neg__")
+                            when (negFn) {
+                                is PyFunction -> callCallable(PyBoundMethod(v, negFn), emptyList(), emptyMap(), line)
+                                is PyBuiltin -> negFn.invoke(if (negFn.isStatic) emptyList() else listOf(v), emptyMap())
+                                else -> throw PyInterpreterException("TypeError: bad operand type for unary -: '${v.pyClass.name}'", line, "TypeError")
+                            }
+                        }
                         else -> throw PyInterpreterException("TypeError: bad operand type for unary -: '${PythonStdlib.pyTypeName(v)}'", line, "TypeError")
                     }
                 }
-                match("+") -> parseUnary()
+                match("+") -> {
+                    val v = parseUnary()
+                    if (v is PyInstance) {
+                        val posFn = v.fields["__pos__"] ?: lookupClassMember(v.pyClass, "__pos__")
+                        when (posFn) {
+                            is PyFunction -> callCallable(PyBoundMethod(v, posFn), emptyList(), emptyMap(), line)
+                            is PyBuiltin -> posFn.invoke(if (posFn.isStatic) emptyList() else listOf(v), emptyMap())
+                            else -> v
+                        }
+                    } else v
+                }
                 match("~") -> PythonStdlib.toLong(parseUnary()).inv()
                 else -> parsePower()
             }
@@ -1910,6 +1948,10 @@ class PythonInterpreter(
                 val fullArgs = if (target.fn.isStatic) posArgs else listOf(target.instance) + posArgs
                 callCallable(target.fn, fullArgs, kwArgs, line)
             }
+            is PyBoundBuiltin -> {
+                val fullArgs = if (target.fn.isStatic) posArgs else listOf(target.instance) + posArgs
+                target.fn.invoke(fullArgs, kwArgs)
+            }
             is PyFunction -> {
                 val fnScope = PyScope(
                     parent = target.closure,
@@ -1982,7 +2024,11 @@ class PythonInterpreter(
         if (target is PySuper) {
             val m = lookupClassMember(target.targetClass, attr)
                 ?: throw PyInterpreterException("AttributeError: 'super' object has no attribute '$attr'", line, "AttributeError")
-            return if (m is PyFunction) PyBoundMethod(target.instance, m) else m
+            return when (m) {
+                is PyFunction -> PyBoundMethod(target.instance, m)
+                is PyBuiltin -> if (m.isStatic) m else PyBoundBuiltin(target.instance, m)
+                else -> m
+            }
         }
         if (target is PyInstance) {
             if (target.fields.containsKey(attr)) return target.fields[attr]
@@ -1993,7 +2039,11 @@ class PythonInterpreter(
                 return runBlocking { callCallable(PyBoundMethod(target, clsMember.getter), emptyList(), emptyMap(), line) }
             }
             if (clsMember != null) {
-                return if (clsMember is PyFunction) PyBoundMethod(target, clsMember) else clsMember
+                return when (clsMember) {
+                    is PyFunction -> PyBoundMethod(target, clsMember)
+                    is PyBuiltin -> if (clsMember.isStatic) clsMember else PyBoundBuiltin(target, clsMember)
+                    else -> clsMember
+                }
             }
             throw PyInterpreterException("AttributeError: '${target.pyClass.name}' object has no attribute '$attr'", line, "AttributeError")
         }
@@ -2004,6 +2054,27 @@ class PythonInterpreter(
             }
         }
         return PythonStdlib.getBuiltinMethod(target, attr, this, line)
+    }
+
+    private fun extractPair2(value: Any?, line: Int): Pair<Float, Float> {
+        return when (value) {
+            is PyInstance -> {
+                val vx = value.fields["x"]
+                val vy = value.fields["y"]
+                if (vx != null && vy != null) {
+                    PythonStdlib.toDouble(vx).toFloat() to PythonStdlib.toDouble(vy).toFloat()
+                } else {
+                    val items = PythonStdlib.toIterable(value, line, this).toList()
+                    if (items.size < 2) throw PyInterpreterException("TypeError: expected 2-element coordinate", line, "TypeError")
+                    PythonStdlib.toDouble(items[0]).toFloat() to PythonStdlib.toDouble(items[1]).toFloat()
+                }
+            }
+            is List<*> -> {
+                if (value.size < 2) throw PyInterpreterException("TypeError: expected 2-element coordinate", line, "TypeError")
+                PythonStdlib.toDouble(value[0]).toFloat() to PythonStdlib.toDouble(value[1]).toFloat()
+            }
+            else -> throw PyInterpreterException("TypeError: expected 2-element coordinate", line, "TypeError")
+        }
     }
 
     internal fun assignAttr(target: Any?, attr: String, value: Any?, line: Int) {
@@ -2021,17 +2092,71 @@ class PythonInterpreter(
             is PyClass -> target.members[attr] = value
             is PyModule -> target.members[attr] = value
             is PyRectData -> {
-                val f = PythonStdlib.toDouble(value).toFloat()
                 when (attr) {
-                    "x", "left" -> target.x = f
-                    "y", "top" -> target.y = f
-                    "w", "width" -> target.w = f
-                    "h", "height" -> target.h = f
-                    "right" -> target.x = f - target.w
-                    "bottom" -> target.y = f - target.h
-                    "centerx" -> target.x = f - target.w / 2f
-                    "centery" -> target.y = f - target.h / 2f
-                    else -> throw PyInterpreterException("AttributeError: 'Rect' has no writable attribute '$attr'", line, "AttributeError")
+                    "center" -> {
+                        val (cx, cy) = extractPair2(value, line)
+                        target.x = cx - target.w / 2f
+                        target.y = cy - target.h / 2f
+                    }
+                    "topleft" -> {
+                        val (px, py) = extractPair2(value, line)
+                        target.x = px
+                        target.y = py
+                    }
+                    "topright" -> {
+                        val (px, py) = extractPair2(value, line)
+                        target.x = px - target.w
+                        target.y = py
+                    }
+                    "bottomleft" -> {
+                        val (px, py) = extractPair2(value, line)
+                        target.x = px
+                        target.y = py - target.h
+                    }
+                    "bottomright" -> {
+                        val (px, py) = extractPair2(value, line)
+                        target.x = px - target.w
+                        target.y = py - target.h
+                    }
+                    "midtop" -> {
+                        val (px, py) = extractPair2(value, line)
+                        target.x = px - target.w / 2f
+                        target.y = py
+                    }
+                    "midbottom" -> {
+                        val (px, py) = extractPair2(value, line)
+                        target.x = px - target.w / 2f
+                        target.y = py - target.h
+                    }
+                    "midleft" -> {
+                        val (px, py) = extractPair2(value, line)
+                        target.x = px
+                        target.y = py - target.h / 2f
+                    }
+                    "midright" -> {
+                        val (px, py) = extractPair2(value, line)
+                        target.x = px - target.w
+                        target.y = py - target.h / 2f
+                    }
+                    "size" -> {
+                        val (sw, sh) = extractPair2(value, line)
+                        target.w = sw
+                        target.h = sh
+                    }
+                    else -> {
+                        val f = PythonStdlib.toDouble(value).toFloat()
+                        when (attr) {
+                            "x", "left" -> target.x = f
+                            "y", "top" -> target.y = f
+                            "w", "width" -> target.w = f
+                            "h", "height" -> target.h = f
+                            "right" -> target.x = f - target.w
+                            "bottom" -> target.y = f - target.h
+                            "centerx" -> target.x = f - target.w / 2f
+                            "centery" -> target.y = f - target.h / 2f
+                            else -> throw PyInterpreterException("AttributeError: 'Rect' has no writable attribute '$attr'", line, "AttributeError")
+                        }
+                    }
                 }
             }
             else -> throw PyInterpreterException("AttributeError: '${PythonStdlib.pyTypeName(target)}' object has no attribute '$attr'", line, "AttributeError")
@@ -2200,11 +2325,10 @@ class PythonInterpreter(
                     }
                     is PyInstance -> {
                         val setItemFn = container.fields["__setitem__"] ?: lookupClassMember(container.pyClass, "__setitem__")
-                        if (setItemFn != null) {
-                            val targetFn = if (setItemFn is PyFunction) PyBoundMethod(container, setItemFn) else setItemFn
-                            callCallable(targetFn, listOf(key, value), emptyMap(), line)
-                        } else {
-                            throw PyInterpreterException("TypeError: '${container.pyClass.name}' object does not support item assignment", line, "TypeError")
+                        when (setItemFn) {
+                            is PyFunction -> callCallable(PyBoundMethod(container, setItemFn), listOf(key, value), emptyMap(), line)
+                            is PyBuiltin -> callCallable(PyBoundBuiltin(container, setItemFn), listOf(key, value), emptyMap(), line)
+                            else -> throw PyInterpreterException("TypeError: '${container.pyClass.name}' object does not support item assignment", line, "TypeError")
                         }
                     }
                     else -> throw PyInterpreterException("TypeError: '${PythonStdlib.pyTypeName(container)}' object does not support item assignment", line, "TypeError")
@@ -2259,10 +2383,13 @@ class PythonInterpreter(
                 container[key]
             }
             is PyInstance -> {
-                val fn = container.fields["__getitem__"] ?: lookupClassMember(container.pyClass, "__getitem__")
-                when (fn) {
-                    is PyFunction -> runBlocking { callCallable(PyBoundMethod(container, fn), listOf(key), emptyMap(), line) }
-                    is PyBuiltin -> runBlocking { fn.invoke(listOf(key), emptyMap()) }
+                val instFn = container.fields["__getitem__"]
+                val clsFn = lookupClassMember(container.pyClass, "__getitem__")
+                when {
+                    instFn is PyFunction -> runBlocking { callCallable(PyBoundMethod(container, instFn), listOf(key), emptyMap(), line) }
+                    instFn is PyBuiltin -> runBlocking { instFn.invoke(listOf(key), emptyMap()) }
+                    clsFn is PyFunction -> runBlocking { callCallable(PyBoundMethod(container, clsFn), listOf(key), emptyMap(), line) }
+                    clsFn is PyBuiltin -> runBlocking { clsFn.invoke(if (clsFn.isStatic) listOf(key) else listOf(container, key), emptyMap()) }
                     else -> throw PyInterpreterException("TypeError: '${container.pyClass.name}' object is not subscriptable", line, "TypeError")
                 }
             }
@@ -2313,9 +2440,23 @@ class PythonInterpreter(
     private fun pyEquals(left: Any?, right: Any?): Boolean {
         if (left == right) return true
         if (left is PyInstance) {
-            val eqFn = left.fields["__eq__"] ?: lookupClassMember(left.pyClass, "__eq__")
-            if (eqFn is PyFunction) {
-                return PythonStdlib.isTruthy(runBlocking { callCallable(PyBoundMethod(left, eqFn), listOf(right), emptyMap(), 0) })
+            val instEq = left.fields["__eq__"]
+            val clsEq = lookupClassMember(left.pyClass, "__eq__")
+            when {
+                instEq is PyFunction -> return PythonStdlib.isTruthy(runBlocking { callCallable(PyBoundMethod(left, instEq), listOf(right), emptyMap(), 0) })
+                instEq is PyBuiltin -> return PythonStdlib.isTruthy(runBlocking { instEq.invoke(listOf(right), emptyMap()) })
+                clsEq is PyFunction -> return PythonStdlib.isTruthy(runBlocking { callCallable(PyBoundMethod(left, clsEq), listOf(right), emptyMap(), 0) })
+                clsEq is PyBuiltin -> return PythonStdlib.isTruthy(runBlocking { clsEq.invoke(if (clsEq.isStatic) listOf(right) else listOf(left, right), emptyMap()) })
+            }
+        }
+        if (right is PyInstance) {
+            val instEq = right.fields["__eq__"]
+            val clsEq = lookupClassMember(right.pyClass, "__eq__")
+            when {
+                instEq is PyFunction -> return PythonStdlib.isTruthy(runBlocking { callCallable(PyBoundMethod(right, instEq), listOf(left), emptyMap(), 0) })
+                instEq is PyBuiltin -> return PythonStdlib.isTruthy(runBlocking { instEq.invoke(listOf(left), emptyMap()) })
+                clsEq is PyFunction -> return PythonStdlib.isTruthy(runBlocking { callCallable(PyBoundMethod(right, clsEq), listOf(left), emptyMap(), 0) })
+                clsEq is PyBuiltin -> return PythonStdlib.isTruthy(runBlocking { clsEq.invoke(if (clsEq.isStatic) listOf(left) else listOf(right, left), emptyMap()) })
             }
         }
         if (left is Number && right is Number) return left.toDouble() == right.toDouble()
@@ -2360,11 +2501,13 @@ class PythonInterpreter(
                 else -> null
             }
             if (dunderName != null) {
-                val fn = left.fields[dunderName] ?: lookupClassMember(left.pyClass, dunderName)
-                if (fn is PyFunction) {
-                    return runBlocking { callCallable(PyBoundMethod(left, fn), listOf(right), emptyMap(), line) }
-                } else if (fn is PyBuiltin) {
-                    return runBlocking { fn.invoke(listOf(right), emptyMap()) }
+                val instFn = left.fields[dunderName]
+                val clsFn = lookupClassMember(left.pyClass, dunderName)
+                when {
+                    instFn is PyFunction -> return runBlocking { callCallable(PyBoundMethod(left, instFn), listOf(right), emptyMap(), line) }
+                    instFn is PyBuiltin -> return runBlocking { instFn.invoke(listOf(right), emptyMap()) }
+                    clsFn is PyFunction -> return runBlocking { callCallable(PyBoundMethod(left, clsFn), listOf(right), emptyMap(), line) }
+                    clsFn is PyBuiltin -> return runBlocking { clsFn.invoke(if (clsFn.isStatic) listOf(right) else listOf(left, right), emptyMap()) }
                 }
             }
         }
@@ -2379,9 +2522,13 @@ class PythonInterpreter(
                 else -> null
             }
             if (rdunder != null) {
-                val fn = right.fields[rdunder] ?: lookupClassMember(right.pyClass, rdunder)
-                if (fn is PyFunction) {
-                    return runBlocking { callCallable(PyBoundMethod(right, fn), listOf(left), emptyMap(), line) }
+                val instFn = right.fields[rdunder]
+                val clsFn = lookupClassMember(right.pyClass, rdunder)
+                when {
+                    instFn is PyFunction -> return runBlocking { callCallable(PyBoundMethod(right, instFn), listOf(left), emptyMap(), line) }
+                    instFn is PyBuiltin -> return runBlocking { instFn.invoke(listOf(left), emptyMap()) }
+                    clsFn is PyFunction -> return runBlocking { callCallable(PyBoundMethod(right, clsFn), listOf(left), emptyMap(), line) }
+                    clsFn is PyBuiltin -> return runBlocking { clsFn.invoke(if (clsFn.isStatic) listOf(left) else listOf(right, left), emptyMap()) }
                 }
             }
         }

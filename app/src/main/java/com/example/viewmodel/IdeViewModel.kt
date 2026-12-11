@@ -43,6 +43,8 @@ import com.example.update.AppVersion
 import com.example.update.GitHubUpdateChecker
 import com.example.update.UpdateCheckResult
 import com.example.update.UpdateCheckService
+import com.example.workspace.ImportResult
+import com.example.workspace.ProjectSummary
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -62,6 +64,7 @@ data class IdeUiState(
     val isInitialized: Boolean = false,
     val runtimeBanner: String = "Initializing Python 3.13.2...",
     val localProjects: List<String> = emptyList(),
+    val projectSummaries: List<ProjectSummary> = emptyList(),
     val activeProjectName: String = "pyslate_starter",
     val activeProjectDir: File? = null,
     val isSafWorkspace: Boolean = false,
@@ -187,7 +190,8 @@ class IdeViewModel(
                 val (banner, envs) = runtimeManager.bootstrapRuntime()
                 settingsStore.markRuntimeBootstrapped()
                 val projectDir = workspaceRepo.ensureStarterProject()
-                val projectNames = workspaceRepo.listLocalProjects().map { it.name }
+                val summaries = workspaceRepo.listProjectSummaries()
+                val projectNames = summaries.map { it.name }
                 val tree = workspaceRepo.buildLocalTree(projectDir)
                 val git = gitManager.loadState(projectDir)
                 val savedSettings = settingsStore.settingsFlow.first()
@@ -224,6 +228,7 @@ class IdeViewModel(
                         isInitialized = true,
                         runtimeBanner = banner,
                         localProjects = projectNames,
+                        projectSummaries = summaries,
                         activeProjectName = projectDir.name,
                         activeProjectDir = projectDir,
                         fileTree = tree,
@@ -868,6 +873,24 @@ class IdeViewModel(
             return
         }
         val dir = state.activeProjectDir ?: return
+        if (templateId == "pygame_boids") {
+            viewModelScope.launch {
+                val (node, _) = workspaceRepo.createPygameBoidsStarter(dir)
+                val tree = workspaceRepo.buildLocalTree(dir)
+                val summaries = workspaceRepo.listProjectSummaries()
+                _uiState.update {
+                    it.copy(
+                        fileTree = tree,
+                        projectSummaries = summaries,
+                        localProjects = summaries.map { s -> s.name },
+                        snackbarMessage = "Created Pygame Boids demo + textures/ assets"
+                    )
+                }
+                openFileNode(node)
+                refreshGitStatus()
+            }
+            return
+        }
         val (baseName, code) = when (templateId) {
             "pygame_demo" -> "pygame_bounce.py" to """
                 |import pygame
@@ -1064,25 +1087,277 @@ class IdeViewModel(
     fun switchOrCreateProject(name: String) {
         viewModelScope.launch {
             val dir = workspaceRepo.createLocalProject(name)
-            val projects = workspaceRepo.listLocalProjects().map { it.name }
-            val tree = workspaceRepo.buildLocalTree(dir)
-            val git = gitManager.loadState(dir)
-            _uiState.update {
-                it.copy(
-                    localProjects = projects,
-                    activeProjectName = dir.name,
-                    activeProjectDir = dir,
-                    isSafWorkspace = false,
-                    safTreeUriString = null,
-                    fileTree = tree,
-                    openTabs = emptyList(),
-                    activeTabIndex = 0,
-                    gitState = git,
-                    snackbarMessage = "Switched to ${dir.name}"
-                )
+            switchToProjectDir(dir, "Switched to ${dir.name}")
+        }
+    }
+
+    private suspend fun switchToProjectDir(
+        dir: File,
+        bannerMessage: String,
+        preferredEntry: WorkspaceFileNode? = null
+    ) {
+        val summaries = workspaceRepo.listProjectSummaries()
+        val projects = summaries.map { it.name }
+        val tree = workspaceRepo.buildLocalTree(dir)
+        val git = gitManager.loadState(dir)
+        _uiState.update {
+            it.copy(
+                localProjects = projects,
+                projectSummaries = summaries,
+                activeProjectName = dir.name,
+                activeProjectDir = dir,
+                isSafWorkspace = false,
+                safTreeUriString = null,
+                fileTree = tree,
+                openTabs = emptyList(),
+                activeTabIndex = 0,
+                gitState = git,
+                snackbarMessage = bannerMessage
+            )
+        }
+        val entry = preferredEntry ?: pickTreeEntryNode(tree)
+        entry?.let { openFileNode(it) }
+        resetReplInterpreter(dir, _uiState.value.activeEnv?.packages?.map { it.name }?.toSet() ?: emptySet())
+    }
+
+    private fun pickTreeEntryNode(nodes: List<WorkspaceFileNode>): WorkspaceFileNode? {
+        val allFiles = mutableListOf<WorkspaceFileNode>()
+        fun collect(list: List<WorkspaceFileNode>) {
+            for (n in list) {
+                if (n.isDirectory) collect(n.children) else allFiles.add(n)
             }
-            tree.firstOrNull { !it.isDirectory }?.let { openFileNode(it) }
-            resetReplInterpreter(dir, _uiState.value.activeEnv?.packages?.map { it.name }?.toSet() ?: emptySet())
+        }
+        collect(nodes)
+        return allFiles.firstOrNull { it.relativePath == "main.py" }
+            ?: allFiles.firstOrNull { it.relativePath == "app.py" }
+            ?: allFiles.firstOrNull { it.name.endsWith(".py", ignoreCase = true) }
+            ?: allFiles.firstOrNull()
+    }
+
+    fun renameProject(oldName: String, newName: String) {
+        viewModelScope.launch {
+            val renamedDir = workspaceRepo.renameLocalProject(oldName, newName)
+            if (renamedDir == null) {
+                _uiState.update { it.copy(snackbarMessage = "Could not rename project (name empty or already exists)") }
+                return@launch
+            }
+            val summaries = workspaceRepo.listProjectSummaries()
+            val wasActive = _uiState.value.activeProjectName == oldName && !_uiState.value.isSafWorkspace
+            if (wasActive) {
+                switchToProjectDir(renamedDir, "Renamed project to ${renamedDir.name}")
+            } else {
+                _uiState.update {
+                    it.copy(
+                        localProjects = summaries.map { s -> s.name },
+                        projectSummaries = summaries,
+                        snackbarMessage = "Renamed $oldName to ${renamedDir.name}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteProject(name: String) {
+        viewModelScope.launch {
+            val deleted = workspaceRepo.deleteLocalProject(name)
+            if (!deleted) {
+                _uiState.update { it.copy(snackbarMessage = "Cannot delete the only remaining workspace") }
+                return@launch
+            }
+            val summaries = workspaceRepo.listProjectSummaries()
+            val wasActive = _uiState.value.activeProjectName == name && !_uiState.value.isSafWorkspace
+            if (wasActive) {
+                val nextDir = summaries.firstOrNull()?.let { File(it.path) } ?: workspaceRepo.ensureStarterProject()
+                switchToProjectDir(nextDir, "Deleted $name · switched to ${nextDir.name}")
+            } else {
+                _uiState.update {
+                    it.copy(
+                        localProjects = summaries.map { s -> s.name },
+                        projectSummaries = summaries,
+                        snackbarMessage = "Deleted workspace $name"
+                    )
+                }
+            }
+        }
+    }
+
+    fun importSafFiles(uris: List<Uri>, targetRelativeDir: String = "") {
+        if (uris.isEmpty()) return
+        val state = _uiState.value
+        val dir = state.activeProjectDir ?: return
+        if (state.isSafWorkspace) {
+            _uiState.update { it.copy(snackbarMessage = "Switch to a local workspace to import files into it") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                workspaceRepo.importSafDocuments(dir, uris, targetRelativeDir)
+            }.onSuccess { result ->
+                refreshAfterImport(dir, result, "files")
+            }.onFailure { e ->
+                _uiState.update { it.copy(snackbarMessage = "Import failed: ${e.message ?: "unreadable files"}") }
+            }
+        }
+    }
+
+    fun importSafFolder(treeUri: Uri, targetRelativeDir: String = "") {
+        val state = _uiState.value
+        val dir = state.activeProjectDir ?: return
+        if (state.isSafWorkspace) {
+            _uiState.update { it.copy(snackbarMessage = "Switch to a local workspace to import folders into it") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                workspaceRepo.importSafFolder(dir, treeUri, targetRelativeDir, preserveRootFolderName = true)
+            }.onSuccess { result ->
+                refreshAfterImport(dir, result, "folder")
+            }.onFailure { e ->
+                _uiState.update { it.copy(snackbarMessage = "Folder import failed: ${e.message ?: "permission error"}") }
+            }
+        }
+    }
+
+    fun importSafFolderAsProject(treeUri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                workspaceRepo.importSafFolderAsNewProject(treeUri)
+            }.onSuccess { (projectDir, result) ->
+                val warnNote = if (result.warnings.isNotEmpty()) " (${result.warnings.size} skipped)" else ""
+                switchToProjectDir(
+                    dir = projectDir,
+                    bannerMessage = "Imported project '${projectDir.name}' (${result.importedFiles} files)$warnNote",
+                    preferredEntry = result.firstEntryFile
+                )
+            }.onFailure { e ->
+                _uiState.update { it.copy(snackbarMessage = "Project import failed: ${e.message ?: "error"}") }
+            }
+        }
+    }
+
+    fun importSafZip(zipUri: Uri, asNewProject: Boolean, targetRelativeDir: String = "") {
+        val state = _uiState.value
+        if (!asNewProject && state.isSafWorkspace) {
+            _uiState.update { it.copy(snackbarMessage = "Switch to a local workspace or import ZIP as a new project") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                workspaceRepo.importZipUri(
+                    targetDir = if (asNewProject) null else state.activeProjectDir,
+                    zipUri = zipUri,
+                    asNewProject = asNewProject,
+                    targetSubdir = targetRelativeDir
+                )
+            }.onSuccess { (projectDir, result) ->
+                if (asNewProject) {
+                    switchToProjectDir(
+                        dir = projectDir,
+                        bannerMessage = "Imported ZIP '${projectDir.name}' (${result.importedFiles} files)",
+                        preferredEntry = result.firstEntryFile
+                    )
+                } else {
+                    refreshAfterImport(projectDir, result, "ZIP")
+                }
+            }.onFailure { e ->
+                _uiState.update { it.copy(snackbarMessage = "ZIP import failed: ${e.message ?: "invalid archive"}") }
+            }
+        }
+    }
+
+    fun importDeviceFileOrFolder(source: File, asNewProject: Boolean = false, targetRelativeDir: String = "") {
+        val state = _uiState.value
+        if (!asNewProject && state.isSafWorkspace) {
+            _uiState.update { it.copy(snackbarMessage = "Switch to a local workspace or import as a new project") }
+            return
+        }
+        viewModelScope.launch {
+            if (asNewProject && source.isDirectory) {
+                runCatching {
+                    workspaceRepo.importDeviceDirectoryAsNewProject(source)
+                }.onSuccess { (projectDir, result) ->
+                    _uiState.update { it.copy(showDeviceExplorer = false) }
+                    switchToProjectDir(
+                        dir = projectDir,
+                        bannerMessage = "Imported '${projectDir.name}' (${result.importedFiles} files)",
+                        preferredEntry = result.firstEntryFile
+                    )
+                }.onFailure { e ->
+                    _uiState.update { it.copy(snackbarMessage = "Import failed: ${e.message ?: "error"}") }
+                }
+            } else {
+                val dir = state.activeProjectDir ?: return@launch
+                runCatching {
+                    workspaceRepo.importDeviceEntry(dir, source, targetRelativeDir, preserveFolderName = true)
+                }.onSuccess { result ->
+                    refreshAfterImport(dir, result, if (source.isDirectory) "folder" else source.name)
+                }.onFailure { e ->
+                    _uiState.update { it.copy(snackbarMessage = "Import failed: ${e.message ?: "permission denied"}") }
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshAfterImport(dir: File, result: ImportResult, label: String) {
+        val tree = workspaceRepo.buildLocalTree(dir)
+        val summaries = workspaceRepo.listProjectSummaries()
+        val msg = buildString {
+            append("Imported ${result.importedFiles} file(s)")
+            if (result.createdFolders > 0) append(" & ${result.createdFolders} folder(s)")
+            append(" ($label)")
+            if (result.warnings.isNotEmpty()) append(" · ${result.warnings.size} warning(s)")
+        }
+        _uiState.update {
+            it.copy(
+                fileTree = tree,
+                projectSummaries = summaries,
+                localProjects = summaries.map { s -> s.name },
+                snackbarMessage = msg
+            )
+        }
+        result.firstEntryFile?.let { entry ->
+            val ext = entry.name.substringAfterLast('.', "").lowercase()
+            if (ext !in setOf("png", "jpg", "jpeg", "webp", "bmp", "gif")) {
+                openFileNode(entry)
+            }
+        }
+        refreshGitStatus()
+    }
+
+    fun runFileNode(node: WorkspaceFileNode) {
+        if (node.isDirectory) return
+        viewModelScope.launch {
+            val existingIdx = _uiState.value.openTabs.indexOfFirst { it.relativePath == node.relativePath }
+            if (existingIdx != -1) {
+                selectTab(existingIdx)
+            } else {
+                val content = workspaceRepo.readFile(node)
+                val tab = EditorTab(
+                    id = node.relativePath,
+                    name = node.name,
+                    relativePath = node.relativePath,
+                    absolutePath = node.absolutePath,
+                    safUriString = node.safUriString,
+                    content = content,
+                    savedContent = content
+                )
+                _uiState.update { state ->
+                    val updated = state.openTabs + tab
+                    val diags = if (state.settings.realTimeLinting) {
+                        PythonDiagnosticsEngine.lintPython(tab.relativePath, tab.content, isExtensionEnabled("ruff-lint"))
+                    } else emptyList()
+                    val autoImps = if (tab.name.endsWith(".py", true)) {
+                        PythonDiagnosticsEngine.detectMissingAutoImports(tab.content)
+                    } else emptyList()
+                    state.copy(
+                        openTabs = updated,
+                        activeTabIndex = updated.lastIndex,
+                        diagnostics = diags,
+                        missingAutoImports = autoImps
+                    )
+                }
+            }
+            runActiveScript(debug = false, background = false)
         }
     }
 
@@ -1575,12 +1850,14 @@ class IdeViewModel(
             _uiState.update { it.copy(gitState = it.gitState.copy(isBusy = true)) }
             val res = gitManager.cloneRepository(workspaceRepo.workspacesRoot, remoteUrl, folderName, _uiState.value.gitToken)
             res.onSuccess { clonedDir ->
-                val projects = workspaceRepo.listLocalProjects().map { it.name }
+                val summaries = workspaceRepo.listProjectSummaries()
+                val projects = summaries.map { it.name }
                 val tree = workspaceRepo.buildLocalTree(clonedDir)
                 val git = gitManager.loadState(clonedDir)
                 _uiState.update {
                     it.copy(
                         localProjects = projects,
+                        projectSummaries = summaries,
                         activeProjectName = clonedDir.name,
                         activeProjectDir = clonedDir,
                         isSafWorkspace = false,

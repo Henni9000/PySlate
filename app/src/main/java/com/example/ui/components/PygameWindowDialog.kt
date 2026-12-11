@@ -142,12 +142,23 @@ fun PygameWindowDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(accent)
-                            )
+                            if (frameState.iconBitmap != null && !frameState.iconBitmap.isRecycled) {
+                                Image(
+                                    bitmap = frameState.iconBitmap.asImageBitmap(),
+                                    contentDescription = "Window icon",
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(RoundedCornerShape(4.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(accent)
+                                )
+                            }
                             Text(
                                 text = frameState.title,
                                 style = MaterialTheme.typography.titleSmall,

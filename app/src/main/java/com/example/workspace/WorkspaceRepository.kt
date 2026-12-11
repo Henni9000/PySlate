@@ -1,13 +1,40 @@
 package com.example.workspace
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import androidx.core.net.toUri
 import com.example.model.SearchMatch
 import com.example.model.WorkspaceFileNode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.util.zip.ZipInputStream
+
+data class ProjectSummary(
+    val name: String,
+    val path: String,
+    val fileCount: Int,
+    val folderCount: Int,
+    val entryScript: String?,
+    val lastModified: Long
+)
+
+data class ImportResult(
+    val importedFiles: Int,
+    val createdFolders: Int,
+    val firstEntryFile: WorkspaceFileNode? = null,
+    val warnings: List<String> = emptyList()
+)
 
 class WorkspaceRepository(private val context: Context) {
 
@@ -50,7 +77,7 @@ class WorkspaceRepository(private val context: Context) {
                 |# PySlate Starter Project
                 |
                 |Tap **Run** to execute `main.py`, tap line numbers to set breakpoints for **Debug**,
-                |or open any external project folder via **Open SAF Folder**.
+                |or import files, folders (`textures/`), and ZIP projects from the **Files** sidebar.
                 |
                 """.trimMargin()
             )
@@ -126,25 +153,115 @@ class WorkspaceRepository(private val context: Context) {
                 |
             """.trimMargin()
         }
+
+        fun sanitizeProjectName(raw: String, fallback: String = "project"): String =
+            raw.trim()
+                .replace(Regex("""[^a-zA-Z0-9_\-.]"""), "_")
+                .trim('_')
+                .ifBlank { fallback }
     }
 
     suspend fun listLocalProjects(): List<File> = withContext(Dispatchers.IO) {
-        workspacesRoot.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name.lowercase() } ?: emptyList()
+        workspacesRoot.listFiles()
+            ?.filter { it.isDirectory && it.name != "imported_files" }
+            ?.sortedBy { it.name.lowercase() }
+            ?: emptyList()
     }
 
-    suspend fun createLocalProject(name: String): File = withContext(Dispatchers.IO) {
-        val cleanName = name.trim().replace(Regex("""[^a-zA-Z0-9_\-.]"""), "_").ifBlank { "new_project" }
+    suspend fun listProjectSummaries(): List<ProjectSummary> = withContext(Dispatchers.IO) {
+        listLocalProjects().map { dir ->
+            var files = 0
+            var dirs = 0
+            var latestMod = dir.lastModified()
+            var hasMain = false
+            var hasApp = false
+            var firstPy: String? = null
+
+            dir.walkTopDown()
+                .onEnter { sub ->
+                    sub.name !in setOf("__pycache__", ".git", ".venv", "venv")
+                }
+                .forEach { entry ->
+                    if (entry != dir) {
+                        if (entry.lastModified() > latestMod) {
+                            latestMod = entry.lastModified()
+                        }
+                        if (entry.isDirectory) {
+                            dirs++
+                        } else if (entry.isFile) {
+                            files++
+                            val rel = entry.relativeTo(dir).path.replace('\\', '/')
+                            if (rel == "main.py") hasMain = true
+                            else if (rel == "app.py") hasApp = true
+                            else if (firstPy == null && rel.endsWith(".py", ignoreCase = true)) {
+                                firstPy = rel
+                            }
+                        }
+                    }
+                }
+
+            val entry = when {
+                hasMain -> "main.py"
+                hasApp -> "app.py"
+                else -> firstPy
+            }
+            ProjectSummary(
+                name = dir.name,
+                path = dir.absolutePath,
+                fileCount = files,
+                folderCount = dirs,
+                entryScript = entry,
+                lastModified = latestMod
+            )
+        }
+    }
+
+    suspend fun createLocalProject(name: String, populateStarter: Boolean = true): File = withContext(Dispatchers.IO) {
+        val cleanName = sanitizeProjectName(name, "new_project")
         val dir = File(workspacesRoot, cleanName)
         dir.mkdirs()
-        val main = File(dir, "main.py")
-        if (!main.exists()) {
-            main.writeText("def main():\n    print(\"Hello from $cleanName\")\n\n\nif __name__ == \"__main__\":\n    main()\n")
-        }
-        val reqs = File(dir, "requirements.txt")
-        if (!reqs.exists()) {
-            reqs.writeText("# Add PyPI dependencies here\n")
+        if (populateStarter) {
+            val main = File(dir, "main.py")
+            if (!main.exists()) {
+                main.writeText("def main():\n    print(\"Hello from $cleanName\")\n\n\nif __name__ == \"__main__\":\n    main()\n")
+            }
+            val reqs = File(dir, "requirements.txt")
+            if (!reqs.exists()) {
+                reqs.writeText("# Add PyPI dependencies here\n")
+            }
         }
         dir
+    }
+
+    private fun allocateUniqueProjectDir(desiredName: String): File {
+        val base = sanitizeProjectName(desiredName, "imported_project")
+        var candidate = File(workspacesRoot, base)
+        var index = 2
+        while (candidate.exists()) {
+            candidate = File(workspacesRoot, "${base}_$index")
+            index++
+        }
+        candidate.mkdirs()
+        return candidate
+    }
+
+    suspend fun renameLocalProject(oldName: String, newName: String): File? = withContext(Dispatchers.IO) {
+        val cleanNew = sanitizeProjectName(newName, "")
+        if (cleanNew.isBlank() || cleanNew == "imported_files") return@withContext null
+        val oldDir = File(workspacesRoot, oldName)
+        if (!oldDir.exists() || !oldDir.isDirectory) return@withContext null
+        if (oldName == cleanNew) return@withContext oldDir
+        val newDir = File(workspacesRoot, cleanNew)
+        if (newDir.exists()) return@withContext null
+        if (oldDir.renameTo(newDir)) newDir else null
+    }
+
+    suspend fun deleteLocalProject(name: String): Boolean = withContext(Dispatchers.IO) {
+        val projects = listLocalProjects()
+        if (projects.size <= 1) return@withContext false
+        val target = File(workspacesRoot, name)
+        if (!target.exists() || !target.isDirectory) return@withContext false
+        target.deleteRecursively()
     }
 
     suspend fun buildLocalTree(projectDir: File): List<WorkspaceFileNode> = withContext(Dispatchers.IO) {
@@ -171,6 +288,577 @@ class WorkspaceRepository(private val context: Context) {
             )
         }
     }
+
+    private fun toFileNode(projectDir: File, file: File): WorkspaceFileNode {
+        return WorkspaceFileNode(
+            name = file.name,
+            relativePath = file.relativeTo(projectDir).path.replace('\\', '/'),
+            absolutePath = file.absolutePath,
+            isDirectory = file.isDirectory,
+            sizeBytes = if (file.isFile) file.length() else 0L
+        )
+    }
+
+    private fun resolveSafeTargetDir(projectDir: File, targetSubdir: String): File {
+        val cleanSub = targetSubdir.trim().replace('\\', '/').trim('/')
+        if (cleanSub.isBlank()) {
+            projectDir.mkdirs()
+            return projectDir
+        }
+        val dest = File(projectDir, cleanSub)
+        val canonRoot = projectDir.canonicalFile
+        val canonDest = dest.canonicalFile
+        require(canonDest.path == canonRoot.path || canonDest.path.startsWith(canonRoot.path + File.separator)) {
+            "Unsafe target path"
+        }
+        dest.mkdirs()
+        return dest
+    }
+
+    private fun sanitizeFileSegment(rawName: String, fallback: String = "imported_file"): String {
+        val clean = rawName.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("""[\u0000-\u001F<>:"|?*]"""), "_")
+            .trim()
+        return if (clean.isBlank() || clean == "." || clean == "..") fallback else clean
+    }
+
+    private fun pickPreferredEntry(projectDir: File, importedFiles: List<File>): WorkspaceFileNode? {
+        val main = importedFiles.firstOrNull { it.name == "main.py" }
+            ?: importedFiles.firstOrNull { it.name == "app.py" }
+            ?: importedFiles.firstOrNull { it.name.endsWith(".py", ignoreCase = true) }
+            ?: importedFiles.firstOrNull {
+                val ext = it.extension.lowercase()
+                ext !in setOf("png", "jpg", "jpeg", "webp", "bmp", "gif", "zip")
+            }
+            ?: importedFiles.firstOrNull()
+        return main?.let { toFileNode(projectDir, it) }
+    }
+
+    private fun queryUriDisplayName(uri: Uri): String? {
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
+    private fun queryTreeDocDisplayName(treeUri: Uri, docId: String): String? {
+        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+        return runCatching {
+            context.contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+            ?: treeUri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/')
+                ?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun importSafDocuments(
+        projectDir: File,
+        uris: List<Uri>,
+        targetSubdir: String = ""
+    ): ImportResult = withContext(Dispatchers.IO) {
+        val destDir = resolveSafeTargetDir(projectDir, targetSubdir)
+        val imported = mutableListOf<File>()
+        val warnings = mutableListOf<String>()
+
+        for (uri in uris) {
+            val rawName = queryUriDisplayName(uri)
+                ?: uri.lastPathSegment?.substringAfterLast('/')
+                ?: "file_${System.currentTimeMillis()}"
+            val safeName = sanitizeFileSegment(rawName)
+            val destFile = File(destDir, safeName)
+            val copied = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: error("Unreadable URI stream")
+            }
+            if (copied.isSuccess) {
+                imported.add(destFile)
+            } else {
+                warnings.add("Skipped $safeName: ${copied.exceptionOrNull()?.message ?: "read error"}")
+            }
+        }
+
+        ImportResult(
+            importedFiles = imported.size,
+            createdFolders = 0,
+            firstEntryFile = pickPreferredEntry(projectDir, imported),
+            warnings = warnings
+        )
+    }
+
+    suspend fun importSafFolder(
+        projectDir: File,
+        treeUri: Uri,
+        targetSubdir: String = "",
+        preserveRootFolderName: Boolean = true
+    ): ImportResult = withContext(Dispatchers.IO) {
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val folderName = sanitizeFileSegment(
+            queryTreeDocDisplayName(treeUri, rootDocId) ?: "imported_folder",
+            "imported_folder"
+        )
+        val baseDir = resolveSafeTargetDir(projectDir, targetSubdir)
+        val targetRoot = if (preserveRootFolderName) {
+            File(baseDir, folderName).apply { mkdirs() }
+        } else {
+            baseDir
+        }
+
+        val imported = mutableListOf<File>()
+        var createdDirs = if (preserveRootFolderName) 1 else 0
+        val warnings = mutableListOf<String>()
+
+        fun copyChildren(parentDocId: String, destFolder: File) {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            )
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                while (cursor.moveToNext()) {
+                    val docId = cursor.getString(idIdx) ?: continue
+                    val rawName = cursor.getString(nameIdx) ?: continue
+                    if (rawName in setOf("__pycache__", ".git", "venv", ".venv", ".DS_Store")) continue
+                    val safeName = sanitizeFileSegment(rawName)
+                    val mime = cursor.getString(mimeIdx) ?: ""
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        val sub = File(destFolder, safeName)
+                        if (!sub.exists()) createdDirs++
+                        sub.mkdirs()
+                        copyChildren(docId, sub)
+                    } else {
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        val outFile = File(destFolder, safeName)
+                        val res = runCatching {
+                            context.contentResolver.openInputStream(docUri)?.use { input ->
+                                FileOutputStream(outFile).use { output ->
+                                    input.copyTo(output)
+                                }
+                            } ?: error("Stream unavailable")
+                        }
+                        if (res.isSuccess) {
+                            imported.add(outFile)
+                        } else {
+                            warnings.add("Failed $safeName")
+                        }
+                    }
+                }
+            }
+        }
+
+        copyChildren(rootDocId, targetRoot)
+        ImportResult(
+            importedFiles = imported.size,
+            createdFolders = createdDirs,
+            firstEntryFile = pickPreferredEntry(projectDir, imported),
+            warnings = warnings
+        )
+    }
+
+    suspend fun importSafFolderAsNewProject(treeUri: Uri): Pair<File, ImportResult> = withContext(Dispatchers.IO) {
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rawFolderName = queryTreeDocDisplayName(treeUri, rootDocId) ?: "imported_project"
+        val projectDir = allocateUniqueProjectDir(rawFolderName)
+        val result = importSafFolder(
+            projectDir = projectDir,
+            treeUri = treeUri,
+            targetSubdir = "",
+            preserveRootFolderName = false
+        )
+        projectDir to result
+    }
+
+    suspend fun importZipUri(
+        targetDir: File?,
+        zipUri: Uri,
+        asNewProject: Boolean,
+        targetSubdir: String = ""
+    ): Pair<File, ImportResult> = withContext(Dispatchers.IO) {
+        val rawName = queryUriDisplayName(zipUri) ?: zipUri.lastPathSegment?.substringAfterLast('/') ?: "project.zip"
+        val projectHint = rawName.substringBeforeLast('.').ifBlank { "zip_project" }
+        val bytes = context.contentResolver.openInputStream(zipUri)?.use { it.readBytes() }
+            ?: throw IllegalStateException("Unable to open ZIP archive")
+        val destBase = targetDir ?: workspacesRoot
+        importZipBytes(destBase, bytes, projectHint, asNewProject, targetSubdir)
+    }
+
+    suspend fun importZipBytes(
+        targetDir: File,
+        zipBytes: ByteArray,
+        projectNameHint: String,
+        asNewProject: Boolean,
+        targetSubdir: String = ""
+    ): Pair<File, ImportResult> = withContext(Dispatchers.IO) {
+        // First scan entry names to see if the ZIP wraps everything in a single root folder (like GitHub repo zips)
+        val entryNames = mutableListOf<String>()
+        ZipInputStream(zipBytes.inputStream()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                val norm = entry.name.replace('\\', '/').trimStart('/')
+                val isTraversal = norm.split('/').any { it == ".." }
+                if (norm.isNotBlank() && !norm.startsWith("__MACOSX/") && !isTraversal) {
+                    entryNames.add(norm)
+                }
+                zis.closeEntry()
+            }
+        }
+        val topSegments = entryNames.mapNotNull { name ->
+            val seg = name.substringBefore('/')
+            seg.takeIf { it.isNotBlank() }
+        }.toSet()
+        val stripPrefix: String? = if (asNewProject && topSegments.size == 1 && entryNames.any { '/' in it }) {
+            topSegments.first() + "/"
+        } else null
+
+        val destProjectDir = if (asNewProject) {
+            val chosenName = stripPrefix?.removeSuffix("/") ?: projectNameHint
+            allocateUniqueProjectDir(chosenName)
+        } else {
+            targetDir.apply { mkdirs() }
+        }
+        val destFolder = if (asNewProject) destProjectDir else resolveSafeTargetDir(destProjectDir, targetSubdir)
+        val canonDest = destFolder.canonicalFile
+
+        val imported = mutableListOf<File>()
+        val createdFolders = mutableSetOf<String>()
+        val warnings = mutableListOf<String>()
+
+        ZipInputStream(zipBytes.inputStream()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                var relName = entry.name.replace('\\', '/').trimStart('/')
+                if (stripPrefix != null && relName.startsWith(stripPrefix)) {
+                    relName = relName.removePrefix(stripPrefix)
+                }
+                relName = relName.trimEnd('/')
+                if (relName.isBlank() ||
+                    relName.startsWith("__MACOSX") ||
+                    relName.contains("__pycache__") ||
+                    relName.startsWith(".git/") ||
+                    relName == ".git"
+                ) {
+                    zis.closeEntry()
+                    continue
+                }
+
+                val outTarget = File(destFolder, relName)
+                val canonOut = runCatching { outTarget.canonicalFile }.getOrNull()
+                if (canonOut == null ||
+                    (canonOut.path != canonDest.path && !canonOut.path.startsWith(canonDest.path + File.separator))
+                ) {
+                    warnings.add("Blocked unsafe ZIP path: ${entry.name}")
+                    zis.closeEntry()
+                    continue
+                }
+
+                if (entry.isDirectory) {
+                    if (outTarget.mkdirs()) createdFolders.add(outTarget.absolutePath)
+                } else {
+                    outTarget.parentFile?.let { parent ->
+                        if (parent.mkdirs()) createdFolders.add(parent.absolutePath)
+                    }
+                    FileOutputStream(outTarget).use { fos ->
+                        zis.copyTo(fos)
+                    }
+                    imported.add(outTarget)
+                }
+                zis.closeEntry()
+            }
+        }
+
+        destProjectDir to ImportResult(
+            importedFiles = imported.size,
+            createdFolders = createdFolders.size,
+            firstEntryFile = pickPreferredEntry(destProjectDir, imported),
+            warnings = warnings
+        )
+    }
+
+    suspend fun importDeviceEntry(
+        projectDir: File,
+        source: File,
+        targetSubdir: String = "",
+        preserveFolderName: Boolean = true
+    ): ImportResult = withContext(Dispatchers.IO) {
+        if (!source.exists()) {
+            return@withContext ImportResult(0, 0, null, listOf("Source does not exist: ${source.name}"))
+        }
+        val destFolder = resolveSafeTargetDir(projectDir, targetSubdir)
+        val imported = mutableListOf<File>()
+        var foldersCreated = 0
+        val warnings = mutableListOf<String>()
+
+        if (source.isFile) {
+            val outFile = File(destFolder, sanitizeFileSegment(source.name))
+            if (source.canonicalFile != outFile.canonicalFile) {
+                source.copyTo(outFile, overwrite = true)
+            }
+            imported.add(outFile)
+        } else if (source.isDirectory) {
+            val targetRoot = if (preserveFolderName) {
+                File(destFolder, sanitizeFileSegment(source.name, "folder")).apply {
+                    if (!exists()) foldersCreated++
+                    mkdirs()
+                }
+            } else {
+                destFolder
+            }
+            if (source.canonicalFile == targetRoot.canonicalFile) {
+                return@withContext ImportResult(0, 0, null, listOf("Source and destination are identical"))
+            }
+            fun copyDir(srcDir: File, dstDir: File) {
+                val children = srcDir.listFiles() ?: return
+                for (child in children) {
+                    if (child.name in setOf("__pycache__", ".git", ".venv", "venv")) continue
+                    val out = File(dstDir, sanitizeFileSegment(child.name))
+                    if (child.isDirectory) {
+                        if (!out.exists()) foldersCreated++
+                        out.mkdirs()
+                        copyDir(child, out)
+                    } else if (child.isFile) {
+                        runCatching { child.copyTo(out, overwrite = true) }
+                            .onSuccess { imported.add(out) }
+                            .onFailure { warnings.add("Skipped ${child.name}: ${it.message}") }
+                    }
+                }
+            }
+            copyDir(source, targetRoot)
+        }
+
+        ImportResult(
+            importedFiles = imported.size,
+            createdFolders = foldersCreated,
+            firstEntryFile = pickPreferredEntry(projectDir, imported),
+            warnings = warnings
+        )
+    }
+
+    suspend fun importDeviceDirectoryAsNewProject(sourceDir: File): Pair<File, ImportResult> = withContext(Dispatchers.IO) {
+        val projectDir = allocateUniqueProjectDir(sourceDir.name)
+        val result = importDeviceEntry(
+            projectDir = projectDir,
+            source = sourceDir,
+            targetSubdir = "",
+            preserveFolderName = false
+        )
+        projectDir to result
+    }
+
+    suspend fun createPygameBoidsStarter(projectDir: File): Pair<WorkspaceFileNode, ImportResult> =
+        withContext(Dispatchers.IO) {
+            projectDir.mkdirs()
+            val texturesDir = File(projectDir, "textures").apply { mkdirs() }
+            val boidPng = File(texturesDir, "boid.png")
+            val iconPng = File(texturesDir, "icon.png")
+
+            // Generate crisp transparent directional boid sprite (36x36) angled at +45 deg to match `angle - 45`
+            if (!boidPng.exists()) {
+                val bmp = Bitmap.createBitmap(36, 36, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(255, 224, 242, 254)
+                    style = Paint.Style.FILL
+                }
+                val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(255, 56, 189, 248)
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2.2f
+                }
+                val arrow = Path().apply {
+                    moveTo(30f, 6f)
+                    lineTo(14f, 29f)
+                    lineTo(15f, 20f)
+                    lineTo(6f, 21f)
+                    close()
+                }
+                canvas.drawPath(arrow, fill)
+                canvas.drawPath(arrow, stroke)
+                FileOutputStream(boidPng).use { fos ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                }
+                bmp.recycle()
+            }
+
+            if (!iconPng.exists()) {
+                val bmp = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#4b6584")
+                    style = Paint.Style.FILL
+                }
+                val fg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    style = Paint.Style.FILL
+                }
+                canvas.drawCircle(24f, 24f, 22f, bg)
+                val tri = Path().apply {
+                    moveTo(24f, 10f)
+                    lineTo(35f, 34f)
+                    lineTo(24f, 28f)
+                    lineTo(13f, 34f)
+                    close()
+                }
+                canvas.drawPath(tri, fg)
+                FileOutputStream(iconPng).use { fos ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                }
+                bmp.recycle()
+            }
+
+            val targetScriptName = if (!File(projectDir, "main.py").exists()) "main.py" else {
+                var idx = 1
+                var candidate = "boids_sim.py"
+                while (File(projectDir, candidate).exists()) {
+                    candidate = "boids_sim_${idx++}.py"
+                }
+                candidate
+            }
+
+            val scriptCode = """
+                |import math
+                |import pygame
+                |import pygame.gfxdraw
+                |from os.path import join
+                |from random import randint
+                |
+                |class Boid(pygame.sprite.Sprite):
+                |    def __init__(self, groups):
+                |        super().__init__(groups)
+                |        self.surf = pygame.image.load(join("textures", "boid.png")).convert_alpha()
+                |        self.rect = self.surf.get_frect(center=(randint(0, screen_width), randint(0, screen_height)))
+                |        self.angle = randint(0, 360)
+                |        self.acceleration = pygame.math.Vector2(math.sin(math.radians(self.angle)), math.cos(math.radians(self.angle)))
+                |        self.velocity = pygame.math.Vector2()
+                |        self.separation = pygame.math.Vector2()
+                |        self.alignment = pygame.math.Vector2()
+                |        self.cohesion = pygame.math.Vector2()
+                |        self.guidance = pygame.math.Vector2()
+                |        self.max_speed = 10
+                |        self.turning_speed = 0.7
+                |        self.view_distance = 55
+                |        self.wrapscreen = True
+                |
+                |    def update(self, delta_time):
+                |        index_counter = 0
+                |        average_position = pygame.math.Vector2(0)
+                |        average_velocity = pygame.math.Vector2(0)
+                |        average_distance = pygame.math.Vector2(0)
+                |        for boid in all_sprites:
+                |            distance = pygame.math.Vector2.distance_to(pygame.math.Vector2(self.rect.x, self.rect.y), (boid.rect.x, boid.rect.y))
+                |            if distance <= self.view_distance and boid != self and distance != 0:
+                |                index_counter += 1
+                |                average_position += boid.rect.center
+                |                average_velocity += boid.velocity
+                |                average_distance += pygame.math.Vector2(boid.rect.x - self.rect.x, boid.rect.y - self.rect.y) / -distance
+                |            if index_counter != 0 and distance != 0:
+                |                self.cohesion = (average_position / index_counter) - self.rect.center
+                |                self.alignment = (average_velocity / index_counter) - self.velocity
+                |                self.separation = average_distance / index_counter
+                |            if self.cohesion != (0, 0) and self.alignment != (0, 0) and self.separation != (0, 0) and distance != 0:
+                |                self.cohesion.clamp_magnitude_ip(self.turning_speed)
+                |                self.alignment.clamp_magnitude_ip(self.turning_speed)
+                |
+                |        if debug_draw:
+                |            pygame.gfxdraw.circle(screen, int(self.rect.center[0]), int(self.rect.center[1]), self.view_distance, (255, 0, 0))
+                |
+                |        if mouse_guidance:
+                |            self.guidance = pygame.math.Vector2(pygame.mouse.get_pos()[0] - self.rect.x, pygame.mouse.get_pos()[1] - self.rect.y)
+                |            self.guidance.clamp_magnitude_ip(self.turning_speed * 4)
+                |            self.alignment = pygame.math.Vector2(0)
+                |            self.cohesion = pygame.math.Vector2(0)
+                |            self.separation = pygame.math.Vector2(0)
+                |        else:
+                |            self.guidance = pygame.math.Vector2(0)
+                |
+                |        self.acceleration += (self.separation + self.alignment + self.cohesion) / 3 + self.velocity + self.guidance
+                |        self.acceleration.clamp_magnitude_ip(self.max_speed)
+                |        self.velocity += self.acceleration
+                |        self.velocity.clamp_magnitude_ip(self.max_speed)
+                |
+                |        self.rect.center += self.velocity * 25 * delta_time
+                |        self.angle = math.degrees(math.atan2(-self.velocity.x, -self.velocity.y))
+                |        self.image = pygame.transform.rotozoom(self.surf, self.angle - 45, 1)
+                |
+                |        if self.wrapscreen:
+                |            if self.rect.x > screen_width:
+                |                self.rect.x -= screen_width
+                |            elif self.rect.x < 0:
+                |                self.rect.x += screen_width
+                |            if self.rect.y > screen_height:
+                |                self.rect.y -= screen_height
+                |            elif self.rect.y < 0:
+                |                self.rect.y += screen_height
+                |
+                |pygame.init()
+                |screen_width, screen_height = 960, 540
+                |screen = pygame.display.set_mode((screen_width, screen_height), pygame.RESIZABLE)
+                |debug_draw = False
+                |mouse_guidance = False
+                |font = pygame.font.Font(None, 25)
+                |pygame.display.set_caption("Boids Simulation")
+                |pygame.display.set_icon(pygame.image.load(join("textures", "icon.png")).convert_alpha())
+                |clock = pygame.time.Clock()
+                |framerate = pygame.display.get_current_refresh_rate()
+                |running = True
+                |
+                |all_sprites = pygame.sprite.Group()
+                |for _ in range(32):
+                |    Boid(all_sprites)
+                |
+                |while running:
+                |    delta_time = clock.tick(framerate) / 1000
+                |    for event in pygame.event.get():
+                |        if event.type == pygame.QUIT:
+                |            running = False
+                |        if event.type == pygame.VIDEORESIZE:
+                |            screen_width = event.w
+                |            screen_height = event.h
+                |            screen = pygame.display.set_mode((screen_width, screen_height), pygame.RESIZABLE)
+                |        if event.type == pygame.KEYDOWN and event.key == pygame.K_SPACE:
+                |            debug_draw = not debug_draw
+                |        if pygame.mouse.get_pressed()[0]:
+                |            mouse_guidance = True
+                |        else:
+                |            mouse_guidance = False
+                |
+                |    debug_fps_surf = font.render("FPS: " + str(round(clock.get_fps(), 0)), True, "magenta")
+                |    background_color = pygame.Color.from_hex("#4b6584")
+                |    screen.fill(background_color)
+                |    all_sprites.update(delta_time)
+                |    all_sprites.draw(screen)
+                |    if debug_draw:
+                |        screen.blit(debug_fps_surf, (8, 8))
+                |    pygame.display.update()
+                |
+                |pygame.quit()
+                |
+            """.trimMargin()
+
+            val scriptFile = File(projectDir, targetScriptName)
+            scriptFile.writeText(scriptCode)
+            val node = toFileNode(projectDir, scriptFile)
+            node to ImportResult(importedFiles = 3, createdFolders = 1, firstEntryFile = node)
+        }
 
     suspend fun readFile(node: WorkspaceFileNode): String = withContext(Dispatchers.IO) {
         if (node.isSafUri && node.safUriString != null) {
@@ -240,33 +928,33 @@ class WorkspaceRepository(private val context: Context) {
     }
 
     suspend fun listSafTree(treeUri: Uri): List<WorkspaceFileNode> = withContext(Dispatchers.IO) {
-        val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+        val docId = DocumentsContract.getTreeDocumentId(treeUri)
         querySafChildren(treeUri, docId, "")
     }
 
     private fun querySafChildren(treeUri: Uri, parentDocId: String, prefix: String): List<WorkspaceFileNode> {
-        val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val nodes = mutableListOf<WorkspaceFileNode>()
         val projection = arrayOf(
-            android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
-            android.provider.DocumentsContract.Document.COLUMN_SIZE
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE
         )
         context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-            val idIdx = cursor.getColumnIndexOrThrow(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val nameIdx = cursor.getColumnIndexOrThrow(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            val mimeIdx = cursor.getColumnIndexOrThrow(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
-            val sizeIdx = cursor.getColumnIndexOrThrow(android.provider.DocumentsContract.Document.COLUMN_SIZE)
+            val idIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
             while (cursor.moveToNext()) {
                 val docId = cursor.getString(idIdx)
                 val name = cursor.getString(nameIdx) ?: continue
                 if (name == "__pycache__" || name == ".git" || name == "venv") continue
                 val mime = cursor.getString(mimeIdx) ?: ""
                 val size = cursor.getLong(sizeIdx)
-                val isDir = mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR
+                val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
                 val rel = if (prefix.isEmpty()) name else "$prefix/$name"
-                val docUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                 nodes.add(
                     WorkspaceFileNode(
                         name = name,
