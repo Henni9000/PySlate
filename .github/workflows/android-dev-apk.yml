@@ -287,7 +287,13 @@ jobs:
   publish-release:
     name: Publish GitHub Release APK
     needs: build-dev-apk
-    if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      github.event_name != 'pull_request' && (
+        startsWith(github.ref, 'refs/tags/v') ||
+        github.ref == 'refs/heads/main' ||
+        github.ref == 'refs/heads/master' ||
+        github.event_name == 'workflow_dispatch'
+      )
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -301,9 +307,11 @@ jobs:
       - name: Create or update GitHub Release with APK
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: v${{ needs.build-dev-apk.outputs.version_name }}
           VER_CODE: ${{ needs.build-dev-apk.outputs.version_code }}
           IS_PRE: ${{ needs.build-dev-apk.outputs.is_prerelease }}
+          TARGET_SHA: ${{ github.sha }}
         shell: bash
         run: |
           APK_FILE=$(find release-assets -type f -name '*.apk' | head -n 1)
@@ -311,16 +319,19 @@ jobs:
             echo "Missing APK in downloaded artifact" >&2
             exit 1
           fi
+          NOTES="Pre-1.0 development release ($TAG_NAME, versionCode: $VER_CODE)"
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" "$APK_FILE" --clobber
+            gh release edit "$TAG_NAME" --notes "$NOTES" || true
           else
             PRE_FLAG=""
             if [ "$IS_PRE" = "true" ]; then
               PRE_FLAG="--prerelease"
             fi
             gh release create "$TAG_NAME" "$APK_FILE" \
+              --target "$TARGET_SHA" \
               --title "PySlate $TAG_NAME" \
-              --notes "Pre-1.0 development release ($TAG_NAME, versionCode: $VER_CODE)" \
+              --notes "$NOTES" \
               --generate-notes \
               $PRE_FLAG
           fi
