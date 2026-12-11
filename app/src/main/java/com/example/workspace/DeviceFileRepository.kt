@@ -81,6 +81,9 @@ class DeviceFileRepository(private val context: Context) {
             if (!target.isDirectory) {
                 throw IllegalStateException("Not a directory: $dirPath")
             }
+            if (!target.canRead()) {
+                throw SecurityException("Permission denied or restricted directory: $dirPath")
+            }
             val rawChildren = target.listFiles()
                 ?: throw SecurityException(
                     if (dirPath.startsWith("/storage") && !hasAllFilesAccess()) {

@@ -464,42 +464,40 @@ fun IdeWorkspaceScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                        if (state.isBottomPaneExpanded) {
-                            VerticalDivider(thickness = 0.5.dp, color = SlateBorder)
-                            Box(
-                                modifier = Modifier
-                                    .weight(0.95f)
-                                    .fillMaxHeight()
-                            ) {
-                                BottomToolPane(
-                                    state = state,
-                                    backgroundStatus = bgStatus,
-                                    onSelectTab = viewModel::selectBottomPaneTab,
-                                    onToggleExpanded = viewModel::toggleBottomPaneExpanded,
-                                    onSubmitRepl = viewModel::submitReplCommand,
-                                    onClearTerminal = viewModel::clearTerminal,
-                                    onStopBackground = viewModel::stopBackgroundScript,
-                                    onDebugCommand = viewModel::sendDebugCommand,
-                                    onAddWatch = viewModel::addWatchExpression,
-                                    onJumpToLine = { line, col -> editorBridge.jumpToLine(line, col) },
-                                    onUpdateSearch = viewModel::updateSearchParams,
-                                    onReplaceAll = viewModel::replaceAllInProject,
-                                    onOpenSearchMatch = { match ->
-                                        viewModel.openFileNode(
-                                            WorkspaceFileNode(
-                                                name = match.fileName,
-                                                relativePath = match.relativePath,
-                                                absolutePath = match.absolutePath,
-                                                isDirectory = false,
-                                                isSafUri = match.safUriString != null,
-                                                safUriString = match.safUriString
-                                            ),
-                                            targetLine = match.lineNumber
-                                        )
-                                    },
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
+                        VerticalDivider(thickness = 0.5.dp, color = SlateBorder)
+                        Box(
+                            modifier = Modifier
+                                .weight(if (state.isBottomPaneExpanded) 0.95f else 0.15f)
+                                .fillMaxHeight()
+                        ) {
+                            BottomToolPane(
+                                state = state,
+                                backgroundStatus = bgStatus,
+                                onSelectTab = viewModel::selectBottomPaneTab,
+                                onToggleExpanded = viewModel::toggleBottomPaneExpanded,
+                                onSubmitRepl = viewModel::submitReplCommand,
+                                onClearTerminal = viewModel::clearTerminal,
+                                onStopBackground = viewModel::stopBackgroundScript,
+                                onDebugCommand = viewModel::sendDebugCommand,
+                                onAddWatch = viewModel::addWatchExpression,
+                                onJumpToLine = { line, col -> editorBridge.jumpToLine(line, col) },
+                                onUpdateSearch = viewModel::updateSearchParams,
+                                onReplaceAll = viewModel::replaceAllInProject,
+                                onOpenSearchMatch = { match ->
+                                    viewModel.openFileNode(
+                                        WorkspaceFileNode(
+                                            name = match.fileName,
+                                            relativePath = match.relativePath,
+                                            absolutePath = match.absolutePath,
+                                            isDirectory = false,
+                                            isSafUri = match.safUriString != null,
+                                            safUriString = match.safUriString
+                                        ),
+                                        targetLine = match.lineNumber
+                                    )
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
                     } else {
                         // Phone / Zen vertical layout
