@@ -623,16 +623,9 @@ fun SoraEditorView(
                     setPinLineNumber(true)
                     setText(tab.content)
 
-                    var pendingChangeRunnable: Runnable? = null
-
                     subscribeEvent(ContentChangeEvent::class.java) { event, _ ->
                         if (!bridge.isCallbackSuppressed()) {
-                            val currentText = text.toString()
-                            pendingChangeRunnable?.let { removeCallbacks(it) }
-                            pendingChangeRunnable = Runnable {
-                                latestOnContentChange(currentText)
-                            }
-                            postDelayed(pendingChangeRunnable!!, 40L)
+                            latestOnContentChange(text.toString())
                             if (event.action == ContentChangeEvent.ACTION_INSERT &&
                                 event.changedText.toString() == "."
                             ) {

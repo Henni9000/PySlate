@@ -136,8 +136,8 @@ jobs:
           set +o pipefail
           yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
           (
-            yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "build-tools;35.0.0" "platforms;android-36" \
-              || yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-36" \
+            yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36.1" \
+              || yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36" \
               || true
           )
           set -o pipefail
@@ -200,7 +200,7 @@ jobs:
           -PversionName="${{ steps.version.outputs.name }}"
           -PversionCode="${{ steps.version.outputs.code }}"
           --no-configuration-cache --stacktrace --max-workers=2
-          -Dorg.gradle.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+          -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
       - name: Run unit and Robolectric tests
         env:
@@ -210,7 +210,7 @@ jobs:
           -PversionName="${{ steps.version.outputs.name }}"
           -PversionCode="${{ steps.version.outputs.code }}"
           --no-configuration-cache --stacktrace --max-workers=2
-          -Dorg.gradle.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+          -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
       - name: Package versioned APK artifact
         id: apk
