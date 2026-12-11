@@ -97,26 +97,50 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses and install SDK 36.1 components
+      - name: Set up Android SDK and install API 36.1 components
         shell: bash
         run: |
-          set +o pipefail
-          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -z "$SDK_ROOT" ]; then
+            SDK_ROOT="$HOME/android-sdk"
+          fi
           mkdir -p "$SDK_ROOT/licenses"
-          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee" >> "$SDK_ROOT/licenses/android-sdk-license"
-          printf "\n84831b9409646a918e30573bab4c9c91346d8abd" >> "$SDK_ROOT/licenses/android-sdk-preview-license"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          SDK_MANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDK_MANAGER" ]; then
+          # Pre-seed standard Google Android SDK license hashes
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_ROOT/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_ROOT/licenses/android-sdk-preview-license"
+          printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" > "$SDK_ROOT/licenses/google-gdk-license"
+
+          SDK_MANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 4 -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          if [ -z "$SDK_MANAGER" ]; then
             SDK_MANAGER="$(command -v sdkmanager || true)"
           fi
-          if [ -n "$SDK_MANAGER" ]; then
-            yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
-            "$SDK_MANAGER" --install "platforms;android-36.1" "build-tools;36.0.0" "platform-tools" || true
+          if [ -z "$SDK_MANAGER" ]; then
+            echo "Android cmdline-tools not found; downloading command-line tools..."
+            TMP_CLT="$(mktemp -d)"
+            curl -fsSL --retry 3 "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$TMP_CLT/clt.zip"
+            unzip -q "$TMP_CLT/clt.zip" -d "$TMP_CLT"
+            mkdir -p "$SDK_ROOT/cmdline-tools/latest"
+            cp -r "$TMP_CLT/cmdline-tools/." "$SDK_ROOT/cmdline-tools/latest/"
+            rm -rf "$TMP_CLT"
+            SDK_MANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           fi
+
+          chmod +x "$SDK_MANAGER"
+          echo "$(dirname "$SDK_MANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          # Accept any remaining licenses (ignore SIGPIPE from `yes` when sdkmanager exits)
+          set +o pipefail
+          yes | "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+
+          # Explicitly avoid deprecated 'tools' package; only install modern SDK packages
+          "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36.1" \
+            || "$SDK_MANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36" \
+            || true
 
       - name: Prepare debug signing keystore
         shell: bash
@@ -176,10 +200,14 @@ jobs:
           ROBO_JAR="$ROBO_DIR/android-all-instrumented-16-robolectric-13921718-i7.jar"
           if [ ! -s "$ROBO_JAR" ]; then
             mkdir -p "$ROBO_DIR"
-            curl -fsSL --retry 5 --retry-delay 3 \
+            if curl -fsSL --retry 3 --retry-delay 3 \
               "https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7/android-all-instrumented-16-robolectric-13921718-i7.jar" \
-              -o "$ROBO_JAR.tmp"
-            mv "$ROBO_JAR.tmp" "$ROBO_JAR"
+              -o "$ROBO_JAR.tmp"; then
+              mv "$ROBO_JAR.tmp" "$ROBO_JAR"
+            else
+              rm -f "$ROBO_JAR.tmp"
+              echo "Robolectric jar pre-fetch skipped; Gradle will resolve during test execution."
+            fi
           fi
 
       - name: Build versioned debug APK
