@@ -146,17 +146,8 @@ jobs:
       - name: Prepare debug signing keystore
         shell: bash
         run: |
-          if [ ! -s debug.keystore ]; then
-            if [ -s debug.keystore.base64 ]; then
-              python3 -c "import base64; open('debug.keystore','wb').write(base64.b64decode(open('debug.keystore.base64').read().strip()))"
-            fi
-          fi
-          if [ ! -s debug.keystore ]; then
-            echo "::error::debug.keystore or debug.keystore.base64 is missing! A stable keystore is required for package update compatibility." >&2
-            exit 1
-          fi
-          echo "Verified debug signing certificate fingerprint:"
-          keytool -list -v -keystore debug.keystore -storepass android | grep -E 'Alias name:|SHA256:' || true
+          chmod +x .github/scripts/prepare_keystore.py
+          python3 .github/scripts/prepare_keystore.py debug.keystore debug.keystore.base64
 
       - name: Ensure Gradle wrapper is ready
         shell: bash

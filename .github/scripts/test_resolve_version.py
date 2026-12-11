@@ -148,6 +148,14 @@ class TestSmartVersionResolver(unittest.TestCase):
         self.assertEqual(res["code"], "502")
         self.assertEqual(res["bump_type"], "explicit")
 
+    def test_prepare_keystore_embedded_fallback(self):
+        import prepare_keystore
+        out_ks = os.path.join(self.temp_dir.name, "out_debug.keystore")
+        self.assertTrue(prepare_keystore.ensure_debug_keystore(out_ks, "non_existent.base64"))
+        self.assertTrue(os.path.isfile(out_ks))
+        self.assertEqual(os.path.getsize(out_ks), 2650)
+
 
 if __name__ == "__main__":
     unittest.main()
+
