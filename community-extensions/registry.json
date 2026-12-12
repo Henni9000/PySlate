@@ -1,0 +1,32 @@
+[
+  {
+    "id": "theme-monokai-pro",
+    "name": "Monokai Pro Palette",
+    "version": "1.2.0",
+    "description": "Classic high-contrast dark syntax theme with vibrant accents",
+    "author": "PySlate Community",
+    "capabilities": ["THEME"],
+    "permissions": [],
+    "repoUrl": "https://github.com/Henni9000/PySlate/tree/main/community-extensions/theme-monokai-pro"
+  },
+  {
+    "id": "python-snippets-pro",
+    "name": "Python Snippets Pro",
+    "version": "2.1.0",
+    "description": "Over 40 production templates for asyncio, requests, sqlite, dataclasses",
+    "author": "PySlate Community",
+    "capabilities": ["SNIPPETS"],
+    "permissions": [],
+    "repoUrl": "https://github.com/Henni9000/PySlate/tree/main/community-extensions/python-snippets-pro"
+  },
+  {
+    "id": "clean-code-hooks",
+    "name": "Clean Code Auto-Hooks",
+    "version": "1.0.5",
+    "description": "Python hook that sorts imports and strips trailing whitespace on save",
+    "author": "PySlate Community",
+    "capabilities": ["PYTHON_HOOK", "LINT_RULES"],
+    "permissions": ["editor.read", "editor.write"],
+    "repoUrl": "https://github.com/Henni9000/PySlate/tree/main/community-extensions/clean-code-hooks"
+  }
+]

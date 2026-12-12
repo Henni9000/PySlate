@@ -321,6 +321,43 @@ class EditorBridge {
         editor.setSelection(line, col, true)
     }
 
+    fun selectRange(startLineOneBased: Int, startColOneBased: Int, endLineOneBased: Int, endColOneBased: Int) {
+        val editor = ensureFocus() ?: return
+        val maxLine = (editor.lineCount - 1).coerceAtLeast(0)
+        val sLine = (startLineOneBased - 1).coerceIn(0, maxLine)
+        val sCol = (startColOneBased - 1).coerceIn(0, editor.text.getColumnCount(sLine))
+        val eLine = (endLineOneBased - 1).coerceIn(0, maxLine)
+        val eCol = (endColOneBased - 1).coerceIn(0, editor.text.getColumnCount(eLine))
+        runCatching {
+            editor.setSelectionRegion(sLine, sCol, eLine, eCol)
+        }.onFailure {
+            editor.setSelection(sLine, sCol, true)
+        }
+    }
+
+    fun replaceCurrentSelection(replacementText: String): Boolean {
+        val editor = ensureFocus() ?: return false
+        if (isReadOnly) return false
+        val cursor = editor.cursor
+        if (!cursor.isSelected) return false
+        editor.text.replace(cursor.leftLine, cursor.leftColumn, cursor.rightLine, cursor.rightColumn, replacementText)
+        val newCol = cursor.leftColumn + replacementText.length
+        editor.setSelection(cursor.leftLine, newCol, true)
+        return true
+    }
+
+    fun forceSetText(newText: String) {
+        val editor = editorRef ?: return
+        suppressContentCallback = true
+        try {
+            editor.setText(newText)
+            lastSyncedOrReportedText = newText
+            hasPendingLocalEdit = false
+        } finally {
+            suppressContentCallback = false
+        }
+    }
+
     fun wordUnderCursor(): String {
         val editor = editorRef ?: return ""
         val line = editor.cursor.leftLine

@@ -1073,6 +1073,186 @@ class ExampleRobolectricTest {
         assertTrue(vm.uiState.value.isBottomPaneExpanded)
         assertEquals(com.example.model.BottomPaneTab.TERMINAL, vm.uiState.value.bottomPaneTab)
     }
+
+    @Test
+    fun `workspaceRepository live search and replace syncs open tabs, wholeWord, regex, and scope`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = com.example.workspace.WorkspaceRepository(context)
+        val projDir = repo.createLocalProject("search_pro_test", populateStarter = false)
+        try {
+            File(projDir, "a.py").writeText("score = 10\nscoreboard = 99\n")
+            File(projDir, "b.py").writeText("score = 20\n")
+            val tree = repo.buildLocalTree(projDir)
+
+            // Unsaved in-memory tab edit should take precedence over disk
+            val openTabsMap = mapOf("a.py" to "score = 42\nscoreboard = 99\nscore_total = score * 2\n")
+
+            // 1. Whole-word search in current file ignores scoreboard and score_total
+            val fileMatches = repo.searchInWorkspace(
+                nodes = tree,
+                query = "score",
+                useRegex = false,
+                caseSensitive = true,
+                wholeWord = true,
+                scope = com.example.model.SearchScope.CURRENT_FILE,
+                targetRelativePath = "a.py",
+                openTabsMap = openTabsMap
+            )
+            assertEquals(2, fileMatches.size) // line 1 "score", line 3 "score" (not score_total or scoreboard)
+            assertTrue(fileMatches.all { it.relativePath == "a.py" && it.matchedText == "score" })
+            assertEquals(1, fileMatches.first().lineNumber)
+            assertEquals(1, fileMatches.first().startColumn)
+
+            // 2. Workspace-wide replace writes disk AND returns updatedOpenTabContents
+            val repRes = repo.replaceInWorkspace(
+                nodes = tree,
+                query = "score",
+                replacement = "points",
+                useRegex = false,
+                caseSensitive = true,
+                wholeWord = true,
+                scope = com.example.model.SearchScope.WORKSPACE,
+                openTabsMap = openTabsMap
+            )
+            assertEquals(2, repRes.filesChanged)
+            assertEquals(3, repRes.matchesReplaced)
+            assertTrue(repRes.updatedOpenTabContents["a.py"]?.contains("points = 42") == true)
+            assertTrue(repRes.updatedOpenTabContents["a.py"]?.contains("scoreboard = 99") == true)
+            assertEquals("points = 20\n", File(projDir, "b.py").readText())
+        } finally {
+            repo.deleteLocalProject("search_pro_test")
+        }
+    }
+
+    @Test
+    fun `codeCheckpointManager deduplicates auto snapshots, enforces retention, and computes diffs`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val mgr = com.example.checkpoint.CodeCheckpointManager(context)
+        val projectName = "cp_test_${System.currentTimeMillis()}"
+
+        val cp1 = mgr.createCheckpoint(
+            projectName = projectName,
+            label = "Auto main.py",
+            targetFileRelativePath = "main.py",
+            fileContent = "x = 1\ny = 2\n",
+            isManual = false
+        )
+        // Identical auto checkpoint is deduplicated
+        val cp1Dup = mgr.createCheckpoint(
+            projectName = projectName,
+            label = "Auto main.py",
+            targetFileRelativePath = "main.py",
+            fileContent = "x = 1\ny = 2\n",
+            isManual = false
+        )
+        assertEquals(cp1.id, cp1Dup.id)
+
+        // Manual checkpoint is never deduplicated or pruned with auto list
+        val cpManual = mgr.createCheckpoint(
+            projectName = projectName,
+            label = "Before refactor",
+            targetFileRelativePath = "main.py",
+            fileContent = "x = 10\ny = 2\nz = 3\n",
+            isManual = true
+        )
+        val all = mgr.listCheckpoints(projectName)
+        assertEquals(2, all.size)
+        assertEquals("x = 10\ny = 2\nz = 3\n", mgr.getSnapshotContent(projectName, cpManual.id))
+
+        val diff = mgr.computeDiff("x = 1\ny = 2", "x = 10\ny = 2\nz = 3")
+        assertTrue(diff.any { it.type == com.example.checkpoint.DiffType.DELETED && it.text.contains("x = 1") })
+        assertTrue(diff.any { it.type == com.example.checkpoint.DiffType.ADDED && it.text.contains("z = 3") })
+        assertTrue(diff.any { it.type == com.example.checkpoint.DiffType.SAME && it.text.contains("y = 2") })
+
+        mgr.deleteCheckpoint(projectName, cp1.id)
+        mgr.deleteCheckpoint(projectName, cpManual.id)
+    }
+
+    @Test
+    fun `importResolver offline connectivity guard blocks downloads cleanly without fake packages`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val shadowCm = org.robolectric.Shadows.shadowOf(cm)
+        shadowCm.setDefaultNetworkActive(false)
+        @Suppress("DEPRECATION")
+        shadowCm.setActiveNetworkInfo(null)
+
+        assertFalse(com.example.runtime.ImportResolver.checkConnectivity(context))
+        val warnings = com.example.runtime.ImportResolver.analyzePackageCompatibility(
+            context = context,
+            packageName = "numpy",
+            version = "2.1.0",
+            installedPackages = emptyList()
+        )
+        assertTrue(warnings.any { it.kind == com.example.model.CompatibilityWarningKind.OFFLINE })
+
+        val vm = com.example.viewmodel.IdeViewModel(
+            appContext = context,
+            initialUserId = null,
+            settingsStore = com.example.model.SettingsDataStore(context),
+            workspaceRepo = com.example.workspace.WorkspaceRepository(context),
+            runtimeManager = com.example.runtime.PythonRuntimeManager(context),
+            gitManager = com.example.git.GitRepositoryManager(),
+            initialSyncRepository = null
+        )
+        vm.refreshConnectivity()
+        assertFalse(vm.uiState.value.isOnline)
+        val beforePkgCount = vm.uiState.value.activeEnv?.packages?.size ?: 0
+        vm.installPackageByName("requests")
+        assertTrue(vm.uiState.value.snackbarMessage?.contains("No internet") == true)
+        assertEquals(beforePkgCount, vm.uiState.value.activeEnv?.packages?.size ?: 0)
+    }
+
+    @Test
+    fun `extensionManager sideloads ZIP extension and executes python pre_save hook`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val extMgr = com.example.extension.ExtensionManager(context)
+        val extId = "test_banner_hook"
+        try {
+            val baos = java.io.ByteArrayOutputStream()
+            java.util.zip.ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("$extId/manifest.json"))
+                zos.write(
+                    """
+                    {
+                      "id": "$extId",
+                      "name": "Banner Hook",
+                      "version": "1.0.0",
+                      "description": "Adds header comment on save",
+                      "capabilities": ["PYTHON_HOOK", "SNIPPETS"]
+                    }
+                    """.trimIndent().toByteArray()
+                )
+                zos.closeEntry()
+
+                zos.putNextEntry(java.util.zip.ZipEntry("$extId/hooks.py"))
+                zos.write(
+                    """
+                    def on_pre_save(file_path, content):
+                        return "# saved: " + file_path + "\n" + content
+                    """.trimIndent().toByteArray()
+                )
+                zos.closeEntry()
+
+                zos.putNextEntry(java.util.zip.ZipEntry("$extId/snippets.json"))
+                zos.write("""[{"trigger":"hdr","title":"Header","code":"# header\n"}]""".toByteArray())
+                zos.closeEntry()
+            }
+
+            assertTrue(extMgr.installExtensionFromZip(baos.toByteArray().inputStream()))
+            val listed = extMgr.listInstalledExtensions(emptySet())
+            assertTrue(listed.any { it.id == extId && it.source == com.example.model.ExtensionSource.LOCAL })
+
+            val transformed = extMgr.applyEnabledPreSaveHooks(setOf(extId), "app.py", "print(1)\n")
+            assertEquals("# saved: app.py\nprint(1)\n", transformed)
+
+            val snippets = extMgr.loadEnabledExtensionSnippets(setOf(extId))
+            assertTrue(snippets.any { it.first == "hdr" })
+        } finally {
+            extMgr.uninstallExtension(extId)
+        }
+    }
 }
+
 
 

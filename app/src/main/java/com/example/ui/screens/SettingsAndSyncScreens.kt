@@ -653,6 +653,31 @@ fun SettingsScreen(
                         }
 
                         item {
+                            SettingsGroup(title = "Version History & Code Checkpoints") {
+                                ToggleSettingRow(
+                                    "Automatic Code Checkpoints",
+                                    "Save file snapshots on save & run for quick rollback",
+                                    settings.enableCodeCheckpoints
+                                ) { v ->
+                                    onUpdateSettings { it.copy(enableCodeCheckpoints = v) }
+                                }
+                                if (settings.enableCodeCheckpoints) {
+                                    HairlineSep()
+                                    SliderRow(
+                                        label = "Max Auto Checkpoints per File",
+                                        valueLabel = "${settings.maxCheckpointsPerFile} snapshots",
+                                        value = settings.maxCheckpointsPerFile.toFloat(),
+                                        range = 5f..50f,
+                                        steps = 8,
+                                        onValueChange = { next ->
+                                            onUpdateSettings { it.copy(maxCheckpointsPerFile = next.roundToInt()) }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        item {
                             SettingsGroup(title = "Git Identity & HTTPS Token") {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     OutlinedTextField(

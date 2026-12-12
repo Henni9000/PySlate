@@ -11,6 +11,7 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.net.toUri
 import com.example.model.SearchMatch
+import com.example.model.SearchScope
 import com.example.model.WorkspaceFileNode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -34,6 +35,12 @@ data class ImportResult(
     val createdFolders: Int,
     val firstEntryFile: WorkspaceFileNode? = null,
     val warnings: List<String> = emptyList()
+)
+
+data class ReplaceResult(
+    val filesChanged: Int,
+    val matchesReplaced: Int,
+    val updatedOpenTabContents: Map<String, String> = emptyMap()
 )
 
 class WorkspaceRepository(private val context: Context) {
@@ -1083,48 +1090,82 @@ class WorkspaceRepository(private val context: Context) {
         nodes: List<WorkspaceFileNode>,
         query: String,
         useRegex: Boolean,
-        caseSensitive: Boolean
+        caseSensitive: Boolean,
+        wholeWord: Boolean = false,
+        scope: SearchScope = SearchScope.WORKSPACE,
+        targetRelativePath: String? = null,
+        openTabsMap: Map<String, String> = emptyMap()
     ): List<SearchMatch> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
         val options = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
         val regex = try {
-            if (useRegex) Regex(query, options) else Regex(Regex.escape(query), options)
+            val basePattern = if (useRegex) query else Regex.escape(query)
+            val finalPattern = if (wholeWord) "\\b$basePattern\\b" else basePattern
+            Regex(finalPattern, options)
         } catch (_: Exception) {
             return@withContext emptyList()
         }
 
         val matches = mutableListOf<SearchMatch>()
+        val visitedRelPaths = mutableSetOf<String>()
+
+        fun scanContent(
+            fileName: String,
+            relPath: String,
+            absPath: String,
+            safUri: String?,
+            content: String
+        ) {
+            content.lines().forEachIndexed { lineIdx, lineStr ->
+                regex.findAll(lineStr).forEach { m ->
+                    val lineNum = lineIdx + 1
+                    val sCol = m.range.first + 1
+                    val eCol = m.range.last + 2
+                    matches.add(
+                        SearchMatch(
+                            fileName = fileName,
+                            relativePath = relPath,
+                            absolutePath = absPath,
+                            safUriString = safUri,
+                            lineNumber = lineNum,
+                            startColumn = sCol,
+                            endColumn = eCol,
+                            matchedText = m.value,
+                            linePreview = lineStr.take(160),
+                            id = "$relPath:$lineNum:$sCol:${matches.size}"
+                        )
+                    )
+                }
+            }
+        }
+
         fun visit(list: List<WorkspaceFileNode>) {
             for (node in list) {
                 if (node.isDirectory) {
                     visit(node.children)
-                } else if (isSearchableTextFile(node.name)) {
-                    val content = runCatching {
-                        if (node.isSafUri && node.safUriString != null) {
-                            context.contentResolver.openInputStream(node.safUriString.toUri())?.bufferedReader()?.use { it.readText() } ?: ""
-                        } else {
-                            File(node.absolutePath).readText()
-                        }
-                    }.getOrDefault("")
-                    content.lines().forEachIndexed { idx, line ->
-                        if (regex.containsMatchIn(line)) {
-                            matches.add(
-                                SearchMatch(
-                                    fileName = node.name,
-                                    relativePath = node.relativePath,
-                                    absolutePath = node.absolutePath,
-                                    safUriString = node.safUriString,
-                                    lineNumber = idx + 1,
-                                    linePreview = line.trim().take(120)
-                                )
-                            )
-                        }
+                } else if (scope == SearchScope.WORKSPACE || node.relativePath == targetRelativePath) {
+                    if (isSearchableTextFile(node.name)) {
+                        visitedRelPaths.add(node.relativePath)
+                        val content = openTabsMap[node.relativePath] ?: runCatching {
+                            if (node.isSafUri && node.safUriString != null) {
+                                context.contentResolver.openInputStream(node.safUriString.toUri())?.bufferedReader()?.use { it.readText() } ?: ""
+                            } else {
+                                File(node.absolutePath).readText()
+                            }
+                        }.getOrDefault("")
+                        scanContent(node.name, node.relativePath, node.absolutePath, node.safUriString, content)
                     }
                 }
             }
         }
         visit(nodes)
-        matches.take(300)
+        if (scope == SearchScope.CURRENT_FILE && targetRelativePath != null && targetRelativePath !in visitedRelPaths) {
+            openTabsMap[targetRelativePath]?.let { content ->
+                val fName = targetRelativePath.substringAfterLast('/')
+                scanContent(fName, targetRelativePath, targetRelativePath, null, content)
+            }
+        }
+        matches.take(600)
     }
 
     suspend fun replaceInWorkspace(
@@ -1132,51 +1173,88 @@ class WorkspaceRepository(private val context: Context) {
         query: String,
         replacement: String,
         useRegex: Boolean,
-        caseSensitive: Boolean
-    ): Int = withContext(Dispatchers.IO) {
-        if (query.isBlank()) return@withContext 0
+        caseSensitive: Boolean,
+        wholeWord: Boolean = false,
+        scope: SearchScope = SearchScope.WORKSPACE,
+        targetRelativePath: String? = null,
+        openTabsMap: Map<String, String> = emptyMap()
+    ): ReplaceResult = withContext(Dispatchers.IO) {
+        if (query.isBlank()) return@withContext ReplaceResult(0, 0)
         val options = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
-        val regex = runCatching {
-            if (useRegex) Regex(query, options) else Regex(Regex.escape(query), options)
-        }.getOrNull() ?: return@withContext 0
+        val regex = try {
+            val basePattern = if (useRegex) query else Regex.escape(query)
+            val finalPattern = if (wholeWord) "\\b$basePattern\\b" else basePattern
+            Regex(finalPattern, options)
+        } catch (_: Exception) {
+            return@withContext ReplaceResult(0, 0)
+        }
 
-        var replacedFiles = 0
+        var filesChanged = 0
+        var totalReplaced = 0
+        val updatedTabs = mutableMapOf<String, String>()
+        val visitedRelPaths = mutableSetOf<String>()
+
         fun visit(list: List<WorkspaceFileNode>) {
             for (node in list) {
                 if (node.isDirectory) {
                     visit(node.children)
-                } else if (isSearchableTextFile(node.name)) {
-                    val original = runCatching {
-                        if (node.isSafUri && node.safUriString != null) {
-                            context.contentResolver.openInputStream(node.safUriString.toUri())?.bufferedReader()?.use { it.readText() } ?: ""
-                        } else {
-                            File(node.absolutePath).readText()
-                        }
-                    }.getOrDefault("")
-                    if (regex.containsMatchIn(original)) {
-                        val updated = regex.replace(original, replacement)
-                        runCatching {
+                } else if (scope == SearchScope.WORKSPACE || node.relativePath == targetRelativePath) {
+                    if (isSearchableTextFile(node.name)) {
+                        visitedRelPaths.add(node.relativePath)
+                        val original = openTabsMap[node.relativePath] ?: runCatching {
                             if (node.isSafUri && node.safUriString != null) {
-                                context.contentResolver.openOutputStream(node.safUriString.toUri(), "wt")?.bufferedWriter()?.use {
-                                    it.write(updated)
-                                }
+                                context.contentResolver.openInputStream(node.safUriString.toUri())?.bufferedReader()?.use { it.readText() } ?: ""
                             } else {
-                                File(node.absolutePath).writeText(updated)
+                                File(node.absolutePath).readText()
                             }
-                            replacedFiles++
+                        }.getOrDefault("")
+
+                        val matchCount = regex.findAll(original).count()
+                        if (matchCount > 0) {
+                            val updated = regex.replace(original, replacement)
+                            totalReplaced += matchCount
+                            filesChanged++
+                            if (openTabsMap.containsKey(node.relativePath)) {
+                                updatedTabs[node.relativePath] = updated
+                            }
+                            // Also write through to disk or SAF
+                            runCatching {
+                                if (node.isSafUri && node.safUriString != null) {
+                                    context.contentResolver.openOutputStream(node.safUriString.toUri(), "wt")?.bufferedWriter()?.use {
+                                        it.write(updated)
+                                    }
+                                } else {
+                                    File(node.absolutePath).writeText(updated)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
         visit(nodes)
-        replacedFiles
+        if (scope == SearchScope.CURRENT_FILE && targetRelativePath != null && targetRelativePath !in visitedRelPaths) {
+            openTabsMap[targetRelativePath]?.let { original ->
+                val matchCount = regex.findAll(original).count()
+                if (matchCount > 0) {
+                    val updated = regex.replace(original, replacement)
+                    totalReplaced += matchCount
+                    filesChanged++
+                    updatedTabs[targetRelativePath] = updated
+                }
+            }
+        }
+        ReplaceResult(filesChanged, totalReplaced, updatedTabs)
     }
 
     private fun isSearchableTextFile(name: String): Boolean {
         val lower = name.lowercase()
-        return lower.endsWith(".py") || lower.endsWith(".pyi") || lower.endsWith(".txt") ||
-            lower.endsWith(".toml") || lower.endsWith(".md") || lower.endsWith(".json") ||
-            lower.endsWith(".yaml") || lower.endsWith(".yml") || lower.endsWith(".ini")
+        return lower.endsWith(".py") || lower.endsWith(".pyi") || lower.endsWith(".pyw") ||
+            lower.endsWith(".txt") || lower.endsWith(".toml") || lower.endsWith(".md") ||
+            lower.endsWith(".json") || lower.endsWith(".yaml") || lower.endsWith(".yml") ||
+            lower.endsWith(".ini") || lower.endsWith(".cfg") || lower.endsWith(".sh") ||
+            lower.endsWith(".html") || lower.endsWith(".css") || lower.endsWith(".xml") ||
+            lower.endsWith(".csv") || lower.endsWith(".tsv") || lower.endsWith(".log") ||
+            lower.endsWith(".sql") || lower.endsWith(".env") || lower.endsWith(".bash")
     }
 }

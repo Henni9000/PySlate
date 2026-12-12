@@ -206,7 +206,8 @@ def resolve_version(
                 "code": str(code),
                 "prerelease": is_pre,
                 "bump_type": "explicit",
-                "bump_reason": f"Explicit git tag {github_ref}"
+                "bump_reason": f"Explicit git tag {github_ref}",
+                "prev_tag": ""
             }
 
     # 2. Check for explicit input override
@@ -221,7 +222,8 @@ def resolve_version(
                 "code": str(code),
                 "prerelease": is_pre,
                 "bump_type": "explicit",
-                "bump_reason": f"Explicit version input {override_name}"
+                "bump_reason": f"Explicit version input {override_name}",
+                "prev_tag": ""
             }
 
     # 3. Discover existing release tags
@@ -279,12 +281,14 @@ def resolve_version(
     is_pre = "true" if new_maj == 0 else "false"
 
     resolved_name = format_semver(new_maj, new_min, new_pat)
+    prev_tag_str = f"v{latest_released[0]}.{latest_released[1]}.{latest_released[2]}" if latest_released else ""
     return {
         "name": resolved_name,
         "code": str(final_code),
         "prerelease": is_pre,
         "bump_type": selected_bump,
-        "bump_reason": reason
+        "bump_reason": reason,
+        "prev_tag": prev_tag_str
     }
 
 
@@ -324,6 +328,7 @@ def main():
             f.write(f"prerelease={result['prerelease']}\n")
             f.write(f"bump_type={result['bump_type']}\n")
             f.write(f"bump_reason={result['bump_reason']}\n")
+            f.write(f"prev_tag={result.get('prev_tag', '')}\n")
 
 
 if __name__ == "__main__":

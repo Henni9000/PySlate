@@ -6,6 +6,7 @@ enum class SidebarSection(val label: String) {
     FILES("Files"),
     ENVIRONMENTS("Envs & Pip"),
     GIT("Git"),
+    HISTORY("History"),
     EXTENSIONS("Extensions")
 }
 
@@ -13,7 +14,13 @@ enum class BottomPaneTab(val label: String) {
     TERMINAL("Terminal / REPL"),
     DEBUGGER("Debugger"),
     PROBLEMS("Problems"),
-    SEARCH("Search")
+    SEARCH("Search"),
+    DEV_TOOLS("Dev Tools")
+}
+
+enum class SearchScope {
+    CURRENT_FILE,
+    WORKSPACE
 }
 
 enum class DiagnosticSeverity {
@@ -108,6 +115,33 @@ data class InstalledPackage(
     val arm64WheelSupported: Boolean = true
 )
 
+data class PackageReleaseItem(
+    val version: String,
+    val isPurePython: Boolean,
+    val hasArm64Wheel: Boolean,
+    val requiresPython: String? = null,
+    val uploadDate: String = "",
+    val isPreRelease: Boolean = false,
+    val hasWheel: Boolean = isPurePython || hasArm64Wheel,
+    val yanked: Boolean = false
+)
+
+enum class CompatibilityWarningKind {
+    OFFLINE,
+    NATIVE_BINARY_REQUIRED,
+    PYTHON_VERSION_MISMATCH,
+    DEPENDENCY_CONFLICT,
+    UNKNOWN
+}
+
+data class PackageCompatibilityWarning(
+    val kind: CompatibilityWarningKind,
+    val title: String,
+    val description: String
+) {
+    val detail: String get() = description
+}
+
 data class PythonEnvironment(
     val id: String,
     val name: String,
@@ -116,12 +150,62 @@ data class PythonEnvironment(
     val packages: List<InstalledPackage> = emptyList()
 )
 
+enum class ExtensionSource { BUILTIN, COMMUNITY_GITHUB, LOCAL }
+enum class ExtensionCapability { THEME, SNIPPETS, LINT_RULES, PYTHON_HOOK, TEMPLATES }
+
 data class IdeExtension(
     val id: String,
     val name: String,
     val version: String,
     val description: String,
-    val enabled: Boolean
+    val enabled: Boolean,
+    val author: String = "PySlate Community",
+    val source: ExtensionSource = ExtensionSource.BUILTIN,
+    val capabilities: List<ExtensionCapability> = listOf(ExtensionCapability.SNIPPETS),
+    val permissions: List<String> = emptyList(),
+    val repoUrl: String? = null,
+    val hookScriptPath: String? = null,
+    val isInstalled: Boolean = true
+)
+
+enum class CheckpointScope { FILE, PROJECT }
+
+data class CodeCheckpoint(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val timestampEpoch: Long = System.currentTimeMillis(),
+    val scope: CheckpointScope = CheckpointScope.FILE,
+    val targetRelativePath: String? = null,
+    val isManual: Boolean = false,
+    val fileSnapshots: Map<String, String> = emptyMap(),
+    val changeSummary: String = ""
+) {
+    val targetFileRelativePath: String? get() = targetRelativePath
+    val timestampLabel: String
+        get() = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+            .format(java.util.Date(timestampEpoch))
+    val lineCount: Int
+        get() = targetRelativePath?.let { fileSnapshots[it]?.lines()?.size }
+            ?: fileSnapshots.values.sumOf { it.lines().size }
+}
+
+enum class SymbolKind { CLASS, FUNCTION, METHOD, VARIABLE }
+
+data class DocumentSymbol(
+    val name: String,
+    val kind: SymbolKind,
+    val line: Int,
+    val column: Int,
+    val signature: String,
+    val children: List<DocumentSymbol> = emptyList()
+) {
+    val startLine: Int get() = line
+    val startColumn: Int get() = column
+}
+
+data class RunConfiguration(
+    val cliArguments: String = "",
+    val environmentVariables: Map<String, String> = emptyMap()
 )
 
 data class MissingImportInfo(
@@ -146,7 +230,11 @@ data class SearchMatch(
     val absolutePath: String,
     val safUriString: String?,
     val lineNumber: Int,
-    val linePreview: String
+    val linePreview: String,
+    val startColumn: Int = 1,
+    val endColumn: Int = 1,
+    val matchedText: String = "",
+    val id: String = "$relativePath:$lineNumber:$startColumn"
 )
 
 enum class GitChangeType {
@@ -423,7 +511,11 @@ data class IdeSettings(
     val toolbarKeyIds: List<String> = DEFAULT_TOOLBAR_KEYS.map { it.id },
     val updateRepoSlug: String = com.example.BuildConfig.DEFAULT_UPDATE_REPO,
     val includePreReleaseUpdates: Boolean = true,
-    val autoCheckUpdates: Boolean = true
+    val autoCheckUpdates: Boolean = true,
+    val enableCodeCheckpoints: Boolean = false,
+    val maxCheckpointsPerFile: Int = 40,
+    val activeRunArgs: String = "",
+    val activeRunEnv: String = ""
 ) {
     fun resolveSyntaxPalette(): SyntaxColorPalette {
         if (syntaxThemeId == "custom") {

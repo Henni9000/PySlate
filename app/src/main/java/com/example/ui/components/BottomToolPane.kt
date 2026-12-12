@@ -27,12 +27,17 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ClearAll
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Redo
 import androidx.compose.material.icons.outlined.Search
@@ -51,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,17 +64,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.model.BottomPaneTab
 import com.example.model.DebugRunState
 import com.example.model.DebuggerState
 import com.example.model.DiagnosticIssue
 import com.example.model.DiagnosticSeverity
 import com.example.model.SearchMatch
+import com.example.model.SearchScope
 import com.example.model.TerminalEntry
 import com.example.runtime.DebugStepCommand
 import com.example.service.BackgroundRunStatus
@@ -96,9 +110,18 @@ fun BottomToolPane(
     onDebugCommand: (DebugStepCommand) -> Unit,
     onAddWatch: (String) -> Unit,
     onJumpToLine: (Int, Int) -> Unit,
-    onUpdateSearch: (String?, String?, Boolean?, Boolean?) -> Unit,
+    onUpdateSearch: (String?, String?, Boolean?, Boolean?, Boolean?, SearchScope?) -> Unit,
+    onToggleReplaceRow: () -> Unit,
+    onStepSearchMatch: (Boolean) -> Unit,
+    onReplaceSingle: () -> Unit,
     onReplaceAll: () -> Unit,
     onOpenSearchMatch: (SearchMatch) -> Unit,
+    onTerminalLineClick: (String) -> Unit = {},
+    onNavigateReplHistory: (Boolean) -> String? = { null },
+    onRegexPatternChange: (String) -> Unit = {},
+    onRegexInputChange: (String) -> Unit = {},
+    onJsonInputChange: (String) -> Unit = {},
+    onFormatJson: () -> Unit = {},
     modifier: Modifier = Modifier,
     isSidePane: Boolean = false
 ) {
@@ -205,7 +228,9 @@ fun BottomToolPane(
                         entries = state.terminalEntries,
                         backgroundStatus = backgroundStatus,
                         onSubmitRepl = onSubmitRepl,
-                        onStopBackground = onStopBackground
+                        onStopBackground = onStopBackground,
+                        onTerminalLineClick = onTerminalLineClick,
+                        onNavigateReplHistory = onNavigateReplHistory
                     )
                     BottomPaneTab.DEBUGGER -> DebuggerPane(
                         debugger = state.debuggerState,
@@ -221,10 +246,24 @@ fun BottomToolPane(
                         replace = state.replaceQuery,
                         useRegex = state.searchUseRegex,
                         caseSensitive = state.searchCaseSensitive,
+                        wholeWord = state.searchWholeWord,
+                        scope = state.searchScope,
+                        isReplaceExpanded = state.isReplaceRowExpanded,
+                        activeMatchIndex = state.activeSearchMatchIndex,
                         results = state.searchResults,
                         onUpdateSearch = onUpdateSearch,
+                        onToggleReplaceRow = onToggleReplaceRow,
+                        onStepMatch = onStepSearchMatch,
+                        onReplaceSingle = onReplaceSingle,
                         onReplaceAll = onReplaceAll,
                         onOpenMatch = onOpenSearchMatch
+                    )
+                    BottomPaneTab.DEV_TOOLS -> DevToolsPane(
+                        state = state,
+                        onRegexPatternChange = onRegexPatternChange,
+                        onRegexInputChange = onRegexInputChange,
+                        onJsonInputChange = onJsonInputChange,
+                        onFormatJson = onFormatJson
                     )
                 }
             }
@@ -277,12 +316,14 @@ fun CollapsedSideToolRail(
                 BottomPaneTab.DEBUGGER -> isDebuggerPaused
                 BottomPaneTab.PROBLEMS -> diagnosticsCount > 0
                 BottomPaneTab.SEARCH -> searchCount > 0
+                BottomPaneTab.DEV_TOOLS -> false
             }
             val icon = when (tab) {
                 BottomPaneTab.TERMINAL -> Icons.Outlined.Terminal
                 BottomPaneTab.DEBUGGER -> Icons.Outlined.BugReport
                 BottomPaneTab.PROBLEMS -> Icons.Outlined.ErrorOutline
                 BottomPaneTab.SEARCH -> Icons.Outlined.Search
+                BottomPaneTab.DEV_TOOLS -> Icons.Outlined.Build
             }
             Box(
                 modifier = Modifier
@@ -328,11 +369,14 @@ private fun TerminalReplPane(
     entries: List<TerminalEntry>,
     backgroundStatus: BackgroundRunStatus,
     onSubmitRepl: (String) -> Unit,
-    onStopBackground: () -> Unit
+    onStopBackground: () -> Unit,
+    onTerminalLineClick: (String) -> Unit,
+    onNavigateReplHistory: (Boolean) -> String?
 ) {
     var replInput by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     val accent = MaterialTheme.colorScheme.primary
+    val tracebackRegex = remember { Regex("""File\s+"([^"]+)",\s+line\s+(\d+)""") }
 
     LaunchedEffect(entries.size) {
         if (entries.isNotEmpty()) {
@@ -379,16 +423,28 @@ private fun TerminalReplPane(
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             items(entries, key = { it.id }) { entry ->
+                val isTracebackLink = tracebackRegex.containsMatchIn(entry.text)
                 Text(
                     text = entry.text,
-                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        textDecoration = if (isTracebackLink) TextDecoration.Underline else TextDecoration.None
+                    ),
                     color = when {
+                        isTracebackLink -> accent
                         entry.isError -> MaterialTheme.colorScheme.error
                         entry.isInputEcho -> SlateLightGray
                         entry.isSystemInfo -> SlateMutedGray
                         else -> SlateWhite
                     },
-                    fontWeight = if (entry.isError) FontWeight.Medium else FontWeight.Normal
+                    fontWeight = if (entry.isError || isTracebackLink) FontWeight.Medium else FontWeight.Normal,
+                    modifier = if (isTracebackLink) {
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { onTerminalLineClick(entry.text) }
+                            .padding(vertical = 1.dp)
+                    } else Modifier
                 )
             }
             if (backgroundStatus.outputLines.isNotEmpty()) {
@@ -404,16 +460,16 @@ private fun TerminalReplPane(
 
         Spacer(Modifier.height(6.dp))
 
-        // Compact sleek REPL input bar
+        // Compact sleek REPL input bar with history stepping
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp)
+                .height(36.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(SlateSurfaceContainer)
-                .padding(start = 10.dp, end = 4.dp),
+                .padding(start = 8.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
                 text = ">>>",
@@ -454,13 +510,29 @@ private fun TerminalReplPane(
             }
             IconButton(
                 onClick = {
+                    onNavigateReplHistory(true)?.let { replInput = it }
+                },
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Previous command", tint = SlateMutedGray, modifier = Modifier.size(16.dp))
+            }
+            IconButton(
+                onClick = {
+                    onNavigateReplHistory(false)?.let { replInput = it }
+                },
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Next command", tint = SlateMutedGray, modifier = Modifier.size(16.dp))
+            }
+            IconButton(
+                onClick = {
                     if (replInput.isNotBlank()) {
                         onSubmitRepl(replInput)
                         replInput = ""
                     }
                 },
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(28.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(if (replInput.isNotBlank()) accent else SlateSurfaceHigh)
                     .testTag("repl_send_button")
@@ -469,7 +541,7 @@ private fun TerminalReplPane(
                     Icons.AutoMirrored.Outlined.Send,
                     contentDescription = "Evaluate REPL",
                     tint = if (replInput.isNotBlank()) MaterialTheme.colorScheme.onPrimary else SlateMutedGray,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
             }
         }
@@ -684,66 +756,404 @@ private fun SearchReplacePane(
     replace: String,
     useRegex: Boolean,
     caseSensitive: Boolean,
+    wholeWord: Boolean,
+    scope: SearchScope,
+    isReplaceExpanded: Boolean,
+    activeMatchIndex: Int,
     results: List<SearchMatch>,
-    onUpdateSearch: (String?, String?, Boolean?, Boolean?) -> Unit,
+    onUpdateSearch: (String?, String?, Boolean?, Boolean?, Boolean?, SearchScope?) -> Unit,
+    onToggleReplaceRow: () -> Unit,
+    onStepMatch: (Boolean) -> Unit,
+    onReplaceSingle: () -> Unit,
     onReplaceAll: () -> Unit,
     onOpenMatch: (SearchMatch) -> Unit
 ) {
+    val accent = MaterialTheme.colorScheme.primary
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Row 1: Compact Search Input + Match Flags + Counter + Next/Prev + Expand Replace
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onToggleReplaceRow,
+                modifier = Modifier.size(28.dp).testTag("toggle_replace_row_button")
+            ) {
+                Icon(
+                    imageVector = if (isReplaceExpanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+                    contentDescription = "Toggle replace row",
+                    tint = SlateLightGray,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(SlateSurfaceContainer)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        "Search...",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = SlateDimGray
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = { onUpdateSearch(it, null, null, null, null, null) },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        color = SlateWhite
+                    ),
+                    cursorBrush = SolidColor(accent),
+                    modifier = Modifier.fillMaxWidth().testTag("project_search_input")
+                )
+            }
+
+            ToggleChip("Aa", caseSensitive) { onUpdateSearch(null, null, null, !caseSensitive, null, null) }
+            ToggleChip("\\b", wholeWord) { onUpdateSearch(null, null, null, null, !wholeWord, null) }
+            ToggleChip(".*", useRegex) { onUpdateSearch(null, null, !useRegex, null, null, null) }
+        }
+
+        Spacer(Modifier.height(4.dp))
+
+        // Row 1b: Scope toggle, match counter & navigation arrows
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Spacer(Modifier.width(32.dp))
+            ToggleChip(
+                label = if (scope == SearchScope.CURRENT_FILE) "File" else "Project",
+                selected = scope == SearchScope.CURRENT_FILE
+            ) {
+                val nextScope = if (scope == SearchScope.CURRENT_FILE) SearchScope.WORKSPACE else SearchScope.CURRENT_FILE
+                onUpdateSearch(null, null, null, null, null, nextScope)
+            }
+            Spacer(Modifier.weight(1f))
+            val counterText = if (results.isEmpty()) "0/0" else "${activeMatchIndex + 1}/${results.size}"
+            Text(
+                text = counterText,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                color = if (results.isNotEmpty()) accent else SlateDimGray,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            IconButton(
+                onClick = { onStepMatch(false) },
+                enabled = results.isNotEmpty(),
+                modifier = Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)).background(SlateSurfaceContainer)
+            ) {
+                Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Previous match", tint = if (results.isNotEmpty()) SlateWhite else SlateDimGray, modifier = Modifier.size(16.dp))
+            }
+            IconButton(
+                onClick = { onStepMatch(true) },
+                enabled = results.isNotEmpty(),
+                modifier = Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)).background(SlateSurfaceContainer)
+            ) {
+                Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Next match", tint = if (results.isNotEmpty()) SlateWhite else SlateDimGray, modifier = Modifier.size(16.dp))
+            }
+        }
+
+        // Row 2: Collapsible Replace Input & Micro Actions
+        if (isReplaceExpanded) {
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Spacer(Modifier.width(32.dp))
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(SlateSurfaceContainer)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (replace.isEmpty()) {
+                        Text(
+                            "Replace with...",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = SlateDimGray
+                        )
+                    }
+                    BasicTextField(
+                        value = replace,
+                        onValueChange = { onUpdateSearch(null, it, null, null, null, null) },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            color = SlateWhite
+                        ),
+                        cursorBrush = SolidColor(accent),
+                        modifier = Modifier.fillMaxWidth().testTag("project_replace_input")
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(SlateSurfaceHigh)
+                        .clickable(enabled = results.isNotEmpty()) { onReplaceSingle() }
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Replace",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (results.isNotEmpty()) SlateWhite else SlateDimGray
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (results.isNotEmpty()) accent else SlateSurfaceContainer)
+                        .clickable(enabled = results.isNotEmpty()) { onReplaceAll() }
+                        .padding(horizontal = 8.dp)
+                        .testTag("replace_all_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "All",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = if (results.isNotEmpty()) MaterialTheme.colorScheme.onPrimary else SlateDimGray
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        if (results.isEmpty()) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = if (query.isBlank()) "Enter a query to search files." else "No matches found.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateDimGray
+                )
+            }
+        } else {
+            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                items(results.indices.toList(), key = { results[it].id }) { index ->
+                    val match = results[index]
+                    val isCurrent = index == activeMatchIndex
+                    val previewAnnotated = remember(match.linePreview, match.startColumn, match.endColumn, accent) {
+                        buildAnnotatedString {
+                            val start = (match.startColumn - 1).coerceIn(0, match.linePreview.length)
+                            val end = (match.endColumn - 1).coerceIn(start, match.linePreview.length)
+                            append(match.linePreview.substring(0, start))
+                            withStyle(SpanStyle(color = SlateBg, background = accent, fontWeight = FontWeight.Bold)) {
+                                append(match.linePreview.substring(start, end))
+                            }
+                            append(match.linePreview.substring(end))
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isCurrent) accent.copy(alpha = 0.14f) else SlateSurfaceContainer)
+                            .clickable { onOpenMatch(match) }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = match.relativePath,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isCurrent) SlateWhite else SlateLightGray,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Ln ${match.lineNumber}:${match.startColumn}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                    color = accent
+                                )
+                            }
+                            Text(
+                                text = previewAnnotated,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = SlateMutedGray,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DevToolsPane(
+    state: IdeUiState,
+    onRegexPatternChange: (String) -> Unit,
+    onRegexInputChange: (String) -> Unit,
+    onJsonInputChange: (String) -> Unit,
+    onFormatJson: () -> Unit
+) {
+    var toolTab by remember { mutableIntStateOf(0) } // 0 = Regex Tester, 1 = JSON Formatter
+    val accent = MaterialTheme.colorScheme.primary
+    val clipboard = LocalClipboardManager.current
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { onUpdateSearch(it, null, null, null) },
-                placeholder = { Text("Search...", style = MaterialTheme.typography.labelSmall) },
-                singleLine = true,
-                modifier = Modifier.weight(1f).testTag("project_search_input"),
-                colors = monochromeTextFieldColors()
-            )
-            OutlinedTextField(
-                value = replace,
-                onValueChange = { onUpdateSearch(null, it, null, null) },
-                placeholder = { Text("Replace...", style = MaterialTheme.typography.labelSmall) },
-                singleLine = true,
-                modifier = Modifier.weight(1f).testTag("project_replace_input"),
-                colors = monochromeTextFieldColors()
-            )
+            ToggleChip("Regex Tester", toolTab == 0) { toolTab = 0 }
+            ToggleChip("JSON Formatter", toolTab == 1) { toolTab = 1 }
         }
         Spacer(Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            ToggleChip(".*", useRegex) { onUpdateSearch(null, null, !useRegex, null) }
-            ToggleChip("Aa", caseSensitive) { onUpdateSearch(null, null, null, !caseSensitive) }
-            Spacer(Modifier.weight(1f))
-            OutlinedButton(
-                onClick = onReplaceAll,
-                shape = RoundedCornerShape(7.dp),
-                modifier = Modifier.height(34.dp)
+
+        if (toolTab == 0) {
+            // Regex Tester
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(SlateSurfaceContainer)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.CenterStart
             ) {
-                Text("Replace All", style = MaterialTheme.typography.labelSmall, color = SlateWhite)
+                if (state.regexTesterPattern.isEmpty()) {
+                    Text("Regex pattern (e.g. def\\s+(\\w+))", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = SlateDimGray)
+                }
+                BasicTextField(
+                    value = state.regexTesterPattern,
+                    onValueChange = onRegexPatternChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily, color = SlateWhite),
+                    cursorBrush = SolidColor(accent),
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
-        }
-        Spacer(Modifier.height(6.dp))
-        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            items(results) { match ->
-                Row(
+            Spacer(Modifier.height(4.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(SlateSurfaceContainer)
+                    .padding(8.dp)
+            ) {
+                if (state.regexTesterInput.isEmpty()) {
+                    Text("Test text...", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = SlateDimGray)
+                }
+                BasicTextField(
+                    value = state.regexTesterInput,
+                    onValueChange = onRegexInputChange,
+                    textStyle = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily, color = SlateLightGray),
+                    cursorBrush = SolidColor(accent),
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (state.regexTesterMatches.isEmpty()) {
+                    item {
+                        Text("No matches yet.", style = MaterialTheme.typography.labelSmall, color = SlateDimGray)
+                    }
+                } else {
+                    items(state.regexTesterMatches) { m ->
+                        Text(
+                            text = m,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = if (m.startsWith("Regex Error")) MaterialTheme.colorScheme.error else accent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(SlateSurfaceContainer)
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        } else {
+            // JSON Formatter
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .weight(1f)
+                        .height(32.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(SlateSurfaceContainer)
-                        .clickable { onOpenMatch(match) }
-                        .padding(8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("${match.relativePath}:${match.lineNumber}", style = MaterialTheme.typography.labelSmall, color = SlateLightGray)
-                        Text(match.linePreview, style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = SlateMutedGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (state.jsonFormatterInput.isEmpty()) {
+                        Text("Paste raw JSON...", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = SlateDimGray)
+                    }
+                    BasicTextField(
+                        value = state.jsonFormatterInput,
+                        onValueChange = onJsonInputChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily, color = SlateWhite),
+                        cursorBrush = SolidColor(accent),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(accent)
+                        .clickable { onFormatJson() }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Format", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Medium)
+                }
+                if (state.jsonFormatterOutput.isNotEmpty()) {
+                    IconButton(
+                        onClick = { clipboard.setText(AnnotatedString(state.jsonFormatterOutput)) },
+                        modifier = Modifier.size(32.dp).clip(RoundedCornerShape(6.dp)).background(SlateSurfaceContainer)
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy JSON", tint = SlateWhite, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            LazyColumn(modifier = Modifier.weight(1f)) {
+                item {
+                    val err = state.jsonFormatterError
+                    if (err != null) {
+                        Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    } else if (state.jsonFormatterOutput.isNotEmpty()) {
+                        Text(
+                            text = state.jsonFormatterOutput,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = SlateLightGray
+                        )
                     }
                 }
             }
@@ -757,12 +1167,12 @@ private fun ToggleChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val onAccent = MaterialTheme.colorScheme.onPrimary
     Text(
         text = label,
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp),
         color = if (selected) onAccent else SlateLightGray,
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(5.dp))
             .background(if (selected) accent else SlateSurfaceContainer)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 7.dp, vertical = 4.dp)
     )
 }

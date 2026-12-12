@@ -100,7 +100,35 @@ data class IdeUiState(
     val replaceQuery: String = "",
     val searchUseRegex: Boolean = false,
     val searchCaseSensitive: Boolean = false,
+    val searchWholeWord: Boolean = false,
+    val searchScope: com.example.model.SearchScope = com.example.model.SearchScope.WORKSPACE,
     val searchResults: List<SearchMatch> = emptyList(),
+    val activeSearchMatchIndex: Int = 0,
+    val isReplaceRowExpanded: Boolean = false,
+    val codeCheckpoints: List<com.example.model.CodeCheckpoint> = emptyList(),
+    val selectedCheckpointForDiff: com.example.model.CodeCheckpoint? = null,
+    val checkpointDiffLines: List<com.example.checkpoint.DiffLine> = emptyList(),
+    val showCheckpointDiffDialog: Boolean = false,
+    val isOnline: Boolean = true,
+    val packageVersionResults: List<com.example.model.PackageReleaseItem> = emptyList(),
+    val packageCompatibilityWarnings: List<com.example.model.PackageCompatibilityWarning> = emptyList(),
+    val isCheckingPackageVersions: Boolean = false,
+    val selectedPackageForVersionInstall: String? = null,
+    val showPackageVersionDialog: Boolean = false,
+    val communityExtensions: List<com.example.model.IdeExtension> = emptyList(),
+    val isFetchingExtensions: Boolean = false,
+    val selectedExtensionTab: Int = 0,
+    val activeDocumentSymbols: List<com.example.model.DocumentSymbol> = emptyList(),
+    val showSymbolOutlineDialog: Boolean = false,
+    val showRunConfigDialog: Boolean = false,
+    val replCommandHistory: List<String> = emptyList(),
+    val replHistoryIndex: Int = -1,
+    val regexTesterPattern: String = "",
+    val regexTesterInput: String = "",
+    val regexTesterMatches: List<String> = emptyList(),
+    val jsonFormatterInput: String = "",
+    val jsonFormatterOutput: String = "",
+    val jsonFormatterError: String? = null,
     val syncState: SyncState = SyncState(),
     val cloudProjects: List<CloudProject> = emptyList(),
     val snackbarMessage: String? = null,
@@ -140,9 +168,12 @@ class IdeViewModel(
 ) : ViewModel() {
 
     val deviceFileRepo = com.example.workspace.DeviceFileRepository(appContext)
+    val checkpointManager = com.example.checkpoint.CodeCheckpointManager(appContext)
+    val extensionManager = com.example.extension.ExtensionManager(appContext)
     private var currentUserId: String? = initialUserId
     private var syncRepository: CloudSyncRepository? = initialSyncRepository
     private var apkDownloadJob: Job? = null
+    private var searchJob: Job? = null
 
     private val _uiState = MutableStateFlow(IdeUiState())
     val uiState: StateFlow<IdeUiState> = _uiState.asStateFlow()
@@ -257,6 +288,10 @@ class IdeViewModel(
                     envs.firstOrNull { it.id == activeEnv }?.packages?.map { it.name }?.toSet() ?: emptySet(),
                     activeEnv
                 )
+                loadCheckpoints()
+                refreshExtensions()
+                refreshConnectivity()
+                refreshDocumentSymbols()
                 if (savedSettings.autoCheckUpdates) {
                     viewModelScope.launch {
                         checkForAppUpdates(manual = false)
@@ -935,13 +970,20 @@ class IdeViewModel(
             val autoImps = if (targetName.endsWith(".py", ignoreCase = true)) {
                 PythonDiagnosticsEngine.detectMissingAutoImports(snapshotContent)
             } else emptyList()
+            val docSymbols = if (targetName.endsWith(".py", ignoreCase = true)) {
+                com.example.editor.PythonCompletionEngine.parseDocumentSymbols(snapshotContent)
+            } else emptyList()
 
             _uiState.update { cur ->
                 val active = cur.activeTab
                 if (active == null || active.id != targetTabId || active.content != snapshotContent) {
                     cur
                 } else {
-                    cur.copy(diagnostics = diags, missingAutoImports = autoImps)
+                    cur.copy(
+                        diagnostics = diags,
+                        missingAutoImports = autoImps,
+                        activeDocumentSymbols = docSymbols
+                    )
                 }
             }
         }
@@ -1016,6 +1058,10 @@ class IdeViewModel(
             if (state.settings.formatOnSave && isExtensionEnabled("black-fmt") && tab.name.endsWith(".py")) {
                 contentToSave = PythonDiagnosticsEngine.formatPythonCode(contentToSave, state.settings.tabWidth)
             }
+            if (tab.name.endsWith(".py")) {
+                val enabledIds = state.extensions.filter { it.enabled }.map { it.id }.toSet()
+                contentToSave = extensionManager.applyEnabledPreSaveHooks(enabledIds, tab.relativePath, contentToSave)
+            }
             val writeRes = runCatching {
                 workspaceRepo.writeFile(tab.absolutePath, tab.safUriString, contentToSave)
             }
@@ -1035,6 +1081,8 @@ class IdeViewModel(
             if (!tab.isExternalDeviceFile) {
                 refreshGitStatus()
             }
+            triggerAutoCheckpoint(tab.copy(content = contentToSave))
+            refreshDocumentSymbols()
             onComplete?.invoke()
         }
     }
@@ -1648,6 +1696,7 @@ class IdeViewModel(
             // Save first if editable
             if (!tab.isReadOnly) {
                 runCatching { workspaceRepo.writeFile(tab.absolutePath, tab.safUriString, tab.content) }
+                triggerAutoCheckpoint(tab)
             }
             val execWorkDir = if (tab.isExternalDeviceFile) {
                 File(tab.absolutePath).parentFile ?: state.activeProjectDir
@@ -1700,18 +1749,22 @@ class IdeViewModel(
     }
 
     private suspend fun installMissingImports(missing: List<MissingImportInfo>, onDone: () -> Unit) {
+        refreshConnectivity()
+        if (!_uiState.value.isOnline) {
+            appendTerminal("Auto-install blocked: Device is offline. Running script with existing packages.", isError = true)
+            _uiState.update { it.copy(snackbarMessage = "Offline: Could not download missing packages") }
+            onDone()
+            return
+        }
         val envId = _uiState.value.activeEnvId
         val spDir = runtimeManager.sitePackagesDir(envId)
         for (item in missing) {
             appendTerminal("pip install ${item.pypiPackage} (${item.note})...", isSystemInfo = true)
             val pkg = ImportResolver.fetchPypiPackageDetails(item.pypiPackage, spDir)
-                ?: com.example.model.InstalledPackage(
-                    name = item.pypiPackage,
-                    version = item.latestVersion ?: "1.0.0",
-                    summary = item.note,
-                    isPurePython = item.isPurePython,
-                    arm64WheelSupported = item.arm64Ready
-                )
+            if (pkg == null) {
+                appendTerminal("ERROR: Failed to download '${item.pypiPackage}' from PyPI.", isError = true)
+                continue
+            }
             val updatedEnvs = runtimeManager.installPackage(envId, pkg)
             _uiState.update { it.copy(environments = updatedEnvs) }
             appendTerminal("Installed ${pkg.name}==${pkg.version}", isSystemInfo = true)
@@ -1836,6 +1889,25 @@ class IdeViewModel(
                     sitePackagesDir = spDir,
                     appContext = appContext
                 )
+                // Inject Run Configuration CLI arguments and environment variables
+                val rawArgs = state.settings.activeRunArgs.trim()
+                if (rawArgs.isNotEmpty()) {
+                    val parsedArgs = rawArgs.split(Regex("\\s+")).filter { it.isNotBlank() }
+                    interpreter.setCustomArgv(tab.name, parsedArgs)
+                }
+                val rawEnv = state.settings.activeRunEnv.trim()
+                if (rawEnv.isNotEmpty()) {
+                    val envMap = mutableMapOf<String, String>()
+                    rawEnv.lines().forEach { l ->
+                        val eq = l.indexOf('=')
+                        if (eq > 0) {
+                            val k = l.substring(0, eq).trim()
+                            val v = l.substring(eq + 1).trim()
+                            if (k.isNotEmpty()) envMap[k] = v
+                        }
+                    }
+                    interpreter.setCustomEnv(envMap)
+                }
                 replInterpreter = interpreter
                 try {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -1935,6 +2007,10 @@ class IdeViewModel(
     fun submitReplCommand(command: String) {
         val clean = command.trim()
         if (clean.isEmpty()) return
+        _uiState.update {
+            val history = (it.replCommandHistory.filter { h -> h != clean } + clean).takeLast(100)
+            it.copy(replCommandHistory = history, replHistoryIndex = -1)
+        }
         appendTerminal(">>> $clean", isInputEcho = true)
         viewModelScope.launch {
             val interp = replInterpreter ?: PythonInterpreter(
@@ -1994,21 +2070,39 @@ class IdeViewModel(
     fun installPackageByName(packageName: String) {
         val clean = packageName.trim()
         if (clean.isBlank()) return
+        refreshConnectivity()
+        if (!_uiState.value.isOnline) {
+            _uiState.update { it.copy(snackbarMessage = "Installation blocked: No internet connection") }
+            appendTerminal("ERROR: Cannot install '$clean' — device is offline.", isError = true)
+            return
+        }
+        if (clean.contains("==")) {
+            val parts = clean.split("==", limit = 2)
+            val pkgName = parts[0].trim()
+            val ver = parts[1].trim()
+            if (pkgName.isNotEmpty() && ver.isNotEmpty()) {
+                val resolvedName = ImportResolver.IMPORT_TO_PYPI_MAP[pkgName] ?: pkgName
+                installSelectedPackageVersion(resolvedName, ver)
+                return
+            }
+        }
         viewModelScope.launch {
             val envId = _uiState.value.activeEnvId
             val spDir = runtimeManager.sitePackagesDir(envId)
-            _uiState.update { it.copy(snackbarMessage = "Resolving $clean on PyPI...") }
             val resolvedName = ImportResolver.IMPORT_TO_PYPI_MAP[clean] ?: clean
+            _uiState.update { it.copy(snackbarMessage = "Resolving $resolvedName on PyPI...") }
+            appendTerminal("pip install $resolvedName...", isSystemInfo = true)
             val pkg = ImportResolver.fetchPypiPackageDetails(resolvedName, spDir)
-                ?: com.example.model.InstalledPackage(
-                    name = resolvedName,
-                    version = "latest",
-                    summary = "Installed in active PySlate environment",
-                    isPurePython = !ImportResolver.NATIVE_EXTENSION_PACKAGES.contains(resolvedName),
-                    arm64WheelSupported = true
-                )
+            if (pkg == null) {
+                appendTerminal("ERROR: Could not find or download '$resolvedName' from PyPI.", isError = true)
+                _uiState.update { it.copy(snackbarMessage = "Failed to install '$resolvedName' from PyPI") }
+                return@launch
+            }
             val envs = runtimeManager.installPackage(envId, pkg)
-            _uiState.update { it.copy(environments = envs, snackbarMessage = "Installed ${pkg.name} ${pkg.version}") }
+            _uiState.update { it.copy(environments = envs, snackbarMessage = "Installed ${pkg.name}==${pkg.version}") }
+            appendTerminal("Successfully installed ${pkg.name}==${pkg.version}", isSystemInfo = true)
+            val pkgs = envs.firstOrNull { it.id == envId }?.packages?.map { it.name }?.toSet() ?: emptySet()
+            resetReplInterpreter(_uiState.value.activeProjectDir, pkgs, envId)
         }
     }
 
@@ -2043,45 +2137,634 @@ class IdeViewModel(
         _uiState.value.extensions.firstOrNull { it.id == id }?.enabled ?: true
 
     // Search & Replace
-    fun updateSearchParams(query: String? = null, replace: String? = null, regex: Boolean? = null, caseSensitive: Boolean? = null) {
+    fun updateSearchParams(
+        query: String? = null,
+        replace: String? = null,
+        regex: Boolean? = null,
+        caseSensitive: Boolean? = null,
+        wholeWord: Boolean? = null,
+        scope: com.example.model.SearchScope? = null
+    ) {
         _uiState.update {
             it.copy(
                 searchQuery = query ?: it.searchQuery,
                 replaceQuery = replace ?: it.replaceQuery,
                 searchUseRegex = regex ?: it.searchUseRegex,
-                searchCaseSensitive = caseSensitive ?: it.searchCaseSensitive
+                searchCaseSensitive = caseSensitive ?: it.searchCaseSensitive,
+                searchWholeWord = wholeWord ?: it.searchWholeWord,
+                searchScope = scope ?: it.searchScope
             )
         }
         runProjectSearch()
     }
 
+    fun toggleReplaceRow() {
+        _uiState.update { it.copy(isReplaceRowExpanded = !it.isReplaceRowExpanded) }
+    }
+
+    fun stepSearchMatch(forward: Boolean) {
+        val matches = _uiState.value.searchResults
+        if (matches.isEmpty()) return
+        val cur = _uiState.value.activeSearchMatchIndex
+        val next = if (forward) {
+            (cur + 1) % matches.size
+        } else {
+            if (cur - 1 < 0) matches.size - 1 else cur - 1
+        }
+        _uiState.update { it.copy(activeSearchMatchIndex = next) }
+        val targetMatch = matches.getOrNull(next) ?: return
+        jumpToSearchMatch(targetMatch)
+    }
+
+    fun jumpToSearchMatch(match: SearchMatch) {
+        openFileByPath(match.relativePath, match.lineNumber, match.safUriString)
+        _uiState.update { cur ->
+            val idx = cur.openTabs.indexOfFirst { it.relativePath == match.relativePath }
+            if (idx != -1) {
+                val tabs = cur.openTabs.toMutableList()
+                tabs[idx] = tabs[idx].copy(cursorLine = match.lineNumber, cursorColumn = match.startColumn)
+                cur.copy(openTabs = tabs, activeTabIndex = idx)
+            } else cur
+        }
+    }
+
     fun runProjectSearch() {
+        searchJob?.cancel()
         val state = _uiState.value
-        viewModelScope.launch {
+        if (state.searchQuery.isBlank()) {
+            _uiState.update { it.copy(searchResults = emptyList(), activeSearchMatchIndex = 0) }
+            return
+        }
+        val openTabsMap = state.openTabs.associate { it.relativePath to it.content }
+        val targetRelative = if (state.searchScope == com.example.model.SearchScope.CURRENT_FILE) {
+            state.activeTab?.relativePath
+        } else null
+
+        searchJob = viewModelScope.launch {
+            delay(150L)
             val results = workspaceRepo.searchInWorkspace(
-                state.fileTree,
-                state.searchQuery,
-                state.searchUseRegex,
-                state.searchCaseSensitive
+                nodes = state.fileTree,
+                query = state.searchQuery,
+                useRegex = state.searchUseRegex,
+                caseSensitive = state.searchCaseSensitive,
+                wholeWord = state.searchWholeWord,
+                scope = state.searchScope,
+                targetRelativePath = targetRelative,
+                openTabsMap = openTabsMap
             )
-            _uiState.update { it.copy(searchResults = results) }
+            _uiState.update {
+                it.copy(
+                    searchResults = results,
+                    activeSearchMatchIndex = if (results.isNotEmpty()) it.activeSearchMatchIndex.coerceIn(0, results.lastIndex) else 0
+                )
+            }
+        }
+    }
+
+    fun replaceSingleMatch() {
+        val state = _uiState.value
+        val matches = state.searchResults
+        val idx = state.activeSearchMatchIndex
+        val match = matches.getOrNull(idx) ?: return
+        val tab = state.openTabs.firstOrNull { it.relativePath == match.relativePath }
+        viewModelScope.launch {
+            val originalContent = tab?.content ?: runCatching {
+                if (match.safUriString != null) {
+                    appContext.contentResolver.openInputStream(Uri.parse(match.safUriString))?.bufferedReader()?.use { it.readText() } ?: ""
+                } else {
+                    File(match.absolutePath).readText()
+                }
+            }.getOrDefault("")
+
+            val lines = originalContent.lines().toMutableList()
+            val lineIdx = match.lineNumber - 1
+            if (lineIdx in lines.indices) {
+                val lineStr = lines[lineIdx]
+                val startCol = (match.startColumn - 1).coerceIn(0, lineStr.length)
+                val endCol = (match.endColumn - 1).coerceIn(startCol, lineStr.length)
+                val newLineStr = lineStr.substring(0, startCol) + state.replaceQuery + lineStr.substring(endCol)
+                lines[lineIdx] = newLineStr
+                val newContent = lines.joinToString("\n")
+
+                if (tab != null) {
+                    _uiState.update { cur ->
+                        val tabs = cur.openTabs.map {
+                            if (it.relativePath == tab.relativePath) {
+                                it.copy(content = newContent, savedContent = newContent)
+                            } else it
+                        }
+                        cur.copy(openTabs = tabs)
+                    }
+                    workspaceRepo.writeFile(tab.absolutePath, tab.safUriString, newContent)
+                } else {
+                    workspaceRepo.writeFile(match.absolutePath, match.safUriString, newContent)
+                }
+                _uiState.update { it.copy(snackbarMessage = "Replaced match in ${match.fileName}") }
+                runProjectSearch()
+            }
         }
     }
 
     fun replaceAllInProject() {
         val state = _uiState.value
+        val openTabsMap = state.openTabs.associate { it.relativePath to it.content }
+        val targetRelative = if (state.searchScope == com.example.model.SearchScope.CURRENT_FILE) {
+            state.activeTab?.relativePath
+        } else null
+
         viewModelScope.launch {
-            val count = workspaceRepo.replaceInWorkspace(
-                state.fileTree,
-                state.searchQuery,
-                state.replaceQuery,
-                state.searchUseRegex,
-                state.searchCaseSensitive
+            val res = workspaceRepo.replaceInWorkspace(
+                nodes = state.fileTree,
+                query = state.searchQuery,
+                replacement = state.replaceQuery,
+                useRegex = state.searchUseRegex,
+                caseSensitive = state.searchCaseSensitive,
+                wholeWord = state.searchWholeWord,
+                scope = state.searchScope,
+                targetRelativePath = targetRelative,
+                openTabsMap = openTabsMap
             )
+            val updatedTabs = state.openTabs.map { tab ->
+                val newContent = res.updatedOpenTabContents[tab.relativePath]
+                if (newContent != null) {
+                    tab.copy(content = newContent, savedContent = newContent)
+                } else tab
+            }
             val tree = state.activeProjectDir?.let { workspaceRepo.buildLocalTree(it) } ?: state.fileTree
-            _uiState.update { it.copy(fileTree = tree, snackbarMessage = "Replaced matches in $count file(s)") }
+            _uiState.update {
+                it.copy(
+                    fileTree = tree,
+                    openTabs = updatedTabs,
+                    snackbarMessage = "Replaced ${res.matchesReplaced} match(es) across ${res.filesChanged} file(s)"
+                )
+            }
             runProjectSearch()
         }
+    }
+
+    // Checkpoint Management
+    fun loadCheckpoints() {
+        val projectName = _uiState.value.activeProjectName
+        viewModelScope.launch {
+            val list = checkpointManager.listCheckpoints(projectName)
+            _uiState.update { it.copy(codeCheckpoints = list) }
+        }
+    }
+
+    fun createManualCheckpoint(label: String, notes: String = "") {
+        val state = _uiState.value
+        val tab = state.activeTab ?: run {
+            _uiState.update { it.copy(snackbarMessage = "No active file to checkpoint") }
+            return
+        }
+        val projectName = state.activeProjectName
+        viewModelScope.launch {
+            val cp = checkpointManager.createCheckpoint(
+                projectName = projectName,
+                label = label.ifBlank { "Checkpoint: ${tab.name}" },
+                notes = notes,
+                scope = com.example.model.CheckpointScope.FILE,
+                targetFileRelativePath = tab.relativePath,
+                fileContent = tab.content,
+                isManual = true
+            )
+            loadCheckpoints()
+            _uiState.update { it.copy(snackbarMessage = "Created checkpoint '${cp.label}'") }
+        }
+    }
+
+    fun restoreCheckpoint(checkpoint: com.example.model.CodeCheckpoint) {
+        val projectName = _uiState.value.activeProjectName
+        viewModelScope.launch {
+            val content = checkpointManager.getSnapshotContent(projectName, checkpoint.id) ?: run {
+                _uiState.update { it.copy(snackbarMessage = "Checkpoint snapshot data not found") }
+                return@launch
+            }
+            val relPath = checkpoint.targetFileRelativePath ?: return@launch
+            val tab = _uiState.value.openTabs.firstOrNull { it.relativePath == relPath }
+            if (tab != null) {
+                runCatching { workspaceRepo.writeFile(tab.absolutePath, tab.safUriString, content) }
+                _uiState.update { cur ->
+                    val tabs = cur.openTabs.map {
+                        if (it.relativePath == relPath) it.copy(content = content, savedContent = content) else it
+                    }
+                    cur.copy(openTabs = tabs)
+                }
+            } else {
+                val file = _uiState.value.activeProjectDir?.let { File(it, relPath) }
+                file?.parentFile?.mkdirs()
+                file?.writeText(content)
+                openFileByPath(relPath, null)
+            }
+            refreshDocumentSymbols()
+            _uiState.update {
+                it.copy(
+                    showCheckpointDiffDialog = false,
+                    selectedCheckpointForDiff = null,
+                    snackbarMessage = "Restored checkpoint '${checkpoint.label}'"
+                )
+            }
+        }
+    }
+
+    fun deleteCheckpoint(checkpoint: com.example.model.CodeCheckpoint) {
+        val projectName = _uiState.value.activeProjectName
+        viewModelScope.launch {
+            checkpointManager.deleteCheckpoint(projectName, checkpoint.id)
+            loadCheckpoints()
+            _uiState.update { it.copy(snackbarMessage = "Deleted checkpoint") }
+        }
+    }
+
+    fun previewCheckpointDiff(checkpoint: com.example.model.CodeCheckpoint) {
+        val projectName = _uiState.value.activeProjectName
+        viewModelScope.launch {
+            val snapshotContent = checkpointManager.getSnapshotContent(projectName, checkpoint.id) ?: ""
+            val relPath = checkpoint.targetFileRelativePath ?: ""
+            val curContent = _uiState.value.openTabs.firstOrNull { it.relativePath == relPath }?.content
+                ?: runCatching {
+                    _uiState.value.activeProjectDir?.let { File(it, relPath).readText() } ?: ""
+                }.getOrDefault("")
+
+            val diffLines = checkpointManager.computeDiff(snapshotContent, curContent)
+            _uiState.update {
+                it.copy(
+                    selectedCheckpointForDiff = checkpoint,
+                    checkpointDiffLines = diffLines,
+                    showCheckpointDiffDialog = true
+                )
+            }
+        }
+    }
+
+    fun closeCheckpointDiffDialog() {
+        _uiState.update {
+            it.copy(showCheckpointDiffDialog = false, selectedCheckpointForDiff = null, checkpointDiffLines = emptyList())
+        }
+    }
+
+    private fun triggerAutoCheckpoint(tab: EditorTab) {
+        if (!_uiState.value.settings.enableCodeCheckpoints) return
+        val projectName = _uiState.value.activeProjectName
+        val maxRetention = _uiState.value.settings.maxCheckpointsPerFile
+        viewModelScope.launch {
+            checkpointManager.createCheckpoint(
+                projectName = projectName,
+                label = "Auto ${tab.name}",
+                notes = "Auto snapshot",
+                scope = com.example.model.CheckpointScope.FILE,
+                targetFileRelativePath = tab.relativePath,
+                fileContent = tab.content,
+                isManual = false,
+                maxRetention = maxRetention
+            )
+            loadCheckpoints()
+        }
+    }
+
+    // Package Versioning & Connectivity Guard
+    fun refreshConnectivity() {
+        val online = ImportResolver.checkConnectivity(appContext)
+        _uiState.update { it.copy(isOnline = online) }
+    }
+
+    fun inspectPackageVersions(packageName: String) {
+        refreshConnectivity()
+        if (!_uiState.value.isOnline) {
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = "Cannot fetch versions: Device is offline",
+                    packageCompatibilityWarnings = listOf(
+                        com.example.model.PackageCompatibilityWarning(
+                            kind = com.example.model.CompatibilityWarningKind.OFFLINE,
+                            title = "No Internet Connection",
+                            description = "Cannot verify or download packages from PyPI without an active network connection."
+                        )
+                    ),
+                    showPackageVersionDialog = true,
+                    selectedPackageForVersionInstall = packageName,
+                    packageVersionResults = emptyList()
+                )
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isCheckingPackageVersions = true,
+                    selectedPackageForVersionInstall = packageName,
+                    showPackageVersionDialog = true,
+                    packageVersionResults = emptyList(),
+                    packageCompatibilityWarnings = emptyList()
+                )
+            }
+            val releases = ImportResolver.fetchPackageReleases(packageName)
+            val currentEnvPackages = _uiState.value.activeEnv?.packages ?: emptyList()
+            val latestVersion = releases.firstOrNull()?.version ?: ""
+            val warnings = ImportResolver.analyzePackageCompatibility(
+                context = appContext,
+                packageName = packageName,
+                version = latestVersion,
+                installedPackages = currentEnvPackages
+            )
+
+            _uiState.update {
+                it.copy(
+                    isCheckingPackageVersions = false,
+                    packageVersionResults = releases,
+                    packageCompatibilityWarnings = warnings
+                )
+            }
+        }
+    }
+
+    fun installSelectedPackageVersion(packageName: String, version: String) {
+        refreshConnectivity()
+        if (!_uiState.value.isOnline) {
+            _uiState.update { it.copy(snackbarMessage = "Installation blocked: No internet connection") }
+            return
+        }
+        val envId = _uiState.value.activeEnvId
+        val spDir = runtimeManager.sitePackagesDir(envId)
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    showPackageVersionDialog = false,
+                    snackbarMessage = "Installing $packageName==$version..."
+                )
+            }
+            appendTerminal("pip install $packageName==$version...", isSystemInfo = true)
+            val installed = ImportResolver.installSpecificPackageVersion(
+                packageName = packageName,
+                version = version,
+                sitePackagesDir = spDir
+            )
+            if (installed != null) {
+                val envs = runtimeManager.installPackage(envId, installed)
+                appendTerminal("Successfully installed ${installed.name}==${installed.version}", isSystemInfo = true)
+                _uiState.update {
+                    it.copy(
+                        environments = envs,
+                        snackbarMessage = "Installed ${installed.name}==${installed.version}"
+                    )
+                }
+                val pkgs = envs.firstOrNull { it.id == envId }?.packages?.map { it.name }?.toSet() ?: emptySet()
+                resetReplInterpreter(_uiState.value.activeProjectDir, pkgs, envId)
+            } else {
+                appendTerminal("Installation failed: Could not download $packageName==$version from PyPI", isError = true)
+                _uiState.update { it.copy(snackbarMessage = "Failed to install $packageName==$version") }
+            }
+        }
+    }
+
+    private fun refreshEnvironments() {
+        viewModelScope.launch {
+            val envs = runtimeManager.loadEnvironments()
+            _uiState.update { it.copy(environments = envs) }
+        }
+    }
+
+    fun closePackageVersionDialog() {
+        _uiState.update {
+            it.copy(
+                showPackageVersionDialog = false,
+                selectedPackageForVersionInstall = null,
+                packageVersionResults = emptyList(),
+                packageCompatibilityWarnings = emptyList()
+            )
+        }
+    }
+
+    // Community Extensions & Sideloading
+    fun setSelectedExtensionTab(tabIndex: Int) {
+        _uiState.update { it.copy(selectedExtensionTab = tabIndex) }
+        if (tabIndex == 1 && _uiState.value.communityExtensions.isEmpty()) {
+            fetchCommunityExtensions()
+        }
+    }
+
+    fun fetchCommunityExtensions() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isFetchingExtensions = true) }
+            val list = extensionManager.fetchCommunityRegistry()
+            _uiState.update {
+                it.copy(
+                    isFetchingExtensions = false,
+                    communityExtensions = list
+                )
+            }
+        }
+    }
+
+    fun installExtensionFromCommunity(ext: com.example.model.IdeExtension) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(snackbarMessage = "Installing extension ${ext.name}...") }
+            val ok = extensionManager.installCommunityExtension(ext)
+            if (ok) {
+                refreshExtensions()
+                fetchCommunityExtensions()
+                _uiState.update { it.copy(snackbarMessage = "Installed ${ext.name}") }
+                appendTerminal("Extension ${ext.name} installed.", isSystemInfo = true)
+            } else {
+                _uiState.update { it.copy(snackbarMessage = "Failed to install ${ext.name}") }
+            }
+        }
+    }
+
+    fun installExtensionFromZipUri(uri: Uri) {
+        viewModelScope.launch {
+            val res = extensionManager.installFromZipUri(uri)
+            res.onSuccess { installed ->
+                refreshExtensions()
+                _uiState.update { it.copy(snackbarMessage = "Installed ${installed.name} from ZIP") }
+                appendTerminal("Extension ${installed.name} sideloaded from ZIP.", isSystemInfo = true)
+            }
+            res.onFailure { e ->
+                _uiState.update { it.copy(snackbarMessage = "Sideload failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun uninstallCustomExtension(extId: String) {
+        viewModelScope.launch {
+            val success = extensionManager.uninstallExtension(extId)
+            if (success) {
+                refreshExtensions()
+                _uiState.update { it.copy(snackbarMessage = "Uninstalled extension") }
+            }
+        }
+    }
+
+    fun refreshExtensions() {
+        viewModelScope.launch {
+            val disabled = _uiState.value.extensions.filter { !it.enabled }.map { it.id }.toSet()
+            val list = extensionManager.listInstalledExtensions(disabled)
+            _uiState.update { it.copy(extensions = list) }
+        }
+    }
+
+    // Developer QoL Suite
+    fun refreshDocumentSymbols() {
+        val tab = _uiState.value.activeTab ?: return
+        if (!tab.name.endsWith(".py", ignoreCase = true)) {
+            _uiState.update { it.copy(activeDocumentSymbols = emptyList()) }
+            return
+        }
+        val symbols = com.example.editor.PythonCompletionEngine.parseDocumentSymbols(tab.content)
+        _uiState.update { it.copy(activeDocumentSymbols = symbols) }
+    }
+
+    fun toggleSymbolOutline(show: Boolean? = null) {
+        val next = show ?: !_uiState.value.showSymbolOutlineDialog
+        if (next) refreshDocumentSymbols()
+        _uiState.update { it.copy(showSymbolOutlineDialog = next) }
+    }
+
+    fun jumpToDocumentSymbol(symbol: com.example.model.DocumentSymbol) {
+        _uiState.update { cur ->
+            val tab = cur.activeTab ?: return@update cur
+            val idx = cur.activeTabIndex
+            val tabs = cur.openTabs.toMutableList()
+            tabs[idx] = tabs[idx].copy(cursorLine = symbol.startLine, cursorColumn = symbol.startColumn)
+            cur.copy(openTabs = tabs, showSymbolOutlineDialog = false)
+        }
+    }
+
+    fun toggleRunConfig(show: Boolean? = null) {
+        val next = show ?: !_uiState.value.showRunConfigDialog
+        _uiState.update { it.copy(showRunConfigDialog = next) }
+    }
+
+    fun saveRunConfig(args: String, env: String) {
+        viewModelScope.launch {
+            settingsStore.setActiveRunArgs(args)
+            settingsStore.setActiveRunEnv(env)
+            _uiState.update {
+                it.copy(
+                    showRunConfigDialog = false,
+                    settings = it.settings.copy(activeRunArgs = args, activeRunEnv = env),
+                    snackbarMessage = "Saved Run Configuration"
+                )
+            }
+        }
+    }
+
+    fun navigateReplHistory(up: Boolean): String? {
+        val history = _uiState.value.replCommandHistory
+        if (history.isEmpty()) return null
+        val curIdx = _uiState.value.replHistoryIndex
+        val newIdx = if (up) {
+            if (curIdx == -1) history.lastIndex else (curIdx - 1).coerceAtLeast(0)
+        } else {
+            if (curIdx == -1 || curIdx >= history.lastIndex) -1 else curIdx + 1
+        }
+        _uiState.update { it.copy(replHistoryIndex = newIdx) }
+        return if (newIdx in history.indices) history[newIdx] else ""
+    }
+
+    fun setRegexTesterPattern(pattern: String) {
+        _uiState.update { it.copy(regexTesterPattern = pattern) }
+        executeRegexTest()
+    }
+
+    fun setRegexTesterInput(input: String) {
+        _uiState.update { it.copy(regexTesterInput = input) }
+        executeRegexTest()
+    }
+
+    private fun executeRegexTest() {
+        val pattern = _uiState.value.regexTesterPattern
+        val text = _uiState.value.regexTesterInput
+        if (pattern.isBlank()) {
+            _uiState.update { it.copy(regexTesterMatches = emptyList()) }
+            return
+        }
+        val matches = runCatching {
+            val r = Regex(pattern)
+            r.findAll(text).map { m ->
+                "Match [${m.range.first}..${m.range.last}]: '${m.value}'" +
+                    (if (m.groups.size > 1) " (groups: ${m.groupValues.drop(1).joinToString(", ")})" else "")
+            }.toList()
+        }.getOrElse { listOf("Regex Error: ${it.message}") }
+        _uiState.update { it.copy(regexTesterMatches = matches) }
+    }
+
+    fun setJsonFormatterInput(input: String) {
+        _uiState.update { it.copy(jsonFormatterInput = input) }
+    }
+
+    fun formatJson() {
+        val raw = _uiState.value.jsonFormatterInput.trim()
+        if (raw.isBlank()) {
+            _uiState.update { it.copy(jsonFormatterOutput = "", jsonFormatterError = null) }
+            return
+        }
+        try {
+            val formatted = if (raw.startsWith("[")) {
+                org.json.JSONArray(raw).toString(2)
+            } else {
+                org.json.JSONObject(raw).toString(2)
+            }
+            _uiState.update { it.copy(jsonFormatterOutput = formatted, jsonFormatterError = null) }
+        } catch (e: Exception) {
+            _uiState.update { it.copy(jsonFormatterError = "Invalid JSON: ${e.message}") }
+        }
+    }
+
+    fun handleTerminalLineClick(lineText: String) {
+        val regex = Regex("""File\s+"([^"]+)",\s+line\s+(\d+)""")
+        val m = regex.find(lineText)
+        if (m != null) {
+            val filePart = m.groupValues[1]
+            val lineNum = m.groupValues[2].toIntOrNull() ?: 1
+            val fileName = filePart.substringAfterLast('/')
+            val relPath = _uiState.value.fileTree.let { findFileNodeByName(it, fileName) }?.relativePath ?: fileName
+            openFileByPath(relPath, lineNum)
+        }
+    }
+
+    private fun findFileNodeByName(nodes: List<WorkspaceFileNode>, name: String): WorkspaceFileNode? {
+        for (node in nodes) {
+            if (node.name == name && !node.isDirectory) return node
+            if (node.isDirectory) {
+                val found = findFileNodeByName(node.children, name)
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    fun openFileByPath(relativePath: String, targetLine: Int? = null, safUriString: String? = null) {
+        val node = findFileNodeByPath(_uiState.value.fileTree, relativePath)
+        if (node != null) {
+            openFileNode(node, targetLine)
+        } else {
+            val projectDir = _uiState.value.activeProjectDir
+            val file = projectDir?.let { File(it, relativePath) }
+            if (file != null && file.exists()) {
+                val tempNode = WorkspaceFileNode(
+                    name = file.name,
+                    relativePath = relativePath,
+                    absolutePath = file.absolutePath,
+                    isDirectory = file.isDirectory,
+                    sizeBytes = file.length(),
+                    safUriString = safUriString
+                )
+                openFileNode(tempNode, targetLine)
+            }
+        }
+    }
+
+    private fun findFileNodeByPath(nodes: List<WorkspaceFileNode>, relPath: String): WorkspaceFileNode? {
+        for (node in nodes) {
+            if (node.relativePath == relPath) return node
+            if (node.isDirectory) {
+                val found = findFileNodeByPath(node.children, relPath)
+                if (found != null) return found
+            }
+        }
+        return null
     }
 
     // Git Operations

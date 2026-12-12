@@ -230,6 +230,43 @@ object PythonCompletionCatalog {
             CompletionMemberSpec("line", "draw.line(xy, fill=None, width=1)", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("polygon", "draw.polygon(xy, fill=None, outline=None)", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("text", "draw.text(xy, text, fill=None)", CompletionSuggestionKind.METHOD)
+        ),
+        "requests.Response" to listOf(
+            CompletionMemberSpec("status_code", "Response.status_code -> int", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("text", "Response.text -> str", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("content", "Response.content -> bytes", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("json", "Response.json() -> Any", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("headers", "Response.headers -> CaseInsensitiveDict", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("ok", "Response.ok -> bool", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("url", "Response.url -> str", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("raise_for_status", "Response.raise_for_status()", CompletionSuggestionKind.METHOD)
+        ),
+        "re.Pattern" to listOf(
+            CompletionMemberSpec("search", "Pattern.search(string[, pos, endpos]) -> Match | None", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("match", "Pattern.match(string[, pos, endpos]) -> Match | None", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("fullmatch", "Pattern.fullmatch(string[, pos, endpos]) -> Match | None", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("split", "Pattern.split(string, maxsplit=0) -> list[str]", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("findall", "Pattern.findall(string) -> list", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("sub", "Pattern.sub(repl, string, count=0) -> str", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("pattern", "Pattern.pattern -> str", CompletionSuggestionKind.FIELD, "", "")
+        ),
+        "re.Match" to listOf(
+            CompletionMemberSpec("group", "Match.group([group1, ...])", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("groups", "Match.groups(default=None) -> tuple", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("groupdict", "Match.groupdict(default=None) -> dict", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("start", "Match.start([group]) -> int", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("end", "Match.end([group]) -> int", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("span", "Match.span([group]) -> (int, int)", CompletionSuggestionKind.METHOD)
+        ),
+        "io.TextIOWrapper" to listOf(
+            CompletionMemberSpec("read", "file.read(size=-1) -> str", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("readline", "file.readline(size=-1) -> str", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("readlines", "file.readlines(hint=-1) -> list[str]", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("write", "file.write(s) -> int", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("writelines", "file.writelines(lines)", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("close", "file.close()", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("seek", "file.seek(offset, whence=0) -> int", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("flush", "file.flush()", CompletionSuggestionKind.METHOD)
         )
     )
 
@@ -551,5 +588,57 @@ object PythonCompletionCatalog {
             summary = "Safe file reading/writing",
             code = "with open(\"data.txt\", \"r\") as f:\n    content = f.read()"
         )
+    )
+
+    val AUTO_IMPORTABLE_SYMBOLS: Map<String, String> = mapOf(
+        "Path" to "pathlib",
+        "Counter" to "collections",
+        "defaultdict" to "collections",
+        "deque" to "collections",
+        "namedtuple" to "collections",
+        "OrderedDict" to "collections",
+        "datetime" to "datetime",
+        "date" to "datetime",
+        "timedelta" to "datetime",
+        "timezone" to "datetime",
+        "dataclass" to "dataclasses",
+        "field" to "dataclasses",
+        "asdict" to "dataclasses",
+        "astuple" to "dataclasses",
+        "sleep" to "time",
+        "perf_counter" to "time",
+        "choice" to "random",
+        "randint" to "random",
+        "shuffle" to "random",
+        "sample" to "random",
+        "sqrt" to "math",
+        "ceil" to "math",
+        "floor" to "math",
+        "sin" to "math",
+        "cos" to "math",
+        "pi" to "math",
+        "sha256" to "hashlib",
+        "md5" to "hashlib",
+        "uuid4" to "uuid",
+        "StringIO" to "io",
+        "BytesIO" to "io",
+        "Enum" to "enum",
+        "auto" to "enum",
+        "reduce" to "functools",
+        "lru_cache" to "functools",
+        "partial" to "functools",
+        "wraps" to "functools",
+        "product" to "itertools",
+        "combinations" to "itertools",
+        "permutations" to "itertools",
+        "chain" to "itertools",
+        "Any" to "typing",
+        "Optional" to "typing",
+        "Union" to "typing",
+        "List" to "typing",
+        "Dict" to "typing",
+        "Set" to "typing",
+        "Tuple" to "typing",
+        "Callable" to "typing"
     )
 }

@@ -1,7 +1,13 @@
 package com.example.runtime
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import com.example.model.CompatibilityWarningKind
 import com.example.model.InstalledPackage
 import com.example.model.MissingImportInfo
+import com.example.model.PackageCompatibilityWarning
+import com.example.model.PackageReleaseItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -239,6 +245,226 @@ object ImportResolver {
             val stream = resp.body?.byteStream() ?: return
             extractPurePythonWheelStream(stream, sitePackagesDir)
         }
+    }
+
+    fun checkConnectivity(context: Context): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(false)
+    }
+
+    suspend fun fetchPackageReleases(packageName: String): List<PackageReleaseItem> = withContext(Dispatchers.IO) {
+        val clean = packageName.trim()
+        if (clean.isBlank()) return@withContext emptyList()
+        val url = "https://pypi.org/pypi/$clean/json"
+        return@withContext runCatching {
+            val req = Request.Builder().url(url).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList<PackageReleaseItem>()
+                val body = resp.body?.string() ?: return@use emptyList()
+                val json = JSONObject(body)
+                val releasesObj = json.optJSONObject("releases") ?: return@use emptyList()
+                val list = mutableListOf<PackageReleaseItem>()
+                val keys = releasesObj.keys()
+                while (keys.hasNext()) {
+                    val ver = keys.next()
+                    val filesArr = releasesObj.optJSONArray(ver)
+                    var hasPure = false
+                    var hasArm64 = false
+                    var hasAnyWheel = false
+                    var allYanked = filesArr != null && filesArr.length() > 0
+                    var reqPy: String? = null
+                    var uploadDate = ""
+                    if (filesArr != null) {
+                        for (i in 0 until filesArr.length()) {
+                            val f = filesArr.getJSONObject(i)
+                            val fname = f.optString("filename", "")
+                            if (fname.endsWith(".whl")) {
+                                hasAnyWheel = true
+                            }
+                            if (fname.contains("none-any.whl")) {
+                                hasPure = true
+                            }
+                            if (fname.contains("aarch64") || fname.contains("arm64") || fname.contains("linux")) {
+                                hasArm64 = true
+                            }
+                            if (reqPy == null) {
+                                reqPy = f.optString("requires_python", "").takeIf { it.isNotBlank() }
+                            }
+                            if (!f.optBoolean("yanked", false)) {
+                                allYanked = false
+                            }
+                            if (uploadDate.isEmpty()) {
+                                uploadDate = f.optString("upload_time", "").take(10)
+                            }
+                        }
+                    }
+                    val isPre = ver.contains("a") || ver.contains("b") || ver.contains("rc") || ver.contains("dev")
+                    list.add(
+                        PackageReleaseItem(
+                            version = ver,
+                            isPurePython = hasPure,
+                            hasArm64Wheel = hasArm64,
+                            requiresPython = reqPy,
+                            uploadDate = uploadDate,
+                            isPreRelease = isPre,
+                            hasWheel = hasAnyWheel || hasPure || hasArm64,
+                            yanked = allYanked
+                        )
+                    )
+                }
+                list.sortedWith(VersionComparator.reversed())
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun analyzePackageCompatibility(
+        context: Context,
+        packageName: String,
+        version: String,
+        installedPackages: List<InstalledPackage>
+    ): List<PackageCompatibilityWarning> = withContext(Dispatchers.IO) {
+        val warnings = mutableListOf<PackageCompatibilityWarning>()
+        if (!checkConnectivity(context)) {
+            warnings.add(
+                PackageCompatibilityWarning(
+                    kind = CompatibilityWarningKind.OFFLINE,
+                    title = "Offline Mode",
+                    description = "No internet connection detected. PyPI downloads are blocked until reconnected."
+                )
+            )
+            return@withContext warnings
+        }
+
+        val isNative = NATIVE_EXTENSION_PACKAGES.any { it.equals(packageName, ignoreCase = true) }
+        if (isNative) {
+            warnings.add(
+                PackageCompatibilityWarning(
+                    kind = CompatibilityWarningKind.NATIVE_BINARY_REQUIRED,
+                    title = "Native C-Extension",
+                    description = "$packageName contains compiled C/C++ code. Pure-Python submodules or ARM64 prebuilds will be used."
+                )
+            )
+        }
+
+        val alreadyInstalled = installedPackages.firstOrNull { it.name.equals(packageName, ignoreCase = true) }
+        if (alreadyInstalled != null && alreadyInstalled.version != version) {
+            warnings.add(
+                PackageCompatibilityWarning(
+                    kind = CompatibilityWarningKind.DEPENDENCY_CONFLICT,
+                    title = "Version Replacement",
+                    description = "Currently installed version is ${alreadyInstalled.version}. Installing $version will replace it."
+                )
+            )
+        }
+
+        warnings
+    }
+
+    suspend fun installSpecificPackageVersion(
+        packageName: String,
+        version: String,
+        sitePackagesDir: File
+    ): InstalledPackage? = withContext(Dispatchers.IO) {
+        val clean = packageName.trim()
+        val cleanVer = version.trim()
+        val url = if (cleanVer.isNotBlank() && cleanVer != "latest") {
+            "https://pypi.org/pypi/$clean/$cleanVer/json"
+        } else {
+            "https://pypi.org/pypi/$clean/json"
+        }
+
+        return@withContext runCatching {
+            val req = Request.Builder().url(url).build()
+            val parsed = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string() ?: return@use null
+                val json = JSONObject(body)
+                val info = json.getJSONObject("info")
+                val resolvedVer = info.optString("version", cleanVer)
+                val summary = info.optString("summary", "Python package from PyPI").take(140)
+                val urls = json.optJSONArray("urls")
+                var purePython = !NATIVE_EXTENSION_PACKAGES.any { it.equals(clean, ignoreCase = true) }
+                var chosenWheelUrl: String? = null
+                if (urls != null) {
+                    for (i in 0 until urls.length()) {
+                        val obj = urls.getJSONObject(i)
+                        val fileName = obj.optString("filename", "")
+                        if (fileName.contains("none-any.whl")) {
+                            purePython = true
+                            chosenWheelUrl = obj.optString("url", "")
+                            break
+                        }
+                    }
+                    if (chosenWheelUrl == null && urls.length() > 0) {
+                        for (i in 0 until urls.length()) {
+                            val obj = urls.getJSONObject(i)
+                            val fileName = obj.optString("filename", "")
+                            if (fileName.endsWith(".whl")) {
+                                chosenWheelUrl = obj.optString("url", "")
+                                break
+                            }
+                        }
+                    }
+                }
+                val requiresDist = parseStringList(info.optJSONArray("requires_dist"))
+                Triple(
+                    InstalledPackage(
+                        name = info.optString("name", clean),
+                        version = resolvedVer,
+                        summary = summary,
+                        isPurePython = purePython,
+                        arm64WheelSupported = true
+                    ),
+                    chosenWheelUrl,
+                    requiresDist
+                )
+            } ?: return@runCatching null
+
+            val (pkgInfo, wheelUrl, requiresDist) = parsed
+            if (!wheelUrl.isNullOrBlank()) {
+                sitePackagesDir.mkdirs()
+                downloadAndExtractWheel(wheelUrl, sitePackagesDir)
+            }
+
+            // Auto-resolve pure-python core dependencies if not yet present
+            requiresDist.take(5).forEach { distSpec ->
+                val depName = distSpec.split(Regex("[^a-zA-Z0-9_-]"))[0].trim()
+                if (depName.isNotBlank() && !STDLIB_MODULES.contains(depName) && !BUILTIN_RUNTIME_MODULES.contains(depName)) {
+                    val depFolder = File(sitePackagesDir, depName)
+                    val depPy = File(sitePackagesDir, "$depName.py")
+                    if (!depFolder.isDirectory && !depPy.isFile) {
+                        runCatching { fetchPypiPackageDetails(depName, sitePackagesDir) }
+                    }
+                }
+            }
+
+            pkgInfo
+        }.getOrNull()
+    }
+
+    private fun parseStringList(arr: org.json.JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "")
+            if (s.isNotBlank()) out.add(s)
+        }
+        return out
+    }
+
+    private val VersionComparator = Comparator<PackageReleaseItem> { a, b ->
+        val partsA = a.version.split('.').mapNotNull { it.takeWhile { c -> c.isDigit() }.toIntOrNull() }
+        val partsB = b.version.split('.').mapNotNull { it.takeWhile { c -> c.isDigit() }.toIntOrNull() }
+        for (i in 0 until maxOf(partsA.size, partsB.size)) {
+            val numA = partsA.getOrElse(i) { 0 }
+            val numB = partsB.getOrElse(i) { 0 }
+            if (numA != numB) return@Comparator numA.compareTo(numB)
+        }
+        a.version.compareTo(b.version)
     }
 
     private fun fetchPypiMetadata(packageName: String): Pair<String, Boolean>? {

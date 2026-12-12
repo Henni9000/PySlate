@@ -742,4 +742,91 @@ class PySlateCoreUnitTest {
         assertTrue(v020Build3.isNewerThan(v020))
         assertTrue(!v020.isNewerThan(v021))
     }
+
+    @Test
+    fun completionEngine_parsesPyiStubsChainedTypesAndDocumentSymbols() {
+        val spDir = java.nio.file.Files.createTempDirectory("pyslate_pyi_sp_").toFile()
+        try {
+            val stubPkg = java.io.File(spDir, "myclient").apply { mkdirs() }
+            java.io.File(stubPkg, "__init__.pyi").writeText(
+                """
+                DEFAULT_TIMEOUT = 10
+                class ApiClient:
+                    def fetch_user(self, uid: int) -> dict: ...
+                    def health(self) -> str: ...
+                def connect(url: str) -> ApiClient: ...
+                """.trimIndent()
+            )
+
+            val code = """
+                import requests
+                import myclient
+
+                class Service:
+                    def run(self):
+                        pass
+
+                def helper(arg):
+                    return arg
+
+                resp = requests.get("https://example.com")
+                client = myclient.connect("https://api.local")
+                resp.
+                client.
+                myclient.
+            """.trimIndent()
+            val lines = code.lines()
+
+            // 1. Chained requests.Response methods
+            val respLine = lines.indexOfFirst { it.trim() == "resp." }
+            val respItems = com.example.editor.PythonCompletionEngine.computeCompletions(
+                code, respLine, lines[respLine].length, listOf("requests", "myclient"), null, spDir
+            )
+            assertTrue(respItems.any { it.label == "json" })
+            assertTrue(respItems.any { it.label == "status_code" })
+
+            // 2. .pyi stub top-level & return-type inference (`client = myclient.connect(...)`)
+            val myclientLine = lines.indexOfFirst { it.trim() == "myclient." }
+            val pkgItems = com.example.editor.PythonCompletionEngine.computeCompletions(
+                code, myclientLine, lines[myclientLine].length, listOf("myclient"), null, spDir
+            )
+            assertTrue(pkgItems.any { it.label == "connect" })
+            assertTrue(pkgItems.any { it.label == "DEFAULT_TIMEOUT" })
+
+            val clientLine = lines.indexOfFirst { it.trim() == "client." }
+            val clientItems = com.example.editor.PythonCompletionEngine.computeCompletions(
+                code, clientLine, lines[clientLine].length, listOf("myclient"), null, spDir
+            )
+            assertTrue(clientItems.any { it.label == "fetch_user" })
+            assertTrue(clientItems.any { it.label == "health" })
+
+            // 3. Symbol Outline extraction
+            val symbols = com.example.editor.PythonCompletionEngine.parseDocumentSymbols(code)
+            assertTrue(symbols.any { it.name == "Service" && it.kind == com.example.model.SymbolKind.CLASS })
+            assertTrue(symbols.any { it.name == "run" && it.kind == com.example.model.SymbolKind.METHOD })
+            assertTrue(symbols.any { it.name == "helper" && it.kind == com.example.model.SymbolKind.FUNCTION })
+        } finally {
+            spDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pythonInterpreter_injectsCustomArgvAndEnviron() = runBlocking {
+        val output = mutableListOf<String>()
+        val interp = PythonInterpreter(
+            workspaceDir = null,
+            installedPackages = emptySet(),
+            onPrint = { msg, _ -> output.add(msg) }
+        )
+        interp.setCustomArgv("cli.py", listOf("--mode", "fast"))
+        interp.setCustomEnv(mapOf("PYSLATE_ENV" to "staging"))
+
+        val script = """
+            import sys
+            import os
+            print(sys.argv[0], sys.argv[1], sys.argv[2], os.environ.get("PYSLATE_ENV"))
+        """.trimIndent()
+        interp.executeScript("cli.py", script)
+        assertEquals(listOf("cli.py --mode fast staging"), output)
+    }
 }

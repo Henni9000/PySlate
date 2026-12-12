@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudSync
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -92,16 +94,21 @@ import com.example.model.WorkspaceFileNode
 import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.BinaryFileInspectDialog
 import com.example.ui.components.BottomToolPane
+import com.example.ui.components.CheckpointDiffDialog
 import com.example.ui.components.CodingToolbar
 import com.example.ui.components.CollapsedSideToolRail
 import com.example.ui.components.DeviceFileExplorerDialog
 import com.example.ui.components.DocsAndSnippetsDialog
 import com.example.ui.components.EditorBridge
 import com.example.ui.components.ImagePreviewDialog
+import com.example.ui.components.PackageVersionPickerDialog
 import com.example.ui.components.ProjectManagerDialog
 import com.example.ui.components.PygameWindowDialog
+import com.example.ui.components.RunConfigurationDialog
 import com.example.ui.components.SidebarDrawerContent
 import com.example.ui.components.SoraEditorView
+import com.example.ui.components.SymbolOutlineDialog
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SlateBg
 import com.example.ui.theme.SlateBorder
 import com.example.ui.theme.SlateDimGray
@@ -178,6 +185,12 @@ fun IdeWorkspaceScreen(
     val importZipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             viewModel.importSafZip(uri, asNewProject = pendingZipAsNewProject, targetRelativeDir = pendingImportTargetDir)
+        }
+    }
+
+    val importExtensionZipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            viewModel.installExtensionFromZipUri(uri)
         }
     }
 
@@ -270,6 +283,18 @@ fun IdeWorkspaceScreen(
             },
             PaletteCommand("search", "Project Search & Replace", "Ctrl+F") {
                 viewModel.selectBottomPaneTab(BottomPaneTab.SEARCH)
+            },
+            PaletteCommand("outline", "Document Symbol Outline", "") {
+                viewModel.toggleSymbolOutline(true)
+            },
+            PaletteCommand("runconfig", "Configure Run Args & Env", "") {
+                viewModel.toggleRunConfig(true)
+            },
+            PaletteCommand("devtools", "Open Regex & JSON Dev Tools", "") {
+                viewModel.selectBottomPaneTab(BottomPaneTab.DEV_TOOLS)
+            },
+            PaletteCommand("checkpoint", "Save Manual Code Checkpoint", "") {
+                viewModel.createManualCheckpoint("Manual (${state.activeTab?.name ?: "snapshot"})")
             },
             PaletteCommand("tpl_boids", "New Pygame Boids Sprites Demo", "") { viewModel.createFileFromTemplate("pygame_boids") },
             PaletteCommand("tpl_pygame", "New Pygame Bounce Demo", "") { viewModel.createFileFromTemplate("pygame_demo") },
@@ -392,6 +417,8 @@ fun IdeWorkspaceScreen(
                 onSwitchEnvironment = viewModel::switchEnvironment,
                 onCreateVenv = viewModel::createVirtualEnv,
                 onInstallPackage = viewModel::installPackageByName,
+                onInspectPackageVersions = viewModel::inspectPackageVersions,
+                onRefreshConnectivity = viewModel::refreshConnectivity,
                 onUninstallPackage = viewModel::uninstallPackage,
                 onExportRequirements = viewModel::exportRequirementsTxt,
                 onInitGit = viewModel::initGitRepo,
@@ -401,7 +428,21 @@ fun IdeWorkspaceScreen(
                 onPullGit = viewModel::pullGitChanges,
                 onPushGit = viewModel::pushGitChanges,
                 onSelectGitDiff = viewModel::selectGitDiff,
-                onToggleExtension = viewModel::toggleExtension
+                onCreateCheckpoint = { label -> viewModel.createManualCheckpoint(label) },
+                onPreviewCheckpointDiff = viewModel::previewCheckpointDiff,
+                onRestoreCheckpoint = viewModel::restoreCheckpoint,
+                onDeleteCheckpoint = viewModel::deleteCheckpoint,
+                onOpenSettings = { viewModel.setShowSettings(true); onNodeOpened() },
+                onToggleExtension = viewModel::toggleExtension,
+                onSelectExtensionTab = viewModel::setSelectedExtensionTab,
+                onFetchCommunityExtensions = viewModel::fetchCommunityExtensions,
+                onInstallCommunityExtension = viewModel::installExtensionFromCommunity,
+                onUninstallCustomExtension = viewModel::uninstallCustomExtension,
+                onSideloadExtensionZip = {
+                    safeLaunch {
+                        importExtensionZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+                    }
+                }
             )
         }
 
@@ -434,6 +475,8 @@ fun IdeWorkspaceScreen(
                             },
                             onRunBackground = { launchBackgroundExecution() },
                             onCommandPalette = { viewModel.setShowCommandPalette(true) },
+                            onOpenSymbolOutline = { viewModel.toggleSymbolOutline(true) },
+                            onOpenRunConfig = { viewModel.toggleRunConfig(true) },
                             onOpenDocsHub = { viewModel.openDocsHub("") },
                             onOpenDeviceExplorer = { viewModel.setShowDeviceExplorer(true) },
                             onShareFile = {
@@ -508,6 +551,12 @@ fun IdeWorkspaceScreen(
                                     viewModel.closeTab(idx)
                                 }
                             )
+                            EditorBreadcrumbBar(
+                                tab = state.activeTab,
+                                hasRunArgs = state.settings.activeRunArgs.isNotBlank() || state.settings.activeRunEnv.isNotBlank(),
+                                onOpenSymbolOutline = { viewModel.toggleSymbolOutline(true) },
+                                onOpenRunConfig = { viewModel.toggleRunConfig(true) }
+                            )
                             ActiveEditorArea(
                                 state = state,
                                 editorBridge = editorBridge,
@@ -534,20 +583,20 @@ fun IdeWorkspaceScreen(
                                     onAddWatch = viewModel::addWatchExpression,
                                     onJumpToLine = { line, col -> editorBridge.jumpToLine(line, col) },
                                     onUpdateSearch = viewModel::updateSearchParams,
+                                    onToggleReplaceRow = viewModel::toggleReplaceRow,
+                                    onStepSearchMatch = viewModel::stepSearchMatch,
+                                    onReplaceSingle = viewModel::replaceSingleMatch,
                                     onReplaceAll = viewModel::replaceAllInProject,
                                     onOpenSearchMatch = { match ->
-                                        viewModel.openFileNode(
-                                            WorkspaceFileNode(
-                                                name = match.fileName,
-                                                relativePath = match.relativePath,
-                                                absolutePath = match.absolutePath,
-                                                isDirectory = false,
-                                                isSafUri = match.safUriString != null,
-                                                safUriString = match.safUriString
-                                            ),
-                                            targetLine = match.lineNumber
-                                        )
+                                        viewModel.jumpToSearchMatch(match)
+                                        editorBridge.jumpToLine(match.lineNumber, match.startColumn)
                                     },
+                                    onTerminalLineClick = viewModel::handleTerminalLineClick,
+                                    onNavigateReplHistory = viewModel::navigateReplHistory,
+                                    onRegexPatternChange = viewModel::setRegexTesterPattern,
+                                    onRegexInputChange = viewModel::setRegexTesterInput,
+                                    onJsonInputChange = viewModel::setJsonFormatterInput,
+                                    onFormatJson = viewModel::formatJson,
                                     modifier = Modifier.fillMaxSize(),
                                     isSidePane = true
                                 )
@@ -609,6 +658,12 @@ fun IdeWorkspaceScreen(
                                         viewModel.closeTab(idx)
                                     }
                                 )
+                                EditorBreadcrumbBar(
+                                    tab = state.activeTab,
+                                    hasRunArgs = state.settings.activeRunArgs.isNotBlank() || state.settings.activeRunEnv.isNotBlank(),
+                                    onOpenSymbolOutline = { viewModel.toggleSymbolOutline(true) },
+                                    onOpenRunConfig = { viewModel.toggleRunConfig(true) }
+                                )
                             }
 
                             ActiveEditorArea(
@@ -633,20 +688,20 @@ fun IdeWorkspaceScreen(
                                     onAddWatch = viewModel::addWatchExpression,
                                     onJumpToLine = { line, col -> editorBridge.jumpToLine(line, col) },
                                     onUpdateSearch = viewModel::updateSearchParams,
+                                    onToggleReplaceRow = viewModel::toggleReplaceRow,
+                                    onStepSearchMatch = viewModel::stepSearchMatch,
+                                    onReplaceSingle = viewModel::replaceSingleMatch,
                                     onReplaceAll = viewModel::replaceAllInProject,
                                     onOpenSearchMatch = { match ->
-                                        viewModel.openFileNode(
-                                            WorkspaceFileNode(
-                                                name = match.fileName,
-                                                relativePath = match.relativePath,
-                                                absolutePath = match.absolutePath,
-                                                isDirectory = false,
-                                                isSafUri = match.safUriString != null,
-                                                safUriString = match.safUriString
-                                            ),
-                                            targetLine = match.lineNumber
-                                        )
+                                        viewModel.jumpToSearchMatch(match)
+                                        editorBridge.jumpToLine(match.lineNumber, match.startColumn)
                                     },
+                                    onTerminalLineClick = viewModel::handleTerminalLineClick,
+                                    onNavigateReplHistory = viewModel::navigateReplHistory,
+                                    onRegexPatternChange = viewModel::setRegexTesterPattern,
+                                    onRegexInputChange = viewModel::setRegexTesterInput,
+                                    onJsonInputChange = viewModel::setJsonFormatterInput,
+                                    onFormatJson = viewModel::formatJson,
                                     modifier = if (state.isBottomPaneExpanded) {
                                         Modifier.weight(0.42f).fillMaxWidth()
                                     } else {
@@ -866,6 +921,49 @@ fun IdeWorkspaceScreen(
         )
     }
 
+    val diffCp = state.selectedCheckpointForDiff
+    if (state.showCheckpointDiffDialog && diffCp != null) {
+        CheckpointDiffDialog(
+            checkpoint = diffCp,
+            diffLines = state.checkpointDiffLines,
+            onRestore = { viewModel.restoreCheckpoint(diffCp) },
+            onDismiss = viewModel::closeCheckpointDiffDialog
+        )
+    }
+
+    val pkgToInspect = state.selectedPackageForVersionInstall
+    if (state.showPackageVersionDialog && pkgToInspect != null) {
+        PackageVersionPickerDialog(
+            packageName = pkgToInspect,
+            isLoading = state.isCheckingPackageVersions,
+            releases = state.packageVersionResults,
+            warnings = state.packageCompatibilityWarnings,
+            onInstallVersion = { version -> viewModel.installSelectedPackageVersion(pkgToInspect, version) },
+            onDismiss = viewModel::closePackageVersionDialog
+        )
+    }
+
+    if (state.showSymbolOutlineDialog) {
+        SymbolOutlineDialog(
+            fileName = state.activeTab?.name ?: "File",
+            symbols = state.activeDocumentSymbols,
+            onSelectSymbol = { sym ->
+                viewModel.jumpToDocumentSymbol(sym)
+                editorBridge.jumpToLine(sym.startLine, sym.startColumn)
+            },
+            onDismiss = { viewModel.toggleSymbolOutline(false) }
+        )
+    }
+
+    if (state.showRunConfigDialog) {
+        RunConfigurationDialog(
+            initialArgs = state.settings.activeRunArgs,
+            initialEnv = state.settings.activeRunEnv,
+            onSave = viewModel::saveRunConfig,
+            onDismiss = { viewModel.toggleRunConfig(false) }
+        )
+    }
+
     when (activeModal) {
         ActiveInputModal.NEW_FILE -> TextInputDialog(
             title = "New File",
@@ -1006,6 +1104,8 @@ private fun IdeTopBar(
     onToggleTerminal: () -> Unit,
     onRunBackground: () -> Unit,
     onCommandPalette: () -> Unit,
+    onOpenSymbolOutline: () -> Unit,
+    onOpenRunConfig: () -> Unit,
     onOpenDocsHub: () -> Unit,
     onOpenDeviceExplorer: () -> Unit,
     onShareFile: () -> Unit,
@@ -1146,6 +1246,18 @@ private fun IdeTopBar(
                             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = SlateLightGray) },
                             onClick = { overflowExpanded = false; onCommandPalette() },
                             modifier = Modifier.testTag("command_palette_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Symbol Outline", color = SlateWhite) },
+                            leadingIcon = { Icon(Icons.Outlined.AccountTree, contentDescription = null, tint = SlateLightGray) },
+                            onClick = { overflowExpanded = false; onOpenSymbolOutline() },
+                            modifier = Modifier.testTag("overflow_symbol_outline_button")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Run Configuration...", color = SlateWhite) },
+                            leadingIcon = { Icon(Icons.Outlined.Tune, contentDescription = null, tint = SlateLightGray) },
+                            onClick = { overflowExpanded = false; onOpenRunConfig() },
+                            modifier = Modifier.testTag("overflow_run_config_button")
                         )
                         DropdownMenuItem(
                             text = { Text("Docs & Code Snippets", color = SlateWhite) },
@@ -1298,4 +1410,62 @@ private fun EditorTabStrip(
         }
         HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
     }
+}
+
+@Composable
+private fun EditorBreadcrumbBar(
+    tab: EditorTab?,
+    hasRunArgs: Boolean,
+    onOpenSymbolOutline: () -> Unit,
+    onOpenRunConfig: () -> Unit
+) {
+    if (tab == null) return
+    val accent = MaterialTheme.colorScheme.primary
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(24.dp)
+            .background(SlateBg)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onOpenSymbolOutline),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(Icons.Outlined.AccountTree, contentDescription = "Symbol outline", tint = accent, modifier = Modifier.size(12.dp))
+            Text(
+                text = "${tab.relativePath} · Ln ${tab.cursorLine}:${tab.cursorColumn}",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                color = SlateMutedGray,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .clickable(onClick = onOpenRunConfig)
+                .padding(horizontal = 6.dp, vertical = 1.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(
+                Icons.Outlined.Tune,
+                contentDescription = "Run config",
+                tint = if (hasRunArgs) accent else SlateDimGray,
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = if (hasRunArgs) "Args" else "Config",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (hasRunArgs) accent else SlateDimGray
+            )
+        }
+    }
+    HorizontalDivider(thickness = 0.5.dp, color = SlateBorder.copy(alpha = 0.5f))
 }

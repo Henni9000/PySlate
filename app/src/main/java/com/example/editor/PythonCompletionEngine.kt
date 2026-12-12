@@ -278,6 +278,22 @@ object PythonCompletionEngine {
                 }
         }
 
+        // 5b. Auto-importable stdlib symbols
+        PythonCompletionCatalog.AUTO_IMPORTABLE_SYMBOLS.forEach { (sym, mod) ->
+            if (sym.lowercase().startsWith(lower) && sym != prefix && !symbols.importedSymbols.containsKey(sym) && !symbols.functions.any { it.name == sym } && !symbols.classes.containsKey(sym)) {
+                addUnique(
+                    CompletionSuggestion(
+                        label = sym,
+                        description = "auto-import from $mod",
+                        insertText = sym,
+                        prefixLength = prefix.length,
+                        kind = if (sym.first().isUpperCase()) CompletionSuggestionKind.CLASS else CompletionSuggestionKind.FUNCTION,
+                        priority = 23
+                    )
+                )
+            }
+        }
+
         // 6. Python Builtins
         PythonCompletionCatalog.BUILTIN_FUNCTIONS
             .filter { it.name.lowercase().startsWith(lower) }
@@ -569,15 +585,25 @@ object PythonCompletionEngine {
         // 5. Class defined in current file (`User.`)
         symbols.classes[receiverChain]?.let { return classToMemberSpecs(it) }
 
-        // 6. Variable with inferred type (`text.`, `items.`, `mapping.`, `conn.`, `u.`, `draw.`)
+        // 6. Variable with inferred type (`text.`, `items.`, `mapping.`, `conn.`, `u.`, `draw.`, `client.`)
         val varType = symbols.variableTypes[receiverChain]
         if (varType != null) {
             PythonCompletionCatalog.TYPE_MEMBERS[varType]?.let { return it }
             symbols.classes[varType]?.let { return classToMemberSpecs(it) }
+            // Check local function return annotation (`varType` may be a function name)
+            val localFnSig = symbols.functions.firstOrNull { it.name == varType }?.signature
+            val localRet = localFnSig?.substringAfter("->", "")?.trim()?.substringBefore('[')?.trim()
+            if (!localRet.isNullOrEmpty()) {
+                PythonCompletionCatalog.TYPE_MEMBERS[localRet]?.let { return it }
+                symbols.classes[localRet]?.let { return classToMemberSpecs(it) }
+            }
             if (varType.contains('.')) {
                 val modName = varType.substringBeforeLast('.')
-                val clsName = varType.substringAfterLast('.')
-                resolveExternalClassInfo(modName, clsName, workspaceDir, sitePackagesDir)?.let { cls ->
+                val symName = varType.substringAfterLast('.')
+                resolveExternalClassInfo(modName, symName, workspaceDir, sitePackagesDir)?.let { cls ->
+                    return classToMemberSpecs(cls)
+                }
+                resolveExternalFunctionReturnClass(modName, symName, workspaceDir, sitePackagesDir)?.let { cls ->
                     return classToMemberSpecs(cls)
                 }
             }
@@ -603,14 +629,18 @@ object PythonCompletionEngine {
         val out = mutableListOf<CompletionMemberSpec>()
         PythonCompletionCatalog.MODULE_MEMBERS[modulePath]?.let { out.addAll(it) }
 
-        // Check workspaceDir and sitePackagesDir for `.py` files and subpackages
+        // Check workspaceDir and sitePackagesDir for `.py` / `.pyi` files and subpackages
         for (root in listOfNotNull(workspaceDir, sitePackagesDir)) {
             val relPath = modulePath.replace('.', '/')
+            val pyiFile = File(root, "$relPath.pyi")
             val pyFile = File(root, "$relPath.py")
             val pkgDir = File(root, relPath)
+            val initPyiFile = File(pkgDir, "__init__.pyi")
             val initFile = File(pkgDir, "__init__.py")
             val fileToInspect = when {
+                pyiFile.isFile -> pyiFile
                 pyFile.isFile -> pyFile
+                initPyiFile.isFile -> initPyiFile
                 initFile.isFile -> initFile
                 else -> null
             }
@@ -640,9 +670,9 @@ object PythonCompletionEngine {
             if (pkgDir.isDirectory) {
                 pkgDir.listFiles()?.forEach { child ->
                     if (child.name == "__pycache__" || child.name.startsWith(".")) return@forEach
-                    if (child.isFile && child.extension == "py" && child.name != "__init__.py") {
+                    if (child.isFile && (child.extension == "py" || child.extension == "pyi") && !child.name.startsWith("__init__")) {
                         out.add(CompletionMemberSpec(child.nameWithoutExtension, "$modulePath submodule", CompletionSuggestionKind.MODULE, "", ""))
-                    } else if (child.isDirectory && File(child, "__init__.py").isFile) {
+                    } else if (child.isDirectory && (File(child, "__init__.py").isFile || File(child, "__init__.pyi").isFile)) {
                         out.add(CompletionMemberSpec(child.name, "$modulePath subpackage", CompletionSuggestionKind.MODULE, "", ""))
                     }
                 }
@@ -659,11 +689,41 @@ object PythonCompletionEngine {
     ): ParsedClassInfo? {
         for (root in listOfNotNull(workspaceDir, sitePackagesDir)) {
             val rel = modulePath.replace('.', '/')
-            val candidate = File(root, "$rel.py").takeIf { it.isFile }
+            val candidate = File(root, "$rel.pyi").takeIf { it.isFile }
+                ?: File(root, "$rel.py").takeIf { it.isFile }
+                ?: File(root, "$rel/__init__.pyi").takeIf { it.isFile }
                 ?: File(root, "$rel/__init__.py").takeIf { it.isFile }
             if (candidate != null && candidate.length() <= 512_000L) {
                 val parsed = runCatching { parseSourceSymbols(candidate.readText()) }.getOrNull()
                 parsed?.classes?.get(className)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun resolveExternalFunctionReturnClass(
+        modulePath: String,
+        functionName: String,
+        workspaceDir: File?,
+        sitePackagesDir: File?
+    ): ParsedClassInfo? {
+        for (root in listOfNotNull(workspaceDir, sitePackagesDir)) {
+            val rel = modulePath.replace('.', '/')
+            val candidate = File(root, "$rel.pyi").takeIf { it.isFile }
+                ?: File(root, "$rel.py").takeIf { it.isFile }
+                ?: File(root, "$rel/__init__.pyi").takeIf { it.isFile }
+                ?: File(root, "$rel/__init__.py").takeIf { it.isFile }
+            if (candidate != null && candidate.length() <= 512_000L) {
+                val parsed = runCatching { parseSourceSymbols(candidate.readText()) }.getOrNull() ?: continue
+                val fnSig = parsed.functions.firstOrNull { it.name == functionName }?.signature ?: continue
+                val retType = fnSig.substringAfter("->", "").trim().substringBefore('[').trim()
+                if (retType.isNotEmpty()) {
+                    parsed.classes[retType]?.let { return it }
+                    val imported = parsed.importedSymbols[retType]
+                    if (imported != null) {
+                        resolveExternalClassInfo(imported.first, imported.second, workspaceDir, sitePackagesDir)?.let { return it }
+                    }
+                }
             }
         }
         return null
@@ -722,6 +782,15 @@ object PythonCompletionEngine {
             t.startsWith("pygame.display.set_mode(") || t.startsWith("pygame.Surface(") -> "pygame.Surface"
             t.startsWith("Image.new(") || t.startsWith("Image.open(") || t.startsWith("PIL.Image.new(") -> "PIL.Image.Image"
             t.startsWith("ImageDraw.Draw(") || t.startsWith("PIL.ImageDraw.Draw(") -> "PIL.ImageDraw.ImageDraw"
+            t.startsWith("requests.get(") || t.startsWith("requests.post(") || t.startsWith("requests.put(") || t.startsWith("requests.delete(") -> "requests.Response"
+            t.startsWith("re.compile(") -> "re.Pattern"
+            t.startsWith("open(") -> "io.TextIOWrapper"
+            t.startsWith("datetime.now(") || t.startsWith("datetime.utcnow(") -> "datetime.datetime"
+            t.startsWith("json.loads(") -> "dict"
+            t.startsWith("json.dumps(") -> "str"
+            t.startsWith("os.listdir(") -> "list"
+            t.contains(".split(") -> "list"
+            t.endsWith(".json()") -> "dict"
             t.endsWith(".cursor()") -> {
                 val base = t.removeSuffix(".cursor()").trim()
                 if (varTypes[base] == "sqlite3.Connection") "sqlite3.Cursor" else null
@@ -790,5 +859,57 @@ object PythonCompletionEngine {
             idx--
         }
         return idx
+    }
+
+    fun parseDocumentSymbols(sourceText: String): List<com.example.model.DocumentSymbol> {
+        val symbols = parseSourceSymbols(sourceText)
+        val out = mutableListOf<com.example.model.DocumentSymbol>()
+        val lines = sourceText.replace("\r\n", "\n").split('\n')
+
+        // Classes & their methods (flattened in order for SymbolOutlineDialog & breadcrumbs)
+        symbols.classes.values.forEach { cls ->
+            val methodSymbols = cls.methods.map { m ->
+                val methodLineIdx = (cls.startLine until lines.size).firstOrNull { idx ->
+                    val trimmed = lines[idx].trimStart()
+                    trimmed.startsWith("def ${m.name}(") || trimmed.startsWith("async def ${m.name}(")
+                } ?: cls.startLine
+                com.example.model.DocumentSymbol(
+                    name = m.name,
+                    kind = com.example.model.SymbolKind.METHOD,
+                    line = methodLineIdx + 1,
+                    column = 5,
+                    signature = m.signature
+                )
+            }
+            out.add(
+                com.example.model.DocumentSymbol(
+                    name = cls.name,
+                    kind = com.example.model.SymbolKind.CLASS,
+                    line = cls.startLine + 1,
+                    column = 1,
+                    signature = "class ${cls.name}(${cls.bases})",
+                    children = methodSymbols
+                )
+            )
+            out.addAll(methodSymbols)
+        }
+
+        // Top-level Functions
+        symbols.functions.forEach { fn ->
+            val lineIdx = lines.indexOfFirst {
+                val t = it.trimStart()
+                t.startsWith("def ${fn.name}(") || t.startsWith("async def ${fn.name}(")
+            }
+            out.add(
+                com.example.model.DocumentSymbol(
+                    name = fn.name,
+                    kind = com.example.model.SymbolKind.FUNCTION,
+                    line = if (lineIdx >= 0) lineIdx + 1 else 1,
+                    column = 1,
+                    signature = fn.signature
+                )
+            )
+        }
+        return out.sortedBy { it.line }
     }
 }

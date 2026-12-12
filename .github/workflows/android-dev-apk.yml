@@ -42,6 +42,7 @@ permissions:
 jobs:
   build-dev-apk:
     name: Build Dev Debug APK
+    if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -50,6 +51,7 @@ jobs:
       is_prerelease: ${{ steps.version.outputs.prerelease }}
       bump_type: ${{ steps.version.outputs.bump_type }}
       bump_reason: ${{ steps.version.outputs.bump_reason }}
+      prev_tag: ${{ steps.version.outputs.prev_tag }}
       artifact_name: pyslate-v${{ steps.version.outputs.name }}-build${{ steps.version.outputs.code }}
 
     steps:
@@ -264,18 +266,46 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository for README & Release sync
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.ref_type == 'branch' && github.ref_name || github.event.repository.default_branch }}
+
       - name: Download versioned APK artifact
         uses: actions/download-artifact@v4
         with:
           name: ${{ needs.build-dev-apk.outputs.artifact_name }}
           path: release-assets
 
+      - name: Update README version badge, release overview & generate notes
+        env:
+          VER_NAME: ${{ needs.build-dev-apk.outputs.version_name }}
+          VER_CODE: ${{ needs.build-dev-apk.outputs.version_code }}
+          IS_PRE: ${{ needs.build-dev-apk.outputs.is_prerelease }}
+          BUMP_TYPE: ${{ needs.build-dev-apk.outputs.bump_type }}
+          BUMP_REASON: ${{ needs.build-dev-apk.outputs.bump_reason }}
+          PREV_TAG: ${{ needs.build-dev-apk.outputs.prev_tag }}
+        shell: bash
+        run: |
+          chmod +x .github/scripts/update_readme.py
+          python3 .github/scripts/update_readme.py \
+            --readme README.md \
+            --version-name "$VER_NAME" \
+            --version-code "$VER_CODE" \
+            --repo "${{ github.repository }}" \
+            --prerelease "$IS_PRE" \
+            --bump-type "$BUMP_TYPE" \
+            --bump-reason "$BUMP_REASON" \
+            --prev-tag "$PREV_TAG" \
+            --notes-out "${{ runner.temp }}/release-notes.md" \
+            --version-properties version.properties
+
       - name: Create or update GitHub Release with APK
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG_NAME: v${{ needs.build-dev-apk.outputs.version_name }}
-          VER_CODE: ${{ needs.build-dev-apk.outputs.version_code }}
           IS_PRE: ${{ needs.build-dev-apk.outputs.is_prerelease }}
           TARGET_SHA: ${{ github.sha }}
         shell: bash
@@ -285,16 +315,11 @@ jobs:
             echo "Missing APK in downloaded artifact" >&2
             exit 1
           fi
-          BUMP_TYPE="${{ needs.build-dev-apk.outputs.bump_type }}"
-          BUMP_REASON="${{ needs.build-dev-apk.outputs.bump_reason }}"
-          NOTES="Pre-1.0 development release ($TAG_NAME, versionCode: $VER_CODE)"
-          if [ -n "$BUMP_TYPE" ] && [ "$BUMP_TYPE" != "explicit" ]; then
-            NOTES="${NOTES}"$'\n\n'"**Release Type:** ${BUMP_TYPE} update"$'\n'"- ${BUMP_REASON}"
-          fi
+          NOTES_FILE="${{ runner.temp }}/release-notes.md"
 
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" "$APK_FILE" --clobber
-            gh release edit "$TAG_NAME" --notes "$NOTES" || true
+            gh release edit "$TAG_NAME" --notes-file "$NOTES_FILE" || true
           else
             PRE_FLAG=""
             if [ "$IS_PRE" = "true" ]; then
@@ -303,7 +328,23 @@ jobs:
             gh release create "$TAG_NAME" "$APK_FILE" \
               --target "$TARGET_SHA" \
               --title "PySlate $TAG_NAME" \
-              --notes "$NOTES" \
-              --generate-notes \
+              --notes-file "$NOTES_FILE" \
               $PRE_FLAG
+          fi
+
+      - name: Commit updated README & version metadata
+        env:
+          TAG_NAME: v${{ needs.build-dev-apk.outputs.version_name }}
+          TARGET_BRANCH: ${{ github.ref_type == 'branch' && github.ref_name || github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md version.properties
+          if ! git diff --cached --quiet; then
+            git commit -m "docs: update README & version for ${TAG_NAME} [skip ci]"
+            git pull --rebase origin "$TARGET_BRANCH" || true
+            git push origin HEAD:"$TARGET_BRANCH"
+          else
+            echo "No README or version.properties changes to commit."
           fi

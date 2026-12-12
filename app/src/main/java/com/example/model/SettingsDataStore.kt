@@ -49,6 +49,10 @@ class SettingsDataStore(private val context: Context) {
         val UPDATE_REPO_SLUG = stringPreferencesKey("update_repo_slug")
         val INCLUDE_PRERELEASES = booleanPreferencesKey("include_prerelease_updates")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val ENABLE_CHECKPOINTS = booleanPreferencesKey("enable_code_checkpoints")
+        val MAX_CHECKPOINTS_FILE = intPreferencesKey("max_checkpoints_per_file")
+        val ACTIVE_RUN_ARGS = stringPreferencesKey("active_run_args")
+        val ACTIVE_RUN_ENV = stringPreferencesKey("active_run_env")
     }
 
     val settingsFlow: Flow<IdeSettings> = context.ideDataStore.data.map { prefs ->
@@ -87,7 +91,11 @@ class SettingsDataStore(private val context: Context) {
             toolbarKeyIds = toolbarIds,
             updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG]?.ifBlank { null } ?: com.example.BuildConfig.DEFAULT_UPDATE_REPO,
             includePreReleaseUpdates = prefs[Keys.INCLUDE_PRERELEASES] ?: true,
-            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            enableCodeCheckpoints = prefs[Keys.ENABLE_CHECKPOINTS] ?: false,
+            maxCheckpointsPerFile = prefs[Keys.MAX_CHECKPOINTS_FILE] ?: 40,
+            activeRunArgs = prefs[Keys.ACTIVE_RUN_ARGS] ?: "",
+            activeRunEnv = prefs[Keys.ACTIVE_RUN_ENV] ?: ""
         )
     }
 
@@ -130,6 +138,10 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.UPDATE_REPO_SLUG] = settings.updateRepoSlug.trim()
             prefs[Keys.INCLUDE_PRERELEASES] = settings.includePreReleaseUpdates
             prefs[Keys.AUTO_CHECK_UPDATES] = settings.autoCheckUpdates
+            prefs[Keys.ENABLE_CHECKPOINTS] = settings.enableCodeCheckpoints
+            prefs[Keys.MAX_CHECKPOINTS_FILE] = settings.maxCheckpointsPerFile
+            prefs[Keys.ACTIVE_RUN_ARGS] = settings.activeRunArgs
+            prefs[Keys.ACTIVE_RUN_ENV] = settings.activeRunEnv
         }
     }
 
@@ -153,5 +165,13 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun saveDisabledExtensions(ids: Set<String>) {
         context.ideDataStore.edit { it[Keys.DISABLED_EXTENSIONS] = ids.joinToString(",") }
+    }
+
+    suspend fun setActiveRunArgs(args: String) {
+        context.ideDataStore.edit { it[Keys.ACTIVE_RUN_ARGS] = args }
+    }
+
+    suspend fun setActiveRunEnv(env: String) {
+        context.ideDataStore.edit { it[Keys.ACTIVE_RUN_ENV] = env }
     }
 }

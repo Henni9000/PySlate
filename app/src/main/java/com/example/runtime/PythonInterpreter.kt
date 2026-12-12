@@ -412,12 +412,39 @@ class PythonInterpreter(
         return if (queuedInputs.isNotEmpty()) queuedInputs.removeFirst() else ""
     }
 
+    fun setCustomArgv(scriptName: String, args: List<String>) {
+        val sysMod = moduleCache["sys"] ?: PythonStdlib.createStdlibModule("sys", workspaceDir, this)?.also { moduleCache["sys"] = it }
+        if (sysMod != null) {
+            val argvList = mutableListOf<Any?>(scriptName)
+            argvList.addAll(args)
+            sysMod.members["argv"] = argvList
+        }
+    }
+
+    fun setCustomEnv(envMap: Map<String, String>) {
+        val osMod = moduleCache["os"] ?: PythonStdlib.createStdlibModule("os", workspaceDir, this)?.also { moduleCache["os"] = it }
+        if (osMod != null) {
+            val environ = osMod.members["environ"] as? MutableMap<Any?, Any?>
+            if (environ != null) {
+                envMap.forEach { (k, v) -> environ[k] = v }
+            }
+        }
+    }
+
     suspend fun executeScript(fileName: String, source: String) {
         globalScope.setLocal("__name__", "__main__")
         val statements = parseBlockTree(source)
         callStack.clear()
         callStack.add(DebugFrame("<module>", fileName, 1))
         execBlock(statements, globalScope, fileName)
+    }
+
+    suspend fun invokePreSaveHook(filePath: String, content: String): String? {
+        if (globalScope.locals["on_pre_save"] == null) return null
+        globalScope.setLocal("__pyslate_hook_path", filePath)
+        globalScope.setLocal("__pyslate_hook_content", content)
+        val result = evalExpr("on_pre_save(__pyslate_hook_path, __pyslate_hook_content)", globalScope, 1)
+        return result as? String
     }
 
     suspend fun evaluateReplLine(line: String): String? {
