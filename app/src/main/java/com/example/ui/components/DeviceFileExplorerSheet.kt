@@ -57,6 +57,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -73,6 +74,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SlateBg
 import com.example.ui.theme.SlateBorder
@@ -99,12 +103,17 @@ fun DeviceFileExplorerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val accent = MaterialTheme.colorScheme.primary
     val quickLocations = remember(workspacesRoot) { deviceFileRepo.quickLocations(workspacesRoot) }
     var currentPath by remember {
         mutableStateOf(
-            quickLocations.firstOrNull { File(it.path).canRead() }?.path
-                ?: workspacesRoot.absolutePath
+            quickLocations.firstOrNull { loc ->
+                runCatching {
+                    val f = File(loc.path)
+                    f.exists() && f.isDirectory && f.canRead() && f.listFiles() != null
+                }.getOrDefault(false)
+            }?.path ?: workspacesRoot.apply { mkdirs() }.absolutePath
         )
     }
     var showHidden by remember { mutableStateOf(true) }
@@ -113,6 +122,16 @@ fun DeviceFileExplorerDialog(
     var loadError by remember { mutableStateOf<String?>(null) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     val hasAllFilesAccess = remember(reloadNonce) { deviceFileRepo.hasAllFilesAccess() }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                reloadNonce++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val safDocumentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -127,6 +146,11 @@ fun DeviceFileExplorerDialog(
             onOpenSafDocumentUri(uri)
             onDismiss()
         }
+    }
+
+    fun launchSafDocumentPicker() {
+        runCatching { safDocumentLauncher.launch(arrayOf("*/*")) }
+            .onFailure { loadError = "System file picker is unavailable on this device." }
     }
 
     LaunchedEffect(currentPath, showHidden, filterQuery, reloadNonce) {
@@ -249,7 +273,7 @@ fun DeviceFileExplorerDialog(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .background(accent.copy(alpha = 0.14f))
-                            .clickable { safDocumentLauncher.launch(arrayOf("*/*")) }
+                            .clickable { launchSafDocumentPicker() }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
@@ -290,8 +314,14 @@ fun DeviceFileExplorerDialog(
                             .background(SlateBg)
                             .padding(horizontal = 10.dp, vertical = 8.dp)
                     )
-                    val curDirFile = File(currentPath)
-                    if (curDirFile.exists() && curDirFile.isDirectory && curDirFile.canRead() && currentPath != "/" && curDirFile.parentFile != null) {
+                    val curDirFile = remember(currentPath) { File(currentPath) }
+                    val canImportCurDir = remember(currentPath) {
+                        runCatching {
+                            curDirFile.exists() && curDirFile.isDirectory && curDirFile.canRead() &&
+                                currentPath != "/" && curDirFile.parentFile != null
+                        }.getOrDefault(false)
+                    }
+                    if (canImportCurDir) {
                         var dirImportMenu by remember { mutableStateOf(false) }
                         Box {
                             Row(
@@ -418,7 +448,7 @@ fun DeviceFileExplorerDialog(
                                 color = SlateLightGray
                             )
                             OutlinedButton(
-                                onClick = { safDocumentLauncher.launch(arrayOf("*/*")) },
+                                onClick = { launchSafDocumentPicker() },
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text("Open Document via System Picker", color = accent)
@@ -442,7 +472,7 @@ fun DeviceFileExplorerDialog(
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        items(entries, key = { it.path }) { entry ->
+                        items(entries, key = { "${it.path}|${it.isDirectory}" }) { entry ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

@@ -383,7 +383,17 @@ fun ImagePreviewDialog(
     onDismiss: () -> Unit
 ) {
     val bitmap = remember(imageFile.absolutePath, imageFile.lastModified()) {
-        runCatching { BitmapFactory.decodeFile(imageFile.absolutePath) }.getOrNull()
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(imageFile.absolutePath, bounds)
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            var sampleSize = 1
+            while (maxDim / sampleSize > 2048) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            BitmapFactory.decodeFile(imageFile.absolutePath, decodeOpts)
+        }.getOrNull()
     }
 
     Dialog(onDismissRequest = onDismiss) {

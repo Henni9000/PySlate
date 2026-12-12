@@ -98,18 +98,23 @@ class DeviceFileRepository(private val context: Context) {
                 .asSequence()
                 .filter { file -> showHidden || !file.name.startsWith(".") }
                 .filter { file -> query.isEmpty() || file.name.lowercase(Locale.ROOT).contains(query) }
-                .map { file ->
-                    DeviceFileEntry(
-                        name = file.name,
-                        path = file.absolutePath,
-                        isDirectory = file.isDirectory,
-                        sizeBytes = if (file.isFile) file.length() else 0L,
-                        lastModified = file.lastModified(),
-                        canRead = file.canRead(),
-                        canWrite = file.canWrite(),
-                        kind = if (file.isDirectory) DeviceFileKind.TEXT else classifyFile(file)
-                    )
+                .mapNotNull { file ->
+                    runCatching {
+                        val isDir = file.isDirectory
+                        val isRegular = file.isFile
+                        DeviceFileEntry(
+                            name = file.name,
+                            path = file.absolutePath,
+                            isDirectory = isDir,
+                            sizeBytes = if (isRegular) file.length() else 0L,
+                            lastModified = file.lastModified(),
+                            canRead = file.canRead(),
+                            canWrite = file.canWrite(),
+                            kind = if (isDir) DeviceFileKind.TEXT else classifyFile(file)
+                        )
+                    }.getOrNull()
                 }
+                .distinctBy { it.path }
                 .sortedWith(compareBy<DeviceFileEntry> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
                 .toList()
         }
@@ -122,11 +127,16 @@ class DeviceFileRepository(private val context: Context) {
             return DeviceFileKind.TEXT
         }
         if (ext in KNOWN_BINARY_EXTENSIONS) return DeviceFileKind.BINARY
-        if (!file.exists() || !file.canRead() || file.length() == 0L) {
+        val isRegularFile = runCatching { file.exists() && file.isFile && file.canRead() }.getOrDefault(false)
+        if (!isRegularFile) {
+            return DeviceFileKind.BINARY
+        }
+        val len = runCatching { file.length() }.getOrDefault(0L)
+        if (len <= 0L) {
             return DeviceFileKind.TEXT
         }
         return runCatching {
-            val sampleSize = file.length().coerceAtMost(2048L).toInt()
+            val sampleSize = len.coerceAtMost(2048L).toInt()
             val buf = ByteArray(sampleSize)
             val read = FileInputStream(file).use { it.read(buf) }
             if (read <= 0) return@runCatching DeviceFileKind.TEXT
@@ -145,9 +155,16 @@ class DeviceFileRepository(private val context: Context) {
     suspend fun readTextPreview(file: File, maxBytes: Int = 512 * 1024): Result<Pair<String, Boolean>> =
         withContext(Dispatchers.IO) {
             runCatching {
+                if (!file.exists() || !file.isFile) {
+                    throw IllegalStateException("Not a readable regular file: ${file.name}")
+                }
+                if (!file.canRead()) {
+                    throw SecurityException("Permission denied: ${file.name}")
+                }
                 val totalLen = file.length()
                 val truncated = totalLen > maxBytes
                 val toRead = totalLen.coerceAtMost(maxBytes.toLong()).toInt()
+                if (toRead <= 0) return@runCatching "" to false
                 val buf = ByteArray(toRead)
                 val actual = FileInputStream(file).use { stream ->
                     var offset = 0
@@ -165,6 +182,9 @@ class DeviceFileRepository(private val context: Context) {
 
     suspend fun readHexDump(file: File, maxBytes: Int = 2048): String = withContext(Dispatchers.IO) {
         runCatching {
+            if (!file.exists() || !file.isFile || !file.canRead()) {
+                return@runCatching "<unreadable or special device file>"
+            }
             val toRead = file.length().coerceAtMost(maxBytes.toLong()).toInt()
             if (toRead <= 0) return@runCatching "<empty file>"
             val buf = ByteArray(toRead)

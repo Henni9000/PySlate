@@ -12,6 +12,20 @@ data class PythonDocEntry(
 
 object PythonDiagnosticsEngine {
 
+    private val HEADER_REGEX = Regex("""^(?:async\s+)?(def|class|if|elif|else|for|while|try|except|finally|with|match|case)\b.*""")
+    private val BARE_EXCEPT_REGEX = Regex("""^except\s*:""")
+    private val BOOL_NONE_CMP_REGEX = Regex("""(?<![=!<>])(==|!=)\s*(None|True|False)\b""")
+    private val SIMPLE_IMPORT_REGEX = Regex("""^import\s+([a-zA-Z0-9_.,\s]+?)(?:#.*)?$""")
+    private val FROM_IMPORT_REGEX = Regex("""^from\s+\S+\s+import\s+(.+?)(?:#.*)?$""")
+    private val ALIAS_REGEX = Regex("""^.+\s+as\s+([a-zA-Z_]\w*)$""")
+    private val VALID_IDENT_REGEX = Regex("""^[a-zA-Z_]\w*$""")
+    private val WORD_TOKEN_REGEX = Regex("""\b[a-zA-Z_]\w*\b""")
+    private val TOP_LEVEL_DEF_REGEX = Regex("""^(?:def |class |async def )""")
+    private val EXTRACT_DEF_REGEX = Regex("""(?m)^\s*(?:async\s+)?(?:def|class)\s+([a-zA-Z_]\w*)""")
+    private val EXTRACT_VAR_REGEX = Regex("""(?m)^([a-zA-Z_]\w*)\s*=""")
+    private val EXTRACT_IMPORT_REGEX = Regex("""(?m)^(?:import|from\s+\S+\s+import)\s+([a-zA-Z_]\w*)""")
+    private val DOCSTRING_REGEX = Regex("""^\s*\n\s*(?:\"\"\"([\s\S]*?)\"\"\"|'''([\s\S]*?)''')""")
+
     private val stdlibDocs: Map<String, PythonDocEntry> = mapOf(
         "print" to PythonDocEntry(
             "print",
@@ -144,8 +158,7 @@ object PythonDiagnosticsEngine {
     }
 
     private fun extractLeadingDocstring(afterColon: String): String? {
-        val docRegex = Regex("""^\s*\n\s*(?:\"\"\"([\s\S]*?)\"\"\"|'''([\s\S]*?)''')""")
-        val match = docRegex.find(afterColon) ?: return null
+        val match = DOCSTRING_REGEX.find(afterColon) ?: return null
         return (match.groupValues[1].ifBlank { match.groupValues[2] }).trim()
     }
 
@@ -196,7 +209,7 @@ object PythonDiagnosticsEngine {
 
             // Missing colon on block header
             val codeWithoutComment = stripCommentOutsideQuotes(trimmed)
-            val headerMatch = Regex("""^(?:async\s+)?(def|class|if|elif|else|for|while|try|except|finally|with|match|case)\b.*""").matches(codeWithoutComment)
+            val headerMatch = HEADER_REGEX.matches(codeWithoutComment)
             if (headerMatch && !codeWithoutComment.endsWith(":") && !codeWithoutComment.endsWith("\\") && !hasOpenBracketOnLine(codeWithoutComment)) {
                 issues.add(
                     DiagnosticIssue(
@@ -211,7 +224,7 @@ object PythonDiagnosticsEngine {
             }
 
             if (ruffEnabled) {
-                if (Regex("""^except\s*:""").matches(codeWithoutComment)) {
+                if (BARE_EXCEPT_REGEX.matches(codeWithoutComment)) {
                     issues.add(
                         DiagnosticIssue(
                             filePath = filePath,
@@ -223,7 +236,7 @@ object PythonDiagnosticsEngine {
                         )
                     )
                 }
-                if (Regex("""\b(==|!=)\s*(None|True|False)\b""").containsMatchIn(codeWithoutComment)) {
+                if (BOOL_NONE_CMP_REGEX.containsMatchIn(codeWithoutComment)) {
                     issues.add(
                         DiagnosticIssue(
                             filePath = filePath,
@@ -330,34 +343,53 @@ object PythonDiagnosticsEngine {
 
         // Unused import hints (Ruff F401 style) supporting comma lists, aliases, and relative imports
         if (ruffEnabled) {
-            val simpleImportRegex = Regex("""^import\s+([a-zA-Z0-9_.,\s]+?)(?:#.*)?$""")
-            val fromImportRegex = Regex("""^from\s+\S+\s+import\s+(.+?)(?:#.*)?$""")
+            val importedByLine = mutableListOf<Pair<Int, List<String>>>()
             lines.forEachIndexed { idx, line ->
                 val trimmed = line.trim()
+                if (!trimmed.startsWith("import ") && !trimmed.startsWith("from ")) return@forEachIndexed
                 val importedSymbols = mutableListOf<String>()
-                simpleImportRegex.find(trimmed)?.let { m ->
+                SIMPLE_IMPORT_REGEX.find(trimmed)?.let { m ->
                     m.groupValues[1].split(",").forEach { seg ->
                         val s = seg.trim()
-                        val aliasMatch = Regex("""^.+\s+as\s+([a-zA-Z_]\w*)$""").find(s)
+                        val aliasMatch = ALIAS_REGEX.find(s)
                         val sym = aliasMatch?.groupValues?.get(1) ?: s.substringBefore(".").trim()
-                        if (sym.isNotBlank() && Regex("""^[a-zA-Z_]\w*$""").matches(sym)) importedSymbols.add(sym)
+                        if (sym.isNotBlank() && VALID_IDENT_REGEX.matches(sym)) importedSymbols.add(sym)
                     }
                 }
-                fromImportRegex.find(trimmed)?.let { m ->
+                FROM_IMPORT_REGEX.find(trimmed)?.let { m ->
                     val body = m.groupValues[1].trim().removeSurrounding("(", ")")
                     if (!body.startsWith("*") && !body.endsWith("(")) {
                         body.split(",").forEach { seg ->
                             val s = seg.trim()
-                            val aliasMatch = Regex("""^.+\s+as\s+([a-zA-Z_]\w*)$""").find(s)
+                            val aliasMatch = ALIAS_REGEX.find(s)
                             val sym = aliasMatch?.groupValues?.get(1) ?: s
-                            if (sym.isNotBlank() && Regex("""^[a-zA-Z_]\w*$""").matches(sym)) importedSymbols.add(sym)
+                            if (sym.isNotBlank() && VALID_IDENT_REGEX.matches(sym)) importedSymbols.add(sym)
                         }
                     }
                 }
-                if (importedSymbols.isNotEmpty()) {
-                    val remainingText = lines.filterIndexed { i, _ -> i != idx }.joinToString("\n")
-                    importedSymbols.filter { !it.startsWith("_") }.forEach { symbol ->
-                        if (!Regex("""\b${Regex.escape(symbol)}\b""").containsMatchIn(remainingText)) {
+                val visibleSymbols = importedSymbols.filter { !it.startsWith("_") }
+                if (visibleSymbols.isNotEmpty()) {
+                    importedByLine.add(idx to visibleSymbols)
+                }
+            }
+            if (importedByLine.isNotEmpty()) {
+                val symbolLineMask = HashMap<String, Int>(256)
+                lines.forEachIndexed { idx, line ->
+                    WORD_TOKEN_REGEX.findAll(line).forEach { match ->
+                        val word = match.value
+                        val prev = symbolLineMask[word]
+                        if (prev == null) {
+                            symbolLineMask[word] = idx
+                        } else if (prev != idx) {
+                            symbolLineMask[word] = -1
+                        }
+                    }
+                }
+                importedByLine.forEach { (idx, symbols) ->
+                    symbols.forEach { symbol ->
+                        val seen = symbolLineMask[symbol]
+                        val usedElsewhere = seen == -1 || (seen != null && seen != idx)
+                        if (!usedElsewhere) {
                             issues.add(
                                 DiagnosticIssue(
                                     filePath = filePath,
@@ -397,7 +429,7 @@ object PythonDiagnosticsEngine {
                 if (blankRun <= 2) formatted.add("")
             } else {
                 blankRun = 0
-                val isTopLevelDef = Regex("""^(?:def |class |async def )""").containsMatchIn(normalizedIndent)
+                val isTopLevelDef = TOP_LEVEL_DEF_REGEX.containsMatchIn(normalizedIndent)
                 if (isTopLevelDef && formatted.isNotEmpty() && formatted.last().isNotBlank()) {
                     // PEP 8: ensure clean separation before top-level definitions
                     formatted.add("")
@@ -413,12 +445,9 @@ object PythonDiagnosticsEngine {
 
     fun extractSymbols(source: String): List<String> {
         val symbols = linkedSetOf<String>()
-        val defRegex = Regex("""(?m)^\s*(?:async\s+)?(?:def|class)\s+([a-zA-Z_]\w*)""")
-        val varRegex = Regex("""(?m)^([a-zA-Z_]\w*)\s*=""")
-        val importRegex = Regex("""(?m)^(?:import|from\s+\S+\s+import)\s+([a-zA-Z_]\w*)""")
-        defRegex.findAll(source).forEach { symbols.add(it.groupValues[1]) }
-        varRegex.findAll(source).forEach { symbols.add(it.groupValues[1]) }
-        importRegex.findAll(source).forEach { symbols.add(it.groupValues[1]) }
+        EXTRACT_DEF_REGEX.findAll(source).forEach { symbols.add(it.groupValues[1]) }
+        EXTRACT_VAR_REGEX.findAll(source).forEach { symbols.add(it.groupValues[1]) }
+        EXTRACT_IMPORT_REGEX.findAll(source).forEach { symbols.add(it.groupValues[1]) }
         return symbols.toList()
     }
 
@@ -454,14 +483,17 @@ object PythonDiagnosticsEngine {
         "enum", "statistics", "csv", "pathlib", "sqlite3", "pygame"
     )
 
+    private val autoImportRegexes: Map<String, Regex> = autoImportCandidates.associateWith { mod ->
+        Regex("""(?<![.\w])${Regex.escape(mod)}\s*\.""")
+    }
+
     fun detectMissingAutoImports(source: String): List<String> {
         val codeOnly = source.lines()
             .filterNot { it.trimStart().startsWith("#") }
             .joinToString("\n")
         val existingImports = com.example.runtime.ImportResolver.extractTopLevelImports(source).toSet()
         return autoImportCandidates.filter { mod ->
-            mod !in existingImports &&
-                Regex("""(?<![.\w])${Regex.escape(mod)}\s*\.""").containsMatchIn(codeOnly)
+            mod !in existingImports && (autoImportRegexes[mod]?.containsMatchIn(codeOnly) == true)
         }
     }
 

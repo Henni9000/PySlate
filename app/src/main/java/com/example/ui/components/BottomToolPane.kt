@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,19 +19,26 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ClearAll
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Redo
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.SubdirectoryArrowRight
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -91,7 +99,8 @@ fun BottomToolPane(
     onUpdateSearch: (String?, String?, Boolean?, Boolean?) -> Unit,
     onReplaceAll: () -> Unit,
     onOpenSearchMatch: (SearchMatch) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isSidePane: Boolean = false
 ) {
     val accent = MaterialTheme.colorScheme.primary
     Column(
@@ -166,11 +175,16 @@ fun BottomToolPane(
             IconButton(
                 onClick = onToggleExpanded,
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(36.dp)
                     .testTag("toggle_bottom_pane_button")
             ) {
                 Icon(
-                    imageVector = if (state.isBottomPaneExpanded) Icons.Outlined.ExpandMore else Icons.Outlined.ExpandLess,
+                    imageVector = when {
+                        isSidePane && state.isBottomPaneExpanded -> Icons.Outlined.ChevronRight
+                        isSidePane && !state.isBottomPaneExpanded -> Icons.Outlined.ChevronLeft
+                        state.isBottomPaneExpanded -> Icons.Outlined.ExpandMore
+                        else -> Icons.Outlined.ExpandLess
+                    },
                     contentDescription = if (state.isBottomPaneExpanded) "Collapse output pane" else "Expand output pane",
                     tint = SlateMutedGray,
                     modifier = Modifier.size(18.dp)
@@ -211,6 +225,97 @@ fun BottomToolPane(
                         onUpdateSearch = onUpdateSearch,
                         onReplaceAll = onReplaceAll,
                         onOpenMatch = onOpenSearchMatch
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CollapsedSideToolRail(
+    activeTab: BottomPaneTab,
+    diagnosticsCount: Int,
+    searchCount: Int,
+    isDebuggerPaused: Boolean,
+    isScriptRunning: Boolean,
+    onExpand: () -> Unit,
+    onSelectTab: (BottomPaneTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    Column(
+        modifier = modifier
+            .width(48.dp)
+            .fillMaxHeight()
+            .background(SlateSurface)
+            .padding(vertical = 6.dp)
+            .testTag("collapsed_side_tool_rail"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        IconButton(
+            onClick = onExpand,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("toggle_bottom_pane_button")
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ChevronLeft,
+                contentDescription = "Expand output pane",
+                tint = SlateWhite,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
+
+        BottomPaneTab.entries.forEach { tab ->
+            val isLastActive = activeTab == tab
+            val hasBadge = when (tab) {
+                BottomPaneTab.TERMINAL -> isScriptRunning
+                BottomPaneTab.DEBUGGER -> isDebuggerPaused
+                BottomPaneTab.PROBLEMS -> diagnosticsCount > 0
+                BottomPaneTab.SEARCH -> searchCount > 0
+            }
+            val icon = when (tab) {
+                BottomPaneTab.TERMINAL -> Icons.Outlined.Terminal
+                BottomPaneTab.DEBUGGER -> Icons.Outlined.BugReport
+                BottomPaneTab.PROBLEMS -> Icons.Outlined.ErrorOutline
+                BottomPaneTab.SEARCH -> Icons.Outlined.Search
+            }
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onSelectTab(tab) }
+                    .testTag("bottom_tab_${tab.name.lowercase()}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (isLastActive) accent.copy(alpha = 0.14f) else SlateSurfaceContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = "Open ${tab.label}",
+                        tint = if (isLastActive) accent else SlateLightGray,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                if (hasBadge) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 7.dp, end = 7.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (tab == BottomPaneTab.PROBLEMS) MaterialTheme.colorScheme.error else accent
+                            )
                     )
                 }
             }

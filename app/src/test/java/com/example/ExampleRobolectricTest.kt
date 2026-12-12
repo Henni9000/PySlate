@@ -953,5 +953,126 @@ class ExampleRobolectricTest {
             tempApk.delete()
         }
     }
+
+    @Test
+    fun `workspace and deviceFileRepository guard against self-nested copy, non-zip payloads, and non-regular files`(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = com.example.workspace.WorkspaceRepository(context)
+        val devRepo = com.example.workspace.DeviceFileRepository(context)
+
+        val tempDir = Files.createTempDirectory("pyslate_safety_").toFile()
+        try {
+            // 1. DeviceFileRepository safely refuses non-regular files / directories
+            assertEquals(com.example.workspace.DeviceFileKind.BINARY, devRepo.classifyFile(tempDir))
+            assertTrue(devRepo.readTextPreview(tempDir).isFailure)
+            assertEquals("<unreadable or special device file>", devRepo.readHexDump(tempDir))
+
+            // 2. Copying an ancestor folder into itself or subfolder is cleanly blocked
+            val projDir = repo.createLocalProject("self_nest_proj", populateStarter = true)
+            val subDest = File(projDir, "nested").apply { mkdirs() }
+            val selfRes = repo.importDeviceEntry(subDest, projDir, preserveFolderName = false)
+            assertEquals(0, selfRes.importedFiles)
+            assertTrue(selfRes.warnings.any { it.contains("Cannot copy folder") })
+
+            // 3. Invalid ZIP payload fails with clear message rather than crashing
+            val badZipRes = runCatching {
+                repo.importZipBytes(repo.workspacesRoot, "not a zip archive".toByteArray(), "bad_zip", asNewProject = true)
+            }
+            assertTrue(badZipRes.isFailure)
+            repo.deleteLocalProject("self_nest_proj")
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `editorBridge debounce flush preserves edits across tabs without clobbering`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val editor = io.github.rosemoe.sora.widget.CodeEditor(context).apply {
+            isEnabled = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isEditable = true
+        }
+        val flushed = mutableListOf<String>()
+        val bridge = com.example.ui.components.EditorBridge().apply {
+            editorRef = editor
+            isReadOnly = false
+        }
+
+        // Initial sync sets text for tab A
+        bridge.syncTextFromState("a.py", "x = 1")
+        assertEquals("x = 1", editor.text.toString())
+
+        // Simulate pending local edit that hasn't flushed to ViewModel yet
+        editor.setText("x = 42")
+        bridge.hasPendingLocalEdit = true
+        bridge.setPendingFlushAction {
+            val txt = editor.text.toString()
+            bridge.hasPendingLocalEdit = false
+            bridge.lastSyncedOrReportedText = txt
+            flushed.add(txt)
+        }
+
+        // Stale ViewModel state re-emission for same tab must NOT clobber newer typing
+        bridge.syncTextFromState("a.py", "x = 1")
+        assertEquals("x = 42", editor.text.toString())
+
+        // Flushing pushes the pending edit immediately before Run/Save/Tab switch
+        bridge.flushPendingContentChange()
+        assertEquals(listOf("x = 42"), flushed)
+        assertFalse(bridge.hasPendingLocalEdit)
+
+        // Switching to tab B loads tab B cleanly
+        bridge.syncTextFromState("b.py", "y = 99")
+        assertEquals("b.py", bridge.boundTabId)
+        assertEquals("y = 99", editor.text.toString())
+    }
+
+    @Test
+    fun `pythonDiagnosticsEngine precompiled lint detects syntax, style, and unused imports`() {
+        val sample = """
+            import os
+            import math
+            def broken(x)
+                return math.sqrt(x)
+            try:
+                pass
+            except:
+                if x == None:
+                    pass
+        """.trimIndent()
+
+        val issues = com.example.editor.PythonDiagnosticsEngine.lintPython("demo.py", sample, ruffEnabled = true)
+        assertTrue(issues.any { it.code == "E999" && it.line == 3 })
+        assertTrue(issues.any { it.code == "E722" && it.line == 7 })
+        assertTrue(issues.any { it.code == "E711" && it.line == 8 })
+        assertTrue(issues.any { it.code == "F401" && it.message.contains("'os'") })
+        assertFalse(issues.any { it.code == "F401" && it.message.contains("'math'") })
+
+        val missing = com.example.editor.PythonDiagnosticsEngine.detectMissingAutoImports("print(json.dumps({'ok': True}))")
+        assertEquals(listOf("json"), missing)
+    }
+
+    @Test
+    fun `ideViewModel toggles bottom pane cleanly without losing collapsed rail state`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val vm = com.example.viewmodel.IdeViewModel(
+            appContext = context,
+            initialUserId = null,
+            settingsStore = com.example.model.SettingsDataStore(context),
+            workspaceRepo = com.example.workspace.WorkspaceRepository(context),
+            runtimeManager = com.example.runtime.PythonRuntimeManager(context),
+            gitManager = com.example.git.GitRepositoryManager(),
+            initialSyncRepository = null
+        )
+        assertTrue(vm.uiState.value.isBottomPaneExpanded)
+        vm.toggleBottomPaneExpanded()
+        assertFalse(vm.uiState.value.isBottomPaneExpanded)
+        vm.selectBottomPaneTab(com.example.model.BottomPaneTab.TERMINAL)
+        assertTrue(vm.uiState.value.isBottomPaneExpanded)
+        assertEquals(com.example.model.BottomPaneTab.TERMINAL, vm.uiState.value.bottomPaneTab)
+    }
 }
+
 

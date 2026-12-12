@@ -48,6 +48,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.example.R
 import com.example.editor.PySlateEditorScheme
 import com.example.editor.PythonLanguage
@@ -59,10 +61,7 @@ import com.example.model.ToolbarActionType
 import com.example.ui.theme.SlateBg
 import com.example.ui.theme.SlateBorder
 import com.example.ui.theme.SlateDimGray
-import com.example.ui.theme.SlateLightGray
 import com.example.ui.theme.SlateMutedGray
-import com.example.ui.theme.SlateSurfaceHigh
-import com.example.ui.theme.SlateWhite
 import io.github.rosemoe.sora.event.ClickEvent
 import io.github.rosemoe.sora.event.ContentChangeEvent
 import io.github.rosemoe.sora.event.SelectionChangeEvent
@@ -84,11 +83,40 @@ fun isPhysicalKeyboardActive(configuration: Configuration): Boolean {
         configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
 }
 
+private data class AppliedEditorConfig(
+    val isEditable: Boolean,
+    val isSoftKeyboardEnabled: Boolean,
+    val fontSizeSp: Int,
+    val lineHeightScale: Float,
+    val tabWidth: Int,
+    val softWrap: Boolean,
+    val showLineNumbers: Boolean,
+    val ligaturesEnabled: Boolean,
+    val highlightCurrentLine: Boolean,
+    val autoCloseBrackets: Boolean,
+    val showIndentGuides: Boolean,
+    val nonPrintableFlags: Int
+)
+
 class EditorBridge {
     var editorRef: CodeEditor? = null
     var isReadOnly: Boolean = false
+    internal var boundTabId: String? = null
+    internal var lastSyncedOrReportedText: String? = null
+    internal var hasPendingLocalEdit: Boolean = false
     private var suppressContentCallback = false
     private var manualSoftInputOverride: Boolean? = null
+    private var pendingFlushAction: (() -> Unit)? = null
+
+    internal fun setPendingFlushAction(action: (() -> Unit)?) {
+        pendingFlushAction = action
+    }
+
+    fun flushPendingContentChange() {
+        val action = pendingFlushAction ?: return
+        pendingFlushAction = null
+        action.invoke()
+    }
 
     fun ensureFocus(editor: CodeEditor? = editorRef): CodeEditor? {
         val target = editor ?: return null
@@ -243,8 +271,8 @@ class EditorBridge {
             val imm = target.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             val shown = imm?.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT) ?: false
             if (!shown) {
-                androidx.core.view.ViewCompat.getWindowInsetsController(target)
-                    ?.show(androidx.core.view.WindowInsetsCompat.Type.ime())
+                ViewCompat.getWindowInsetsController(target)
+                    ?.show(WindowInsetsCompat.Type.ime())
             }
         }
     }
@@ -254,8 +282,8 @@ class EditorBridge {
         target.hideSoftInput()
         val imm = target.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(target.windowToken, 0)
-        androidx.core.view.ViewCompat.getWindowInsetsController(target)
-            ?.hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+        ViewCompat.getWindowInsetsController(target)
+            ?.hide(WindowInsetsCompat.Type.ime())
     }
 
     fun toggleSoftKeyboard(isImeVisible: Boolean) {
@@ -325,11 +353,26 @@ class EditorBridge {
     }
 
     fun syncTextFromState(newText: String) {
+        syncTextFromState(boundTabId ?: "", newText)
+    }
+
+    fun syncTextFromState(tabId: String, newText: String) {
+        val switchedTab = boundTabId != tabId
+        if (!switchedTab && (hasPendingLocalEdit || lastSyncedOrReportedText == newText)) return
         val editor = editorRef ?: return
-        if (editor.text.toString() == newText) return
+        boundTabId = tabId
+        hasPendingLocalEdit = false
+        if (switchedTab) {
+            pendingFlushAction = null
+        }
+        if (editor.text.toString() == newText) {
+            lastSyncedOrReportedText = newText
+            return
+        }
         suppressContentCallback = true
         try {
             editor.setText(newText)
+            lastSyncedOrReportedText = newText
         } finally {
             suppressContentCallback = false
         }
@@ -365,6 +408,7 @@ fun SoraEditorView(
 
     val accent = MaterialTheme.colorScheme.primary
     val onAccent = MaterialTheme.colorScheme.onPrimary
+    val latestTabId by rememberUpdatedState(tab.id)
     val latestOnContentChange by rememberUpdatedState(onContentChange)
     val latestOnCursorMoved by rememberUpdatedState(onCursorMoved)
     val latestSettings by rememberUpdatedState(settings)
@@ -396,10 +440,17 @@ fun SoraEditorView(
     }
 
     var editorInstance by remember { mutableStateOf<CodeEditor?>(null) }
+    var pendingContentRunnable by remember { mutableStateOf<Runnable?>(null) }
+    var pendingCursorRunnable by remember { mutableStateOf<Runnable?>(null) }
+    var appliedConfig by remember { mutableStateOf<AppliedEditorConfig?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
             val owned = editorInstance
+            pendingContentRunnable?.let { owned?.removeCallbacks(it) }
+            pendingCursorRunnable?.let { owned?.removeCallbacks(it) }
+            bridge.flushPendingContentChange()
+            bridge.setPendingFlushAction(null)
             owned?.setEditorLanguage(EmptyLanguage())
             owned?.release()
             if (owned != null && bridge.editorRef === owned) {
@@ -436,8 +487,15 @@ fun SoraEditorView(
         }
     }
 
+    LaunchedEffect(tab.id) {
+        editorInstance?.let { ed ->
+            pendingContentRunnable?.let { ed.removeCallbacks(it) }
+            pendingCursorRunnable?.let { ed.removeCallbacks(it) }
+        }
+    }
+
     LaunchedEffect(tab.id, tab.content) {
-        bridge.syncTextFromState(tab.content)
+        bridge.syncTextFromState(tab.id, tab.content)
     }
 
     LaunchedEffect(tab.id, tab.cursorLine) {
@@ -453,7 +511,7 @@ fun SoraEditorView(
         }
     }
 
-    LaunchedEffect(diagnostics, tab.content) {
+    LaunchedEffect(diagnostics, tab.id) {
         val editor = editorInstance ?: return@LaunchedEffect
         val text = editor.text
         val container = DiagnosticsContainer()
@@ -599,12 +657,21 @@ fun SoraEditorView(
                 .testTag("sora_code_editor"),
             factory = { ctx ->
                 CodeEditor(ctx).apply {
+                    val softKbdEnabled = !tab.isReadOnly && bridge.shouldEnableSoftKeyboard(latestHardwareKeyboardActive)
+                    val nonPrintableFlags = if (settings.showWhitespace) {
+                        CodeEditor.FLAG_DRAW_WHITESPACE_LEADING or
+                            CodeEditor.FLAG_DRAW_WHITESPACE_INNER or
+                            CodeEditor.FLAG_DRAW_WHITESPACE_TRAILING
+                    } else {
+                        0
+                    }
+
                     isFocusable = true
                     isFocusableInTouchMode = true
                     isEditable = !tab.isReadOnly
                     // Bypass Sora's KeyboardUtils check which misfires when hardKeyboardHidden == YES
                     isDisableSoftKbdIfHardKbdAvailable = false
-                    isSoftKeyboardEnabled = !tab.isReadOnly && bridge.shouldEnableSoftKeyboard(latestHardwareKeyboardActive)
+                    isSoftKeyboardEnabled = softKbdEnabled
 
                     colorScheme = editorScheme
                     setEditorLanguage(pythonLanguage)
@@ -618,16 +685,59 @@ fun SoraEditorView(
                     isLigatureEnabled = settings.ligaturesEnabled
                     isHighlightCurrentLine = settings.highlightCurrentLine
                     isHighlightBracketPair = true
+                    props.symbolPairAutoCompletion = settings.autoCloseBrackets
+                    props.drawSideBlockLine = settings.showIndentGuides
+                    this.nonPrintablePaintingFlags = nonPrintableFlags
                     getComponent(io.github.rosemoe.sora.widget.component.EditorAutoCompletion::class.java).isEnabled = true
                     isScalable = true
                     setPinLineNumber(true)
                     setText(tab.content)
 
+                    bridge.boundTabId = tab.id
+                    bridge.lastSyncedOrReportedText = tab.content
+                    bridge.hasPendingLocalEdit = false
+                    bridge.isReadOnly = tab.isReadOnly
+                    bridge.editorRef = this
+                    appliedConfig = AppliedEditorConfig(
+                        isEditable = !tab.isReadOnly,
+                        isSoftKeyboardEnabled = softKbdEnabled,
+                        fontSizeSp = settings.fontSizeSp,
+                        lineHeightScale = settings.lineHeightScale,
+                        tabWidth = settings.tabWidth,
+                        softWrap = settings.softWrap,
+                        showLineNumbers = settings.showLineNumbers,
+                        ligaturesEnabled = settings.ligaturesEnabled,
+                        highlightCurrentLine = settings.highlightCurrentLine,
+                        autoCloseBrackets = settings.autoCloseBrackets,
+                        showIndentGuides = settings.showIndentGuides,
+                        nonPrintableFlags = nonPrintableFlags
+                    )
+                    editorInstance = this
+
                     subscribeEvent(ContentChangeEvent::class.java) { event, _ ->
                         if (!bridge.isCallbackSuppressed()) {
-                            latestOnContentChange(text.toString())
+                            val scheduledTabId = latestTabId
+                            val flushBlock: () -> Unit = {
+                                pendingContentRunnable?.let { removeCallbacks(it) }
+                                pendingContentRunnable = null
+                                bridge.hasPendingLocalEdit = false
+                                bridge.setPendingFlushAction(null)
+                                if (bridge.boundTabId == scheduledTabId && latestTabId == scheduledTabId) {
+                                    val updatedText = text.toString()
+                                    bridge.lastSyncedOrReportedText = updatedText
+                                    latestOnContentChange(updatedText)
+                                }
+                            }
+                            bridge.hasPendingLocalEdit = true
+                            bridge.setPendingFlushAction(flushBlock)
+                            pendingContentRunnable?.let { removeCallbacks(it) }
+                            val runnable = Runnable { flushBlock() }
+                            pendingContentRunnable = runnable
+                            postDelayed(runnable, 120L)
+
                             if (event.action == ContentChangeEvent.ACTION_INSERT &&
-                                event.changedText.toString() == "."
+                                event.changedText.length == 1 &&
+                                event.changedText[0] == '.'
                             ) {
                                 post {
                                     runCatching {
@@ -638,22 +748,35 @@ fun SoraEditorView(
                             }
                         }
                     }
+
                     subscribeEvent(SelectionChangeEvent::class.java) { event, _ ->
-                        val left = event.left
-                        latestOnCursorMoved(left.line + 1, left.column + 1)
-                    }
-                    subscribeEvent(ClickEvent::class.java) { _, _ ->
-                        val enableSoftKbd = isEditable && bridge.shouldEnableSoftKeyboard(latestHardwareKeyboardActive)
-                        isDisableSoftKbdIfHardKbdAvailable = false
-                        isSoftKeyboardEnabled = enableSoftKbd
-                        if (enableSoftKbd) {
-                            bridge.showSoftKeyboard(this)
+                        val targetLine = event.left.line + 1
+                        val targetCol = event.left.column + 1
+                        pendingCursorRunnable?.let { removeCallbacks(it) }
+                        val runnable = Runnable {
+                            pendingCursorRunnable = null
+                            latestOnCursorMoved(targetLine, targetCol)
                         }
+                        pendingCursorRunnable = runnable
+                        postDelayed(runnable, 120L)
                     }
 
-                    bridge.isReadOnly = tab.isReadOnly
-                    bridge.editorRef = this
-                    editorInstance = this
+                    subscribeEvent(ClickEvent::class.java) { _, _ ->
+                        val enableSoftKbd = isEditable && bridge.shouldEnableSoftKeyboard(latestHardwareKeyboardActive)
+                        if (isDisableSoftKbdIfHardKbdAvailable) {
+                            isDisableSoftKbdIfHardKbdAvailable = false
+                        }
+                        if (isSoftKeyboardEnabled != enableSoftKbd) {
+                            isSoftKeyboardEnabled = enableSoftKbd
+                        }
+                        if (enableSoftKbd) {
+                            val imeVisible = ViewCompat.getRootWindowInsets(this)
+                                ?.isVisible(WindowInsetsCompat.Type.ime()) == true
+                            if (!isFocused || !imeVisible) {
+                                bridge.showSoftKeyboard(this)
+                            }
+                        }
+                    }
                 }
             },
             update = { editor ->
@@ -661,24 +784,71 @@ fun SoraEditorView(
                     bridge.editorRef = editor
                 }
                 bridge.isReadOnly = tab.isReadOnly
-                editor.isEditable = !tab.isReadOnly
-                editor.isDisableSoftKbdIfHardKbdAvailable = false
-                editor.isSoftKeyboardEnabled = !tab.isReadOnly && bridge.shouldEnableSoftKeyboard(latestHardwareKeyboardActive)
-                editor.setTextSize(settings.fontSizeSp.toFloat())
-                editor.setLineSpacing(0f, settings.lineHeightScale)
-                editor.tabWidth = settings.tabWidth
-                editor.isWordwrap = settings.softWrap
-                editor.isLineNumberEnabled = settings.showLineNumbers
-                editor.isLigatureEnabled = settings.ligaturesEnabled
-                editor.isHighlightCurrentLine = settings.highlightCurrentLine
-                editor.props.symbolPairAutoCompletion = settings.autoCloseBrackets
-                editor.props.drawSideBlockLine = settings.showIndentGuides
-                editor.nonPrintablePaintingFlags = if (settings.showWhitespace) {
+
+                val desiredFlags = if (settings.showWhitespace) {
                     CodeEditor.FLAG_DRAW_WHITESPACE_LEADING or
                         CodeEditor.FLAG_DRAW_WHITESPACE_INNER or
                         CodeEditor.FLAG_DRAW_WHITESPACE_TRAILING
                 } else {
                     0
+                }
+                val desired = AppliedEditorConfig(
+                    isEditable = !tab.isReadOnly,
+                    isSoftKeyboardEnabled = !tab.isReadOnly && bridge.shouldEnableSoftKeyboard(latestHardwareKeyboardActive),
+                    fontSizeSp = settings.fontSizeSp,
+                    lineHeightScale = settings.lineHeightScale,
+                    tabWidth = settings.tabWidth,
+                    softWrap = settings.softWrap,
+                    showLineNumbers = settings.showLineNumbers,
+                    ligaturesEnabled = settings.ligaturesEnabled,
+                    highlightCurrentLine = settings.highlightCurrentLine,
+                    autoCloseBrackets = settings.autoCloseBrackets,
+                    showIndentGuides = settings.showIndentGuides,
+                    nonPrintableFlags = desiredFlags
+                )
+
+                val prev = appliedConfig
+                if (prev != desired) {
+                    if (prev == null || prev.isEditable != desired.isEditable) {
+                        editor.isEditable = desired.isEditable
+                    }
+                    if (editor.isDisableSoftKbdIfHardKbdAvailable) {
+                        editor.isDisableSoftKbdIfHardKbdAvailable = false
+                    }
+                    if (prev == null || prev.isSoftKeyboardEnabled != desired.isSoftKeyboardEnabled) {
+                        editor.isSoftKeyboardEnabled = desired.isSoftKeyboardEnabled
+                    }
+                    if (prev == null || prev.fontSizeSp != desired.fontSizeSp) {
+                        editor.setTextSize(desired.fontSizeSp.toFloat())
+                    }
+                    if (prev == null || prev.lineHeightScale != desired.lineHeightScale) {
+                        editor.setLineSpacing(0f, desired.lineHeightScale)
+                    }
+                    if (prev == null || prev.tabWidth != desired.tabWidth) {
+                        editor.tabWidth = desired.tabWidth
+                    }
+                    if (prev == null || prev.softWrap != desired.softWrap) {
+                        editor.isWordwrap = desired.softWrap
+                    }
+                    if (prev == null || prev.showLineNumbers != desired.showLineNumbers) {
+                        editor.isLineNumberEnabled = desired.showLineNumbers
+                    }
+                    if (prev == null || prev.ligaturesEnabled != desired.ligaturesEnabled) {
+                        editor.isLigatureEnabled = desired.ligaturesEnabled
+                    }
+                    if (prev == null || prev.highlightCurrentLine != desired.highlightCurrentLine) {
+                        editor.isHighlightCurrentLine = desired.highlightCurrentLine
+                    }
+                    if (prev == null || prev.autoCloseBrackets != desired.autoCloseBrackets) {
+                        editor.props.symbolPairAutoCompletion = desired.autoCloseBrackets
+                    }
+                    if (prev == null || prev.showIndentGuides != desired.showIndentGuides) {
+                        editor.props.drawSideBlockLine = desired.showIndentGuides
+                    }
+                    if (prev == null || prev.nonPrintableFlags != desired.nonPrintableFlags) {
+                        editor.nonPrintablePaintingFlags = desired.nonPrintableFlags
+                    }
+                    appliedConfig = desired
                 }
             }
         )

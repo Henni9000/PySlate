@@ -157,6 +157,7 @@ class IdeViewModel(
     private var replInterpreter: PythonInterpreter? = null
     private var activeRunJob: Job? = null
     private var autoSaveJob: Job? = null
+    private var lintJob: Job? = null
     private var cloudProjectsJob: Job? = null
 
     init {
@@ -706,8 +707,35 @@ class IdeViewModel(
                     ?: uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null }
                     ?: "external_script.py"
                 val safeName = resolvedName.substringAfterLast('/').ifBlank { "external_script.py" }
-                val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw IllegalStateException("Unable to read URI")
+                val maxBytes = 2 * 1024 * 1024
+                val readResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    appContext.contentResolver.openInputStream(uri)?.use { input ->
+                        val baos = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        var truncated = false
+                        while (true) {
+                            val r = input.read(buf)
+                            if (r <= 0) break
+                            val toWrite = r.coerceAtMost(maxBytes - total)
+                            if (toWrite > 0) {
+                                baos.write(buf, 0, toWrite)
+                                total += toWrite
+                            }
+                            if (total >= maxBytes) {
+                                truncated = true
+                                break
+                            }
+                        }
+                        baos.toByteArray() to truncated
+                    } ?: throw IllegalStateException("Unable to read URI")
+                }
+
+                val (bytes, truncated) = readResult
+                if (bytes.take(4096).any { it == 0.toByte() }) {
+                    _uiState.update { it.copy(snackbarMessage = "$safeName appears to be a binary file") }
+                    return@launch
+                }
 
                 // Save a working copy inside workspace if it's a Python or editable text script, keeping SAF URI if writable
                 val textContent = bytes.toString(Charsets.UTF_8)
@@ -719,34 +747,30 @@ class IdeViewModel(
                 }
                 val importsDir = File(workspaceRepo.workspacesRoot, "imported_files").apply { mkdirs() }
                 val localCopy = File(importsDir, safeName)
-                localCopy.writeText(textContent)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    localCopy.writeText(textContent)
+                }
 
                 val tab = EditorTab(
                     id = tabId,
                     name = safeName,
                     relativePath = safeName,
                     absolutePath = localCopy.absolutePath,
-                    safUriString = if (scheme == "content") uri.toString() else null,
+                    safUriString = if (scheme == "content" && !truncated) uri.toString() else null,
                     content = textContent,
                     savedContent = textContent,
+                    isReadOnly = truncated,
                     isExternalDeviceFile = true
                 )
                 _uiState.update { state ->
                     val updated = state.openTabs + tab
-                    val diags = if (state.settings.realTimeLinting) {
-                        PythonDiagnosticsEngine.lintPython(tab.name, tab.content, isExtensionEnabled("ruff-lint"))
-                    } else emptyList()
-                    val autoImps = if (tab.name.endsWith(".py", true)) {
-                        PythonDiagnosticsEngine.detectMissingAutoImports(tab.content)
-                    } else emptyList()
                     state.copy(
                         openTabs = updated,
                         activeTabIndex = updated.lastIndex,
-                        diagnostics = diags,
-                        missingAutoImports = autoImps,
-                        snackbarMessage = "Opened $safeName in PySlate"
+                        snackbarMessage = if (truncated) "Opened $safeName (2 MB read-only preview)" else "Opened $safeName in PySlate"
                     )
                 }
+                scheduleTabAnalysis(tab, immediate = true)
             }.onFailure { e ->
                 _uiState.update { it.copy(snackbarMessage = "Failed to open external file: ${e.message ?: "unsupported URI"}") }
             }
@@ -824,20 +848,21 @@ class IdeViewModel(
                 if (targetLine != null) {
                     tabs[existingIdx] = tabs[existingIdx].copy(cursorLine = targetLine, cursorColumn = 1)
                 }
-                val active = tabs[existingIdx]
-                val diags = if (state.settings.realTimeLinting) {
-                    PythonDiagnosticsEngine.lintPython(active.relativePath, active.content, isExtensionEnabled("ruff-lint"))
-                } else emptyList()
-                val autoImps = if (active.name.endsWith(".py", true)) {
-                    PythonDiagnosticsEngine.detectMissingAutoImports(active.content)
-                } else emptyList()
-                state.copy(openTabs = tabs, activeTabIndex = existingIdx, diagnostics = diags, missingAutoImports = autoImps)
+                state.copy(openTabs = tabs, activeTabIndex = existingIdx)
             }
+            _uiState.value.activeTab?.let { scheduleTabAnalysis(it, immediate = true) }
             return
         }
 
         viewModelScope.launch {
-            val content = workspaceRepo.readFile(node)
+            val contentRes = runCatching { workspaceRepo.readFile(node) }
+            if (contentRes.isFailure) {
+                _uiState.update {
+                    it.copy(snackbarMessage = "Cannot open ${node.name}: ${contentRes.exceptionOrNull()?.message ?: "read error"}")
+                }
+                return@launch
+            }
+            val content = contentRes.getOrThrow()
             val tab = EditorTab(
                 id = node.relativePath,
                 name = node.name,
@@ -850,19 +875,12 @@ class IdeViewModel(
             )
             _uiState.update { state ->
                 val updated = state.openTabs + tab
-                val diags = if (state.settings.realTimeLinting) {
-                    PythonDiagnosticsEngine.lintPython(tab.relativePath, tab.content, isExtensionEnabled("ruff-lint"))
-                } else emptyList()
-                val autoImps = if (tab.name.endsWith(".py", true)) {
-                    PythonDiagnosticsEngine.detectMissingAutoImports(tab.content)
-                } else emptyList()
                 state.copy(
                     openTabs = updated,
-                    activeTabIndex = updated.lastIndex,
-                    diagnostics = diags,
-                    missingAutoImports = autoImps
+                    activeTabIndex = updated.lastIndex
                 )
             }
+            scheduleTabAnalysis(tab, immediate = true)
         }
     }
 
@@ -871,32 +889,61 @@ class IdeViewModel(
     }
 
     fun selectTab(index: Int) {
+        var selectedTab: EditorTab? = null
         _uiState.update { state ->
             if (index !in state.openTabs.indices) return@update state
-            val active = state.openTabs[index]
-            val diags = if (state.settings.realTimeLinting) {
-                PythonDiagnosticsEngine.lintPython(active.relativePath, active.content, isExtensionEnabled("ruff-lint"))
-            } else emptyList()
-            val autoImps = if (active.name.endsWith(".py", true)) {
-                PythonDiagnosticsEngine.detectMissingAutoImports(active.content)
-            } else emptyList()
-            state.copy(activeTabIndex = index, diagnostics = diags, missingAutoImports = autoImps)
+            selectedTab = state.openTabs[index]
+            state.copy(activeTabIndex = index)
         }
+        selectedTab?.let { scheduleTabAnalysis(it, immediate = true) }
     }
 
     fun closeTab(index: Int) {
+        var nextTab: EditorTab? = null
         _uiState.update { state ->
             if (index !in state.openTabs.indices) return@update state
             val updated = state.openTabs.toMutableList().apply { removeAt(index) }
             val nextIdx = (index.coerceAtMost(updated.lastIndex)).coerceAtLeast(0)
-            val nextTab = updated.getOrNull(nextIdx)
-            val nextDiags = nextTab?.let {
-                if (state.settings.realTimeLinting) PythonDiagnosticsEngine.lintPython(it.relativePath, it.content, isExtensionEnabled("ruff-lint")) else emptyList()
-            } ?: emptyList()
-            val nextAuto = nextTab?.let {
-                if (it.name.endsWith(".py", true)) PythonDiagnosticsEngine.detectMissingAutoImports(it.content) else emptyList()
-            } ?: emptyList()
-            state.copy(openTabs = updated, activeTabIndex = nextIdx, diagnostics = nextDiags, missingAutoImports = nextAuto)
+            nextTab = updated.getOrNull(nextIdx)
+            state.copy(
+                openTabs = updated,
+                activeTabIndex = nextIdx,
+                diagnostics = if (nextTab == null) emptyList() else state.diagnostics,
+                missingAutoImports = if (nextTab == null) emptyList() else state.missingAutoImports
+            )
+        }
+        nextTab?.let { scheduleTabAnalysis(it, immediate = true) }
+    }
+
+    private fun scheduleTabAnalysis(tab: EditorTab, immediate: Boolean) {
+        val state = _uiState.value
+        val realTimeLinting = state.settings.realTimeLinting
+        val ruffEnabled = isExtensionEnabled("ruff-lint")
+        val targetTabId = tab.id
+        val targetPath = tab.relativePath
+        val targetName = tab.name
+        val snapshotContent = tab.content
+
+        lintJob?.cancel()
+        lintJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            if (!immediate) {
+                delay(240L)
+            }
+            val diags = if (realTimeLinting) {
+                PythonDiagnosticsEngine.lintPython(targetPath, snapshotContent, ruffEnabled)
+            } else emptyList()
+            val autoImps = if (targetName.endsWith(".py", ignoreCase = true)) {
+                PythonDiagnosticsEngine.detectMissingAutoImports(snapshotContent)
+            } else emptyList()
+
+            _uiState.update { cur ->
+                val active = cur.activeTab
+                if (active == null || active.id != targetTabId || active.content != snapshotContent) {
+                    cur
+                } else {
+                    cur.copy(diagnostics = diags, missingAutoImports = autoImps)
+                }
+            }
         }
     }
 
@@ -906,15 +953,11 @@ class IdeViewModel(
         val tab = state.openTabs.getOrNull(idx) ?: return
         if (tab.isReadOnly || tab.content == newContent) return
 
+        val updatedTab = tab.copy(content = newContent)
         val updatedTabs = state.openTabs.toMutableList()
-        updatedTabs[idx] = tab.copy(content = newContent)
-        val diags = if (state.settings.realTimeLinting) {
-            PythonDiagnosticsEngine.lintPython(tab.relativePath, newContent, isExtensionEnabled("ruff-lint"))
-        } else emptyList()
-        val autoImps = if (tab.name.endsWith(".py", true)) {
-            PythonDiagnosticsEngine.detectMissingAutoImports(newContent)
-        } else emptyList()
-        _uiState.update { it.copy(openTabs = updatedTabs, diagnostics = diags, missingAutoImports = autoImps) }
+        updatedTabs[idx] = updatedTab
+        _uiState.update { it.copy(openTabs = updatedTabs) }
+        scheduleTabAnalysis(updatedTab, immediate = false)
 
         if (state.settings.autoSaveEnabled && !tab.isReadOnly) {
             autoSaveJob?.cancel()
@@ -1185,6 +1228,11 @@ class IdeViewModel(
     }
 
     fun createNewFile(relativePath: String) {
+        val clean = relativePath.trim().trimStart('/')
+        if (clean.isBlank()) {
+            _uiState.update { it.copy(snackbarMessage = "Enter a valid file name") }
+            return
+        }
         val state = _uiState.value
         if (state.isSafWorkspace) {
             _uiState.update { it.copy(snackbarMessage = "Create files inside local workspaces or pick a subfolder") }
@@ -1192,20 +1240,37 @@ class IdeViewModel(
         }
         val dir = state.activeProjectDir ?: return
         viewModelScope.launch {
-            val initial = if (relativePath.endsWith(".py")) "\"\"\"${relativePath.substringAfterLast('/')}\"\"\"\n\n" else ""
-            val node = workspaceRepo.createLocalFile(dir, relativePath, initial)
-            val tree = workspaceRepo.buildLocalTree(dir)
-            _uiState.update { it.copy(fileTree = tree, snackbarMessage = "Created ${node.name}") }
-            openFileNode(node)
-            refreshGitStatus()
+            runCatching {
+                val initial = if (clean.endsWith(".py")) "\"\"\"${clean.substringAfterLast('/')}\"\"\"\n\n" else ""
+                val node = workspaceRepo.createLocalFile(dir, clean, initial)
+                val tree = workspaceRepo.buildLocalTree(dir)
+                node to tree
+            }.onSuccess { (node, tree) ->
+                _uiState.update { it.copy(fileTree = tree, snackbarMessage = "Created ${node.name}") }
+                openFileNode(node)
+                refreshGitStatus()
+            }.onFailure { e ->
+                _uiState.update { it.copy(snackbarMessage = "Could not create file: ${e.message ?: "error"}") }
+            }
         }
     }
 
     fun createNewFolder(relativePath: String) {
+        val clean = relativePath.trim().trimStart('/')
+        if (clean.isBlank()) {
+            _uiState.update { it.copy(snackbarMessage = "Enter a valid folder name") }
+            return
+        }
         val dir = _uiState.value.activeProjectDir ?: return
         viewModelScope.launch {
-            workspaceRepo.createLocalFolder(dir, relativePath)
-            _uiState.update { it.copy(fileTree = workspaceRepo.buildLocalTree(dir)) }
+            runCatching {
+                workspaceRepo.createLocalFolder(dir, clean)
+                workspaceRepo.buildLocalTree(dir)
+            }.onSuccess { tree ->
+                _uiState.update { it.copy(fileTree = tree) }
+            }.onFailure { e ->
+                _uiState.update { it.copy(snackbarMessage = "Could not create folder: ${e.message ?: "error"}") }
+            }
         }
     }
 
@@ -1213,23 +1278,28 @@ class IdeViewModel(
         val dir = _uiState.value.activeProjectDir ?: return
         if (node.isSafUri) return
         viewModelScope.launch {
-            val renamed = workspaceRepo.renameLocalFile(dir, node.absolutePath, newName)
-            if (renamed != null) {
-                val tree = workspaceRepo.buildLocalTree(dir)
-                _uiState.update { cur ->
-                    val tabs = cur.openTabs.map { tab ->
-                        if (tab.absolutePath == node.absolutePath) {
-                            tab.copy(
-                                id = renamed.relativePath,
-                                name = renamed.name,
-                                relativePath = renamed.relativePath,
-                                absolutePath = renamed.absolutePath
-                            )
-                        } else tab
+            runCatching {
+                workspaceRepo.renameLocalFile(dir, node.absolutePath, newName)
+            }.onSuccess { renamed ->
+                if (renamed != null) {
+                    val tree = workspaceRepo.buildLocalTree(dir)
+                    _uiState.update { cur ->
+                        val tabs = cur.openTabs.map { tab ->
+                            if (tab.absolutePath == node.absolutePath) {
+                                tab.copy(
+                                    id = renamed.relativePath,
+                                    name = renamed.name,
+                                    relativePath = renamed.relativePath,
+                                    absolutePath = renamed.absolutePath
+                                )
+                            } else tab
+                        }
+                        cur.copy(fileTree = tree, openTabs = tabs, snackbarMessage = "Renamed to ${renamed.name}")
                     }
-                    cur.copy(fileTree = tree, openTabs = tabs, snackbarMessage = "Renamed to ${renamed.name}")
+                    refreshGitStatus()
                 }
-                refreshGitStatus()
+            }.onFailure { e ->
+                _uiState.update { it.copy(snackbarMessage = "Rename failed: ${e.message ?: "error"}") }
             }
         }
     }
@@ -1238,26 +1308,36 @@ class IdeViewModel(
         val dir = _uiState.value.activeProjectDir ?: return
         if (node.isSafUri) return
         viewModelScope.launch {
-            if (workspaceRepo.deleteLocalFile(node.absolutePath)) {
-                val tree = workspaceRepo.buildLocalTree(dir)
-                _uiState.update { cur ->
-                    val tabs = cur.openTabs.filterNot { it.absolutePath == node.absolutePath }
-                    cur.copy(
-                        fileTree = tree,
-                        openTabs = tabs,
-                        activeTabIndex = cur.activeTabIndex.coerceAtMost((tabs.lastIndex).coerceAtLeast(0)),
-                        snackbarMessage = "Deleted ${node.name}"
-                    )
+            runCatching {
+                workspaceRepo.deleteLocalFile(node.absolutePath)
+            }.onSuccess { deleted ->
+                if (deleted) {
+                    val tree = workspaceRepo.buildLocalTree(dir)
+                    _uiState.update { cur ->
+                        val tabs = cur.openTabs.filterNot { it.absolutePath == node.absolutePath }
+                        cur.copy(
+                            fileTree = tree,
+                            openTabs = tabs,
+                            activeTabIndex = cur.activeTabIndex.coerceAtMost((tabs.lastIndex).coerceAtLeast(0)),
+                            snackbarMessage = "Deleted ${node.name}"
+                        )
+                    }
+                    refreshGitStatus()
                 }
-                refreshGitStatus()
+            }.onFailure { e ->
+                _uiState.update { it.copy(snackbarMessage = "Delete failed: ${e.message ?: "error"}") }
             }
         }
     }
 
     fun switchOrCreateProject(name: String) {
         viewModelScope.launch {
-            val dir = workspaceRepo.createLocalProject(name)
-            switchToProjectDir(dir, "Switched to ${dir.name}")
+            runCatching {
+                val dir = workspaceRepo.createLocalProject(name)
+                switchToProjectDir(dir, "Switched to ${dir.name}")
+            }.onFailure { e ->
+                _uiState.update { it.copy(snackbarMessage = "Could not switch project: ${e.message ?: "error"}") }
+            }
         }
     }
 
@@ -1501,7 +1581,14 @@ class IdeViewModel(
             if (existingIdx != -1) {
                 selectTab(existingIdx)
             } else {
-                val content = workspaceRepo.readFile(node)
+                val contentRes = runCatching { workspaceRepo.readFile(node) }
+                if (contentRes.isFailure) {
+                    _uiState.update {
+                        it.copy(snackbarMessage = "Cannot run ${node.name}: ${contentRes.exceptionOrNull()?.message ?: "read error"}")
+                    }
+                    return@launch
+                }
+                val content = contentRes.getOrThrow()
                 val tab = EditorTab(
                     id = node.relativePath,
                     name = node.name,
@@ -1513,19 +1600,12 @@ class IdeViewModel(
                 )
                 _uiState.update { state ->
                     val updated = state.openTabs + tab
-                    val diags = if (state.settings.realTimeLinting) {
-                        PythonDiagnosticsEngine.lintPython(tab.relativePath, tab.content, isExtensionEnabled("ruff-lint"))
-                    } else emptyList()
-                    val autoImps = if (tab.name.endsWith(".py", true)) {
-                        PythonDiagnosticsEngine.detectMissingAutoImports(tab.content)
-                    } else emptyList()
                     state.copy(
                         openTabs = updated,
-                        activeTabIndex = updated.lastIndex,
-                        diagnostics = diags,
-                        missingAutoImports = autoImps
+                        activeTabIndex = updated.lastIndex
                     )
                 }
+                scheduleTabAnalysis(tab, immediate = true)
             }
             runActiveScript(debug = false, background = false)
         }
@@ -1533,20 +1613,28 @@ class IdeViewModel(
 
     fun openSafFolder(uri: Uri) {
         viewModelScope.launch {
-            val nodes = workspaceRepo.listSafTree(uri)
-            settingsStore.saveSafTreeUri(uri.toString())
-            _uiState.update {
-                it.copy(
-                    isSafWorkspace = true,
-                    safTreeUriString = uri.toString(),
-                    activeProjectName = uri.lastPathSegment?.substringAfterLast(':') ?: "External SAF",
-                    fileTree = nodes,
-                    openTabs = emptyList(),
-                    activeTabIndex = 0,
-                    snackbarMessage = "Opened external SAF workspace"
-                )
+            runCatching {
+                val nodes = workspaceRepo.listSafTree(uri)
+                settingsStore.saveSafTreeUri(uri.toString())
+                nodes
+            }.onSuccess { nodes ->
+                _uiState.update {
+                    it.copy(
+                        isSafWorkspace = true,
+                        safTreeUriString = uri.toString(),
+                        activeProjectName = uri.lastPathSegment?.substringAfterLast(':') ?: "External SAF",
+                        fileTree = nodes,
+                        openTabs = emptyList(),
+                        activeTabIndex = 0,
+                        snackbarMessage = "Opened external SAF workspace"
+                    )
+                }
+                nodes.firstOrNull { !it.isDirectory }?.let { openFileNode(it) }
+            }.onFailure { e ->
+                _uiState.update {
+                    it.copy(snackbarMessage = "Unable to open external folder: ${e.message ?: "permission denied"}")
+                }
             }
-            nodes.firstOrNull { !it.isDirectory }?.let { openFileNode(it) }
         }
     }
 

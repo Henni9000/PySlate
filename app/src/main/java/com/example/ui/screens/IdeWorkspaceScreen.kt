@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.BottomPaneTab
+import com.example.model.DebugRunState
 import com.example.model.EditorTab
 import com.example.model.ToolbarActionType
 import com.example.model.WorkspaceFileNode
@@ -92,6 +93,7 @@ import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.BinaryFileInspectDialog
 import com.example.ui.components.BottomToolPane
 import com.example.ui.components.CodingToolbar
+import com.example.ui.components.CollapsedSideToolRail
 import com.example.ui.components.DeviceFileExplorerDialog
 import com.example.ui.components.DocsAndSnippetsDialog
 import com.example.ui.components.EditorBridge
@@ -191,7 +193,14 @@ fun IdeWorkspaceScreen(
         viewModel.onUnknownSourcesSettingsReturned(context)
     }
 
+    fun safeLaunch(block: () -> Unit) {
+        runCatching(block).onFailure {
+            viewModel.showInfoSnackbar("No compatible file or folder picker app is available on this device.")
+        }
+    }
+
     fun launchBackgroundExecution() {
+        editorBridge.flushPendingContentChange()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -200,7 +209,7 @@ fun IdeWorkspaceScreen(
             if (granted) {
                 viewModel.runActiveScript(debug = false, background = true)
             } else {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                safeLaunch { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
             }
         } else {
             viewModel.runActiveScript(debug = false, background = true)
@@ -219,16 +228,32 @@ fun IdeWorkspaceScreen(
 
     val paletteCommands = remember(state.activeTab, userEmail, state.settings.commentShortcutAtLineStart, state.settings.tabWidth) {
         listOf(
-            PaletteCommand("run", "Run Active Script", "Ctrl+R") { viewModel.runActiveScript() },
-            PaletteCommand("debug", "Debug with Breakpoints", "F5") { viewModel.runActiveScript(debug = true) },
+            PaletteCommand("run", "Run Active Script", "Ctrl+R") {
+                editorBridge.flushPendingContentChange()
+                viewModel.runActiveScript()
+            },
+            PaletteCommand("debug", "Debug with Breakpoints", "F5") {
+                editorBridge.flushPendingContentChange()
+                viewModel.runActiveScript(debug = true)
+            },
             PaletteCommand("bg", "Run in Background Service", "") { launchBackgroundExecution() },
-            PaletteCommand("save", "Save Active File", "Ctrl+S") { viewModel.saveActiveFile() },
+            PaletteCommand("save", "Save Active File", "Ctrl+S") {
+                editorBridge.flushPendingContentChange()
+                viewModel.saveActiveFile()
+            },
             PaletteCommand("devicefiles", "Browse Device Files Anywhere", "") { viewModel.setShowDeviceExplorer(true) },
             PaletteCommand("share", "Share / Open With External App", "") {
+                editorBridge.flushPendingContentChange()
                 viewModel.createShareActiveFileIntent()?.let { runCatching { context.startActivity(it) } }
             },
-            PaletteCommand("autoimport", "Auto-Add Missing Imports", "") { viewModel.autoAddMissingImports() },
-            PaletteCommand("format", "Format Code (PEP 8)", "") { viewModel.formatActiveFile() },
+            PaletteCommand("autoimport", "Auto-Add Missing Imports", "") {
+                editorBridge.flushPendingContentChange()
+                viewModel.autoAddMissingImports()
+            },
+            PaletteCommand("format", "Format Code (PEP 8)", "") {
+                editorBridge.flushPendingContentChange()
+                viewModel.formatActiveFile()
+            },
             PaletteCommand("comment", "Toggle Line Comment (#)", "") {
                 editorBridge.applyToolbarAction(
                     ToolbarActionType.INSERT,
@@ -251,16 +276,16 @@ fun IdeWorkspaceScreen(
             PaletteCommand("tpl_pillow", "New Pillow Art Template", "") { viewModel.createFileFromTemplate("pillow_art") },
             PaletteCommand("import_files", "Import Files into Project...", "") {
                 pendingImportTargetDir = ""
-                importFilesLauncher.launch(arrayOf("*/*"))
+                safeLaunch { importFilesLauncher.launch(arrayOf("*/*")) }
             },
             PaletteCommand("import_folder", "Import Folder (e.g. textures/)...", "") {
                 pendingImportTargetDir = ""
-                importFolderLauncher.launch(null)
+                safeLaunch { importFolderLauncher.launch(null) }
             },
             PaletteCommand("import_zip", "Import ZIP as New Project...", "") {
                 pendingImportTargetDir = ""
                 pendingZipAsNewProject = true
-                importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+                safeLaunch { importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*")) }
             },
             PaletteCommand("manage_projects", "Manage Projects...", "") { showProjectManager = true },
             PaletteCommand("refresh", "Refresh Workspace Files", "") { viewModel.refreshWorkspaceFiles() },
@@ -285,10 +310,14 @@ fun IdeWorkspaceScreen(
                 if (event.type == KeyEventType.KeyDown) {
                     when {
                         event.isCtrlPressed && event.key == Key.S -> {
-                            viewModel.saveActiveFile(); true
+                            editorBridge.flushPendingContentChange()
+                            viewModel.saveActiveFile()
+                            true
                         }
                         event.isCtrlPressed && event.key == Key.R -> {
-                            viewModel.runActiveScript(); true
+                            editorBridge.flushPendingContentChange()
+                            viewModel.runActiveScript()
+                            true
                         }
                         event.isCtrlPressed && event.key == Key.P -> {
                             viewModel.setShowCommandPalette(true); true
@@ -312,10 +341,12 @@ fun IdeWorkspaceScreen(
                 state = state,
                 onSelectSection = viewModel::selectSidebarSection,
                 onOpenFile = { node ->
+                    editorBridge.flushPendingContentChange()
                     viewModel.openFileNode(node)
                     onNodeOpened()
                 },
                 onRunFileNode = { node ->
+                    editorBridge.flushPendingContentChange()
                     viewModel.runFileNode(node)
                     onNodeOpened()
                 },
@@ -331,24 +362,24 @@ fun IdeWorkspaceScreen(
                 onRequestManageProjects = { showProjectManager = true },
                 onRequestImportFiles = { targetDir ->
                     pendingImportTargetDir = targetDir
-                    importFilesLauncher.launch(arrayOf("*/*"))
+                    safeLaunch { importFilesLauncher.launch(arrayOf("*/*")) }
                 },
                 onRequestImportFolder = { targetDir ->
                     pendingImportTargetDir = targetDir
-                    importFolderLauncher.launch(null)
+                    safeLaunch { importFolderLauncher.launch(null) }
                 },
                 onRequestImportZip = { asNewProject ->
                     pendingImportTargetDir = ""
                     pendingZipAsNewProject = asNewProject
-                    importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+                    safeLaunch { importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*")) }
                 },
                 onRequestImportFolderAsProject = {
-                    importProjectFolderLauncher.launch(null)
+                    safeLaunch { importProjectFolderLauncher.launch(null) }
                 },
                 onRefreshFiles = viewModel::refreshWorkspaceFiles,
                 onCreateTemplate = viewModel::createFileFromTemplate,
                 onSwitchProject = viewModel::switchOrCreateProject,
-                onOpenSafFolder = { safLauncher.launch(null) },
+                onOpenSafFolder = { safeLaunch { safLauncher.launch(null) } },
                 onOpenDeviceExplorer = {
                     viewModel.setShowDeviceExplorer(true)
                     onNodeOpened()
@@ -385,14 +416,28 @@ fun IdeWorkspaceScreen(
                             state = state,
                             isSignedIn = userEmail != null,
                             onMenuClick = onMenuClick,
-                            onRun = { viewModel.runActiveScript(debug = false, background = false) },
+                            onRun = {
+                                editorBridge.flushPendingContentChange()
+                                viewModel.runActiveScript(debug = false, background = false)
+                            },
                             onStop = viewModel::stopScriptExecution,
-                            onDebug = { viewModel.runActiveScript(debug = true, background = false) },
+                            onDebug = {
+                                editorBridge.flushPendingContentChange()
+                                viewModel.runActiveScript(debug = true, background = false)
+                            },
+                            onToggleTerminal = {
+                                if (state.isBottomPaneExpanded && state.bottomPaneTab == BottomPaneTab.TERMINAL) {
+                                    viewModel.toggleBottomPaneExpanded()
+                                } else {
+                                    viewModel.selectBottomPaneTab(BottomPaneTab.TERMINAL)
+                                }
+                            },
                             onRunBackground = { launchBackgroundExecution() },
                             onCommandPalette = { viewModel.setShowCommandPalette(true) },
                             onOpenDocsHub = { viewModel.openDocsHub("") },
                             onOpenDeviceExplorer = { viewModel.setShowDeviceExplorer(true) },
                             onShareFile = {
+                                editorBridge.flushPendingContentChange()
                                 val intent = viewModel.createShareActiveFileIntent()
                                 if (intent != null) {
                                     runCatching { context.startActivity(intent) }
@@ -454,8 +499,14 @@ fun IdeWorkspaceScreen(
                             EditorTabStrip(
                                 tabs = state.openTabs,
                                 activeIndex = state.activeTabIndex,
-                                onSelectTab = viewModel::selectTab,
-                                onCloseTab = viewModel::closeTab
+                                onSelectTab = { idx ->
+                                    editorBridge.flushPendingContentChange()
+                                    viewModel.selectTab(idx)
+                                },
+                                onCloseTab = { idx ->
+                                    editorBridge.flushPendingContentChange()
+                                    viewModel.closeTab(idx)
+                                }
                             )
                             ActiveEditorArea(
                                 state = state,
@@ -465,38 +516,51 @@ fun IdeWorkspaceScreen(
                             )
                         }
                         VerticalDivider(thickness = 0.5.dp, color = SlateBorder)
-                        Box(
-                            modifier = Modifier
-                                .weight(if (state.isBottomPaneExpanded) 0.95f else 0.15f)
-                                .fillMaxHeight()
-                        ) {
-                            BottomToolPane(
-                                state = state,
-                                backgroundStatus = bgStatus,
-                                onSelectTab = viewModel::selectBottomPaneTab,
-                                onToggleExpanded = viewModel::toggleBottomPaneExpanded,
-                                onSubmitRepl = viewModel::submitReplCommand,
-                                onClearTerminal = viewModel::clearTerminal,
-                                onStopBackground = viewModel::stopBackgroundScript,
-                                onDebugCommand = viewModel::sendDebugCommand,
-                                onAddWatch = viewModel::addWatchExpression,
-                                onJumpToLine = { line, col -> editorBridge.jumpToLine(line, col) },
-                                onUpdateSearch = viewModel::updateSearchParams,
-                                onReplaceAll = viewModel::replaceAllInProject,
-                                onOpenSearchMatch = { match ->
-                                    viewModel.openFileNode(
-                                        WorkspaceFileNode(
-                                            name = match.fileName,
-                                            relativePath = match.relativePath,
-                                            absolutePath = match.absolutePath,
-                                            isDirectory = false,
-                                            isSafUri = match.safUriString != null,
-                                            safUriString = match.safUriString
-                                        ),
-                                        targetLine = match.lineNumber
-                                    )
-                                },
-                                modifier = Modifier.fillMaxSize()
+                        if (state.isBottomPaneExpanded) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.95f)
+                                    .fillMaxHeight()
+                            ) {
+                                BottomToolPane(
+                                    state = state,
+                                    backgroundStatus = bgStatus,
+                                    onSelectTab = viewModel::selectBottomPaneTab,
+                                    onToggleExpanded = viewModel::toggleBottomPaneExpanded,
+                                    onSubmitRepl = viewModel::submitReplCommand,
+                                    onClearTerminal = viewModel::clearTerminal,
+                                    onStopBackground = viewModel::stopBackgroundScript,
+                                    onDebugCommand = viewModel::sendDebugCommand,
+                                    onAddWatch = viewModel::addWatchExpression,
+                                    onJumpToLine = { line, col -> editorBridge.jumpToLine(line, col) },
+                                    onUpdateSearch = viewModel::updateSearchParams,
+                                    onReplaceAll = viewModel::replaceAllInProject,
+                                    onOpenSearchMatch = { match ->
+                                        viewModel.openFileNode(
+                                            WorkspaceFileNode(
+                                                name = match.fileName,
+                                                relativePath = match.relativePath,
+                                                absolutePath = match.absolutePath,
+                                                isDirectory = false,
+                                                isSafUri = match.safUriString != null,
+                                                safUriString = match.safUriString
+                                            ),
+                                            targetLine = match.lineNumber
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                    isSidePane = true
+                                )
+                            }
+                        } else {
+                            CollapsedSideToolRail(
+                                activeTab = state.bottomPaneTab,
+                                diagnosticsCount = state.diagnostics.size,
+                                searchCount = state.searchResults.size,
+                                isDebuggerPaused = state.debuggerState.runState == DebugRunState.PAUSED,
+                                isScriptRunning = state.isScriptRunning,
+                                onExpand = viewModel::toggleBottomPaneExpanded,
+                                onSelectTab = viewModel::selectBottomPaneTab
                             )
                         }
                     } else {
@@ -536,8 +600,14 @@ fun IdeWorkspaceScreen(
                                 EditorTabStrip(
                                     tabs = state.openTabs,
                                     activeIndex = state.activeTabIndex,
-                                    onSelectTab = viewModel::selectTab,
-                                    onCloseTab = viewModel::closeTab
+                                    onSelectTab = { idx ->
+                                        editorBridge.flushPendingContentChange()
+                                        viewModel.selectTab(idx)
+                                    },
+                                    onCloseTab = { idx ->
+                                        editorBridge.flushPendingContentChange()
+                                        viewModel.closeTab(idx)
+                                    }
                                 )
                             }
 
@@ -719,13 +789,13 @@ fun IdeWorkspaceScreen(
             },
             onDeleteProject = viewModel::deleteProject,
             onNewProject = { activeModal = ActiveInputModal.NEW_PROJECT },
-            onImportFolderAsProject = { importProjectFolderLauncher.launch(null) },
+            onImportFolderAsProject = { safeLaunch { importProjectFolderLauncher.launch(null) } },
             onImportZipAsProject = {
                 pendingImportTargetDir = ""
                 pendingZipAsNewProject = true
-                importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"))
+                safeLaunch { importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*")) }
             },
-            onOpenSafFolder = { safLauncher.launch(null) },
+            onOpenSafFolder = { safeLaunch { safLauncher.launch(null) } },
             onDismiss = { showProjectManager = false }
         )
     }
@@ -908,9 +978,18 @@ private fun ActiveEditorArea(
             onCursorMoved = viewModel::onCursorMoved,
             onToggleBreakpoint = viewModel::toggleBreakpoint,
             onInspectDocs = viewModel::inspectSymbolDocs,
-            onAutoAddImports = viewModel::autoAddMissingImports,
-            onFormatCode = viewModel::formatActiveFile,
-            onSaveFile = { viewModel.saveActiveFile() },
+            onAutoAddImports = {
+                editorBridge.flushPendingContentChange()
+                viewModel.autoAddMissingImports()
+            },
+            onFormatCode = {
+                editorBridge.flushPendingContentChange()
+                viewModel.formatActiveFile()
+            },
+            onSaveFile = {
+                editorBridge.flushPendingContentChange()
+                viewModel.saveActiveFile()
+            },
             modifier = modifier
         )
     }
@@ -924,6 +1003,7 @@ private fun IdeTopBar(
     onRun: () -> Unit,
     onStop: () -> Unit,
     onDebug: () -> Unit,
+    onToggleTerminal: () -> Unit,
     onRunBackground: () -> Unit,
     onCommandPalette: () -> Unit,
     onOpenDocsHub: () -> Unit,
@@ -1023,6 +1103,18 @@ private fun IdeTopBar(
                     modifier = Modifier.size(44.dp).testTag("debug_script_button")
                 ) {
                     Icon(Icons.Outlined.BugReport, contentDescription = "Debug script", tint = SlateLightGray, modifier = Modifier.size(20.dp))
+                }
+
+                IconButton(
+                    onClick = onToggleTerminal,
+                    modifier = Modifier.size(44.dp).testTag("topbar_toggle_terminal_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Terminal,
+                        contentDescription = if (state.isBottomPaneExpanded && state.bottomPaneTab == BottomPaneTab.TERMINAL) "Hide terminal" else "Show terminal",
+                        tint = if (state.isBottomPaneExpanded) accent else SlateLightGray,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
 
                 Box {

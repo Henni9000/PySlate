@@ -431,38 +431,47 @@ class WorkspaceRepository(private val context: Context) {
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE
             )
-            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                val idIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                while (cursor.moveToNext()) {
-                    val docId = cursor.getString(idIdx) ?: continue
-                    val rawName = cursor.getString(nameIdx) ?: continue
-                    if (rawName in setOf("__pycache__", ".git", "venv", ".venv", ".DS_Store")) continue
-                    val safeName = sanitizeFileSegment(rawName)
-                    val mime = cursor.getString(mimeIdx) ?: ""
-                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        val sub = File(destFolder, safeName)
-                        if (!sub.exists()) createdDirs++
-                        sub.mkdirs()
-                        copyChildren(docId, sub)
-                    } else {
-                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                        val outFile = File(destFolder, safeName)
-                        val res = runCatching {
-                            context.contentResolver.openInputStream(docUri)?.use { input ->
-                                FileOutputStream(outFile).use { output ->
-                                    input.copyTo(output)
-                                }
-                            } ?: error("Stream unavailable")
-                        }
-                        if (res.isSuccess) {
-                            imported.add(outFile)
+            val queryRes = runCatching {
+                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    if (idIdx < 0 || nameIdx < 0) {
+                        warnings.add("Skipped unreadable SAF folder: missing required document columns")
+                        return@use
+                    }
+                    while (cursor.moveToNext()) {
+                        val docId = runCatching { cursor.getString(idIdx) }.getOrNull() ?: continue
+                        val rawName = runCatching { cursor.getString(nameIdx) }.getOrNull() ?: continue
+                        if (rawName in setOf("__pycache__", ".git", "venv", ".venv", ".DS_Store")) continue
+                        val safeName = sanitizeFileSegment(rawName)
+                        val mime = if (mimeIdx >= 0) runCatching { cursor.getString(mimeIdx) }.getOrNull() ?: "" else ""
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            val sub = File(destFolder, safeName)
+                            if (!sub.exists()) createdDirs++
+                            sub.mkdirs()
+                            copyChildren(docId, sub)
                         } else {
-                            warnings.add("Failed $safeName")
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            val outFile = File(destFolder, safeName)
+                            val res = runCatching {
+                                context.contentResolver.openInputStream(docUri)?.use { input ->
+                                    FileOutputStream(outFile).use { output ->
+                                        input.copyTo(output)
+                                    }
+                                } ?: error("Stream unavailable")
+                            }
+                            if (res.isSuccess) {
+                                imported.add(outFile)
+                            } else {
+                                warnings.add("Failed $safeName")
+                            }
                         }
                     }
                 }
+            }
+            if (queryRes.isFailure) {
+                warnings.add("Skipped folder: ${queryRes.exceptionOrNull()?.message ?: "provider error"}")
             }
         }
 
@@ -496,10 +505,21 @@ class WorkspaceRepository(private val context: Context) {
     ): Pair<File, ImportResult> = withContext(Dispatchers.IO) {
         val rawName = queryUriDisplayName(zipUri) ?: zipUri.lastPathSegment?.substringAfterLast('/') ?: "project.zip"
         val projectHint = rawName.substringBeforeLast('.').ifBlank { "zip_project" }
-        val bytes = context.contentResolver.openInputStream(zipUri)?.use { it.readBytes() }
-            ?: throw IllegalStateException("Unable to open ZIP archive")
-        val destBase = targetDir ?: workspacesRoot
-        importZipBytes(destBase, bytes, projectHint, asNewProject, targetSubdir)
+        val tmpZip = File.createTempFile("pyslate_zip_import_", ".zip", context.cacheDir)
+        try {
+            val copiedBytes = context.contentResolver.openInputStream(zipUri)?.use { input ->
+                FileOutputStream(tmpZip).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: throw IllegalStateException("Unable to open ZIP archive")
+            if (copiedBytes <= 0L) {
+                throw IllegalStateException("Selected ZIP archive is empty")
+            }
+            val destBase = targetDir ?: workspacesRoot
+            importZipFile(destBase, tmpZip, projectHint, asNewProject, targetSubdir)
+        } finally {
+            tmpZip.delete()
+        }
     }
 
     suspend fun importZipBytes(
@@ -509,11 +529,39 @@ class WorkspaceRepository(private val context: Context) {
         asNewProject: Boolean,
         targetSubdir: String = ""
     ): Pair<File, ImportResult> = withContext(Dispatchers.IO) {
-        // First scan entry names to see if the ZIP wraps everything in a single root folder (like GitHub repo zips)
+        if (zipBytes.isEmpty()) {
+            throw IllegalStateException("ZIP archive is empty")
+        }
+        val tmpZip = File.createTempFile("pyslate_zip_bytes_", ".zip", context.cacheDir)
+        try {
+            tmpZip.writeBytes(zipBytes)
+            importZipFile(targetDir, tmpZip, projectNameHint, asNewProject, targetSubdir)
+        } finally {
+            tmpZip.delete()
+        }
+    }
+
+    private suspend fun importZipFile(
+        targetDir: File,
+        zipFile: File,
+        projectNameHint: String,
+        asNewProject: Boolean,
+        targetSubdir: String = ""
+    ): Pair<File, ImportResult> = withContext(Dispatchers.IO) {
+        val header = ByteArray(4)
+        val headerRead = zipFile.inputStream().use { it.read(header) }
+        val looksLikeZip = headerRead >= 2 && header[0] == 0x50.toByte() && header[1] == 0x4B.toByte()
+        if (!looksLikeZip) {
+            throw IllegalStateException("Selected file is not a valid ZIP archive")
+        }
+
+        // First scan entry names with bounded buffer to see if the ZIP wraps everything in a single root folder
         val entryNames = mutableListOf<String>()
-        ZipInputStream(zipBytes.inputStream()).use { zis ->
+        var rawEntryCount = 0
+        ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
             while (true) {
                 val entry = zis.nextEntry ?: break
+                rawEntryCount++
                 val norm = entry.name.replace('\\', '/').trimStart('/')
                 val isTraversal = norm.split('/').any { it == ".." }
                 if (norm.isNotBlank() && !norm.startsWith("__MACOSX/") && !isTraversal) {
@@ -522,6 +570,10 @@ class WorkspaceRepository(private val context: Context) {
                 zis.closeEntry()
             }
         }
+        if (rawEntryCount == 0) {
+            throw IllegalStateException("ZIP archive contains no readable entries")
+        }
+
         val topSegments = entryNames.mapNotNull { name ->
             val seg = name.substringBefore('/')
             seg.takeIf { it.isNotBlank() }
@@ -542,10 +594,11 @@ class WorkspaceRepository(private val context: Context) {
         val imported = mutableListOf<File>()
         val createdFolders = mutableSetOf<String>()
         val warnings = mutableListOf<String>()
+        val maxSingleEntryBytes = 64L * 1024L * 1024L
 
-        ZipInputStream(zipBytes.inputStream()).use { zis ->
+        ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
             while (true) {
-                val entry = zis.nextEntry ?: break
+                val entry = runCatching { zis.nextEntry }.getOrNull() ?: break
                 var relName = entry.name.replace('\\', '/').trimStart('/')
                 if (stripPrefix != null && relName.startsWith(stripPrefix)) {
                     relName = relName.removePrefix(stripPrefix)
@@ -557,7 +610,7 @@ class WorkspaceRepository(private val context: Context) {
                     relName.startsWith(".git/") ||
                     relName == ".git"
                 ) {
-                    zis.closeEntry()
+                    runCatching { zis.closeEntry() }
                     continue
                 }
 
@@ -567,22 +620,39 @@ class WorkspaceRepository(private val context: Context) {
                     (canonOut.path != canonDest.path && !canonOut.path.startsWith(canonDest.path + File.separator))
                 ) {
                     warnings.add("Blocked unsafe ZIP path: ${entry.name}")
-                    zis.closeEntry()
+                    runCatching { zis.closeEntry() }
                     continue
                 }
 
                 if (entry.isDirectory) {
                     if (outTarget.mkdirs()) createdFolders.add(outTarget.absolutePath)
                 } else {
-                    outTarget.parentFile?.let { parent ->
-                        if (parent.mkdirs()) createdFolders.add(parent.absolutePath)
+                    val copyRes = runCatching {
+                        outTarget.parentFile?.let { parent ->
+                            if (parent.mkdirs()) createdFolders.add(parent.absolutePath)
+                        }
+                        FileOutputStream(outTarget).use { fos ->
+                            val buf = ByteArray(8192)
+                            var written = 0L
+                            while (true) {
+                                val read = zis.read(buf)
+                                if (read <= 0) break
+                                written += read
+                                if (written > maxSingleEntryBytes) {
+                                    error("Entry exceeds 64 MB limit")
+                                }
+                                fos.write(buf, 0, read)
+                            }
+                        }
                     }
-                    FileOutputStream(outTarget).use { fos ->
-                        zis.copyTo(fos)
+                    if (copyRes.isSuccess) {
+                        imported.add(outTarget)
+                    } else {
+                        outTarget.delete()
+                        warnings.add("Skipped ${entry.name}: ${copyRes.exceptionOrNull()?.message ?: "extract error"}")
                     }
-                    imported.add(outTarget)
                 }
-                zis.closeEntry()
+                runCatching { zis.closeEntry() }
             }
         }
 
@@ -603,6 +673,9 @@ class WorkspaceRepository(private val context: Context) {
         if (!source.exists()) {
             return@withContext ImportResult(0, 0, null, listOf("Source does not exist: ${source.name}"))
         }
+        if (!source.canRead()) {
+            return@withContext ImportResult(0, 0, null, listOf("Permission denied reading: ${source.name}"))
+        }
         val destFolder = resolveSafeTargetDir(projectDir, targetSubdir)
         val imported = mutableListOf<File>()
         var foldersCreated = 0
@@ -610,10 +683,16 @@ class WorkspaceRepository(private val context: Context) {
 
         if (source.isFile) {
             val outFile = File(destFolder, sanitizeFileSegment(source.name))
-            if (source.canonicalFile != outFile.canonicalFile) {
-                source.copyTo(outFile, overwrite = true)
+            val copyRes = runCatching {
+                if (source.canonicalFile != outFile.canonicalFile) {
+                    source.copyTo(outFile, overwrite = true)
+                }
             }
-            imported.add(outFile)
+            if (copyRes.isSuccess) {
+                imported.add(outFile)
+            } else {
+                warnings.add("Skipped ${source.name}: ${copyRes.exceptionOrNull()?.message ?: "copy error"}")
+            }
         } else if (source.isDirectory) {
             val targetRoot = if (preserveFolderName) {
                 File(destFolder, sanitizeFileSegment(source.name, "folder")).apply {
@@ -623,15 +702,32 @@ class WorkspaceRepository(private val context: Context) {
             } else {
                 destFolder
             }
-            if (source.canonicalFile == targetRoot.canonicalFile) {
-                return@withContext ImportResult(0, 0, null, listOf("Source and destination are identical"))
+            val canonSrc = runCatching { source.canonicalFile }.getOrElse { source }
+            val canonDst = runCatching { targetRoot.canonicalFile }.getOrElse { targetRoot }
+            if (canonSrc == canonDst || canonDst.path.startsWith(canonSrc.path + File.separator)) {
+                return@withContext ImportResult(
+                    0,
+                    0,
+                    null,
+                    listOf("Cannot copy folder into itself or a subfolder")
+                )
             }
+            val visitedDirs = HashSet<String>()
             fun copyDir(srcDir: File, dstDir: File) {
-                val children = srcDir.listFiles() ?: return
+                val canonCur = runCatching { srcDir.canonicalPath }.getOrElse { srcDir.absolutePath }
+                if (!visitedDirs.add(canonCur)) return
+                val children = runCatching { srcDir.listFiles() }.getOrNull() ?: run {
+                    warnings.add("Unreadable folder: ${srcDir.name}")
+                    return
+                }
                 for (child in children) {
                     if (child.name in setOf("__pycache__", ".git", ".venv", "venv")) continue
                     val out = File(dstDir, sanitizeFileSegment(child.name))
                     if (child.isDirectory) {
+                        if (!child.canRead()) {
+                            warnings.add("Skipped unreadable folder ${child.name}")
+                            continue
+                        }
                         if (!out.exists()) foldersCreated++
                         out.mkdirs()
                         copyDir(child, out)
@@ -932,7 +1028,13 @@ class WorkspaceRepository(private val context: Context) {
         querySafChildren(treeUri, docId, "")
     }
 
-    private fun querySafChildren(treeUri: Uri, parentDocId: String, prefix: String): List<WorkspaceFileNode> {
+    private fun querySafChildren(
+        treeUri: Uri,
+        parentDocId: String,
+        prefix: String,
+        depth: Int = 0
+    ): List<WorkspaceFileNode> {
+        if (depth > 20) return emptyList()
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val nodes = mutableListOf<WorkspaceFileNode>()
         val projection = arrayOf(
@@ -941,32 +1043,37 @@ class WorkspaceRepository(private val context: Context) {
             DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_SIZE
         )
-        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-            val idIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val nameIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            val sizeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
-            while (cursor.moveToNext()) {
-                val docId = cursor.getString(idIdx)
-                val name = cursor.getString(nameIdx) ?: continue
-                if (name == "__pycache__" || name == ".git" || name == "venv") continue
-                val mime = cursor.getString(mimeIdx) ?: ""
-                val size = cursor.getLong(sizeIdx)
-                val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
-                val rel = if (prefix.isEmpty()) name else "$prefix/$name"
-                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                nodes.add(
-                    WorkspaceFileNode(
-                        name = name,
-                        relativePath = rel,
-                        absolutePath = rel,
-                        isDirectory = isDir,
-                        sizeBytes = size,
-                        isSafUri = true,
-                        safUriString = docUri.toString(),
-                        children = if (isDir) querySafChildren(treeUri, docId, rel) else emptyList()
+        runCatching {
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                if (idIdx < 0 || nameIdx < 0) return@use
+                while (cursor.moveToNext()) {
+                    val docId = runCatching { cursor.getString(idIdx) }.getOrNull() ?: continue
+                    val name = runCatching { cursor.getString(nameIdx) }.getOrNull() ?: continue
+                    if (name == "__pycache__" || name == ".git" || name == "venv" || name == ".venv") continue
+                    val mime = if (mimeIdx >= 0) runCatching { cursor.getString(mimeIdx) }.getOrNull() ?: "" else ""
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        runCatching { cursor.getLong(sizeIdx) }.getOrDefault(0L)
+                    } else 0L
+                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    val rel = if (prefix.isEmpty()) name else "$prefix/$name"
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    nodes.add(
+                        WorkspaceFileNode(
+                            name = name,
+                            relativePath = rel,
+                            absolutePath = rel,
+                            isDirectory = isDir,
+                            sizeBytes = size,
+                            isSafUri = true,
+                            safUriString = docUri.toString(),
+                            children = if (isDir) querySafChildren(treeUri, docId, rel, depth + 1) else emptyList()
+                        )
                     )
-                )
+                }
             }
         }
         return nodes.sortedWith(compareBy<WorkspaceFileNode> { !it.isDirectory }.thenBy { it.name.lowercase() })
