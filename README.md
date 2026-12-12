@@ -4,7 +4,7 @@
 
 **A minimalist, adaptive Python IDE & on-device runtime built natively for Android.**
 
-[![Version](https://img.shields.io/badge/Version-v0.5.0%20%28Pre--1.0%20Dev%29-F59E0B?style=for-the-badge)](https://github.com/Henni9000/PySlate/releases/tag/v0.5.0)
+[![Version](https://img.shields.io/badge/Version-v0.5.1%20%28Pre--1.0%20Dev%29-F59E0B?style=for-the-badge)](https://github.com/Henni9000/PySlate/releases/tag/v0.5.1)
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024--36)-3DDC84?style=for-the-badge&logo=android&logoColor=black)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4%20%7C%20Compose%20M3-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Python Runtime](https://img.shields.io/badge/Python-3.13%20On--Device-3776AB?style=for-the-badge&logo=python&logoColor=white)](#on-device-python-runtime--packages)
@@ -26,13 +26,13 @@
 ## Latest Release
 
 <!-- LATEST_RELEASE_START -->
-### Latest Release Overview — [v0.5.0](https://github.com/Henni9000/PySlate/releases/tag/v0.5.0)
+### Latest Release Overview — [v0.5.1](https://github.com/Henni9000/PySlate/releases/tag/v0.5.1)
 
-> **Version:** `v0.5.0` (build `500`) · **Date:** `2026-12-12` · **Type:** Feature / Minor Release  
-> **APK Artifact:** [`pyslate-v0.5.0-build500.apk`](https://github.com/Henni9000/PySlate/releases/tag/v0.5.0) · [**Open Release on GitHub ↗**](https://github.com/Henni9000/PySlate/releases/tag/v0.5.0)
+> **Version:** `v0.5.1` (build `501`) · **Date:** `2026-12-12` · **Type:** Patch Release  
+> **APK Artifact:** [`pyslate-v0.5.1-build501.apk`](https://github.com/Henni9000/PySlate/releases/tag/v0.5.1) · [**Open Release on GitHub ↗**](https://github.com/Henni9000/PySlate/releases/tag/v0.5.1)
 
 **Features & Improvements**
-- Add requests and re pattern completions
+- Add MIT License to the project
 <!-- LATEST_RELEASE_END -->
 
 ---
@@ -167,7 +167,7 @@ app/build/outputs/apk/debug/app-debug.apk
 ```
 
 ### Versioning & Smart In-App Updates
-PySlate is in active pre-1.0 development (`v0.5.0`, tracked in [`version.properties`](version.properties)). Every release increments `VERSION_CODE` monotonically so Android can upgrade in-place over previous installs.
+PySlate is in active pre-1.0 development (`v0.5.1`, tracked in [`version.properties`](version.properties)). Every release increments `VERSION_CODE` monotonically so Android can upgrade in-place over previous installs.
 
 The automated GitHub Actions pipeline uses a **Smart SemVer Resolver** ([`.github/scripts/resolve_version.py`](.github/scripts/resolve_version.py)) alongside [`.github/scripts/update_readme.py`](.github/scripts/update_readme.py):
 - **Small Code Changes (`x.x.+1`)** — Triggered by bug fixes, refactoring, documentation, or small diffs (`fix:`, `chore:`, `docs:`, under 8 files or 250 lines changed). For example, `v0.4.0` → `v0.4.1`.
