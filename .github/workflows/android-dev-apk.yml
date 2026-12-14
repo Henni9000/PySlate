@@ -62,6 +62,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Prune legacy com.example package sources
+        shell: bash
+        run: |
+          echo "Pruning legacy com.example package sources if present..."
+          rm -rf app/src/main/java/com app/src/test/java/com app/src/androidTest/java/com
+
       - name: Run Python CI script unit tests
         shell: bash
         run: python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
@@ -411,6 +417,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -r --ignore-unmatch app/src/main/java/com app/src/test/java/com app/src/androidTest/java/com 2>/dev/null || true
           git add README.md version.properties
           if ! git diff --cached --quiet; then
             git commit -m "docs: update README & version for ${TAG_NAME} [skip ci]"

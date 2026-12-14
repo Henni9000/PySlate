@@ -106,6 +106,18 @@ android {
   }
 }
 
+// Automatically clear legacy com.example source directories if present from earlier git checkouts
+tasks.named("preBuild") {
+  val legacyMainDir = layout.projectDirectory.dir("src/main/java/com").asFile
+  val legacyTestDir = layout.projectDirectory.dir("src/test/java/com").asFile
+  val legacyAndroidTestDir = layout.projectDirectory.dir("src/androidTest/java/com").asFile
+  doFirst {
+    if (legacyMainDir.exists()) legacyMainDir.deleteRecursively()
+    if (legacyTestDir.exists()) legacyTestDir.deleteRecursively()
+    if (legacyAndroidTestDir.exists()) legacyAndroidTestDir.deleteRecursively()
+  }
+}
+
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
 secrets {
