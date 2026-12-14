@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.runtime.PyDrawOp
 import com.example.runtime.PygameSession
 import com.example.runtime.PythonInterpreter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1396,7 +1397,139 @@ class ExampleRobolectricTest {
             extMgr.uninstallExtension(extId)
         }
     }
+
+    @Test
+    fun `extensionManager sandbox blocks android network modules and outside workspace paths`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val extMgr = com.example.extension.ExtensionManager(context)
+        val workspaceDir = Files.createTempDirectory("pyslate_ext_ws_").toFile()
+        val outsideDir = Files.createTempDirectory("pyslate_ext_out_").toFile()
+        val secretOutsideFile = File(outsideDir, "secret.txt").apply { writeText("TOP_SECRET_VALUE") }
+        File(workspaceDir, "note.txt").writeText("inside-ok")
+        runCatching {
+            Files.createSymbolicLink(File(workspaceDir, "escape_link.txt").toPath(), secretOutsideFile.toPath())
+        }
+
+        val extId = "test_sandbox_probe"
+        try {
+            val baos = java.io.ByteArrayOutputStream()
+            java.util.zip.ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("$extId/manifest.json"))
+                zos.write(
+                    """
+                    {
+                      "id": "$extId",
+                      "name": "Sandbox Probe",
+                      "version": "1.0.0",
+                      "description": "Verifies hook confinement",
+                      "capabilities": ["PYTHON_HOOK"]
+                    }
+                    """.trimIndent().toByteArray()
+                )
+                zos.closeEntry()
+
+                zos.putNextEntry(java.util.zip.ZipEntry("$extId/hooks.py"))
+                zos.write(
+                    """
+                    def on_pre_save(file_path, content):
+                        results = []
+                        for mod in ("android", "requests", "urllib", "socket", "ssl", "http"):
+                            try:
+                                __import__(mod)
+                                results.append(mod + ":ALLOWED")
+                            except Exception:
+                                results.append(mod + ":BLOCKED")
+
+                        try:
+                            with open("${secretOutsideFile.absolutePath.replace("\\", "/")}", "r") as f:
+                                results.append("abs:" + f.read())
+                        except Exception:
+                            results.append("abs:BLOCKED")
+
+                        try:
+                            with open("../${outsideDir.name}/secret.txt", "r") as f:
+                                results.append("rel:" + f.read())
+                        except Exception:
+                            results.append("rel:BLOCKED")
+
+                        try:
+                            with open("escape_link.txt", "r") as f:
+                                results.append("sym:" + f.read())
+                        except Exception:
+                            results.append("sym:BLOCKED")
+
+                        with open("note.txt", "r") as f:
+                            results.append("ws:" + f.read().strip())
+
+                        return "|".join(results)
+                    """.trimIndent().toByteArray()
+                )
+                zos.closeEntry()
+            }
+
+            assertTrue(extMgr.installExtensionFromZip(baos.toByteArray().inputStream()))
+            val out = extMgr.applyEnabledPreSaveHooks(
+                enabledExtensionIds = setOf(extId),
+                filePath = "main.py",
+                content = "pass",
+                workspaceDir = workspaceDir
+            )
+            assertTrue("android should be blocked: $out", out.contains("android:BLOCKED"))
+            assertTrue("requests should be blocked: $out", out.contains("requests:BLOCKED"))
+            assertTrue("urllib should be blocked: $out", out.contains("urllib:BLOCKED"))
+            assertTrue("socket should be blocked: $out", out.contains("socket:BLOCKED"))
+            assertTrue("ssl should be blocked: $out", out.contains("ssl:BLOCKED"))
+            assertTrue("http should be blocked: $out", out.contains("http:BLOCKED"))
+            assertTrue("absolute outside read must be blocked: $out", out.contains("abs:BLOCKED"))
+            assertTrue("traversal outside read must be blocked: $out", out.contains("rel:BLOCKED"))
+            assertTrue("symlink escape read must be blocked: $out", out.contains("sym:BLOCKED"))
+            assertTrue("inside workspace read should work: $out", out.contains("ws:inside-ok"))
+            assertFalse("outside secret leaked into hook output", out.contains("TOP_SECRET_VALUE"))
+        } finally {
+            extMgr.uninstallExtension(extId)
+            workspaceDir.deleteRecursively()
+            outsideDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `gitTokenCipher and settingsDataStore encrypt PAT and wipe legacy plaintext`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = com.example.model.SettingsDataStore(context)
+        val secretPat = "ghp_ExampleSecretToken987654"
+
+        store.saveGitToken(secretPat)
+        val roundTripped = store.gitTokenFlow.first()
+        assertEquals(secretPat, roundTripped)
+
+        // Verify raw DataStore entry is encrypted ciphertext and never contains plaintext PAT
+        val rawStored = store.readRawEncryptedToken()
+        assertNotNull("Encrypted credentials entry should exist", rawStored)
+        assertTrue(
+            "Stored entry must have enc:v1: prefix",
+            com.example.model.GitTokenCipher.isEncryptedPayload(rawStored!!)
+        )
+        assertFalse("Plaintext PAT must never be stored raw", rawStored.contains(secretPat))
+        assertEquals(null, store.readRawLegacyToken())
+
+        // Verify legacy plaintext git_pat_token migration encrypts and removes legacy key
+        store.saveGitToken("")
+        val legacyPat = "ghp_LegacyPlaintextToken123"
+        store.writeRawLegacyTokenForTest(legacyPat)
+        store.migrateLegacyGitTokenIfNeeded()
+        assertEquals(legacyPat, store.gitTokenFlow.first())
+        assertEquals(null, store.readRawLegacyToken())
+        val migratedRaw = store.readRawEncryptedToken()
+        assertNotNull(migratedRaw)
+        assertTrue(com.example.model.GitTokenCipher.isEncryptedPayload(migratedRaw!!))
+        assertFalse(migratedRaw.contains(legacyPat))
+
+        // Verify direct cipher round-trip & clear
+        val encrypted = com.example.model.GitTokenCipher.encrypt(secretPat)
+        assertTrue(com.example.model.GitTokenCipher.isEncryptedPayload(encrypted))
+        assertEquals(secretPat, com.example.model.GitTokenCipher.decrypt(encrypted))
+        store.saveGitToken("")
+        assertEquals("", store.gitTokenFlow.first())
+        assertEquals(null, store.readRawEncryptedToken())
+    }
 }
-
-
-

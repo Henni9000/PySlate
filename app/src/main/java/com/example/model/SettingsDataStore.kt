@@ -8,9 +8,12 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.ideDataStore by preferencesDataStore(name = "pyslate_preferences")
+private val Context.secureCredentialDataStore by preferencesDataStore(name = "pyslate_secure_credentials")
 
 class SettingsDataStore(private val context: Context) {
 
@@ -41,6 +44,7 @@ class SettingsDataStore(private val context: Context) {
         val GIT_NAME = stringPreferencesKey("git_user_name")
         val GIT_EMAIL = stringPreferencesKey("git_user_email")
         val GIT_TOKEN = stringPreferencesKey("git_pat_token")
+        val GIT_TOKEN_ENCRYPTED = stringPreferencesKey("git_pat_token_enc")
         val TOOLBAR_KEYS = stringPreferencesKey("toolbar_key_ids")
         val ACTIVE_ENV = stringPreferencesKey("active_env_id")
         val SAF_TREE_URI = stringPreferencesKey("saf_tree_uri")
@@ -99,7 +103,18 @@ class SettingsDataStore(private val context: Context) {
         )
     }
 
-    val gitTokenFlow: Flow<String> = context.ideDataStore.data.map { it[Keys.GIT_TOKEN] ?: "" }
+    val gitTokenFlow: Flow<String> = combine(
+        context.secureCredentialDataStore.data,
+        context.ideDataStore.data
+    ) { securePrefs, legacyPrefs ->
+        val enc = securePrefs[Keys.GIT_TOKEN_ENCRYPTED]
+        if (!enc.isNullOrBlank()) {
+            GitTokenCipher.decrypt(enc)
+        } else {
+            val legacy = legacyPrefs[Keys.GIT_TOKEN] ?: ""
+            GitTokenCipher.decrypt(legacy)
+        }
+    }
     val activeEnvIdFlow: Flow<String> = context.ideDataStore.data.map { it[Keys.ACTIVE_ENV] ?: "base-py313" }
     val safTreeUriFlow: Flow<String?> = context.ideDataStore.data.map { it[Keys.SAF_TREE_URI] }
     val runtimeBootstrappedFlow: Flow<Boolean> = context.ideDataStore.data.map { it[Keys.RUNTIME_BOOTSTRAPPED] ?: false }
@@ -146,7 +161,31 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun saveGitToken(token: String) {
-        context.ideDataStore.edit { it[Keys.GIT_TOKEN] = token }
+        val clean = token.trim()
+        context.secureCredentialDataStore.edit { prefs ->
+            if (clean.isEmpty()) {
+                prefs.remove(Keys.GIT_TOKEN_ENCRYPTED)
+            } else {
+                prefs[Keys.GIT_TOKEN_ENCRYPTED] = GitTokenCipher.encrypt(clean)
+            }
+        }
+        // Always wipe legacy plaintext key if present
+        context.ideDataStore.edit { prefs ->
+            prefs.remove(Keys.GIT_TOKEN)
+        }
+    }
+
+    suspend fun migrateLegacyGitTokenIfNeeded() {
+        val legacyPrefs = context.ideDataStore.data.first()
+        val legacyToken = legacyPrefs[Keys.GIT_TOKEN]
+        if (!legacyToken.isNullOrBlank()) {
+            val plaintext = GitTokenCipher.decrypt(legacyToken)
+            if (plaintext.isNotBlank()) {
+                saveGitToken(plaintext)
+            } else {
+                context.ideDataStore.edit { it.remove(Keys.GIT_TOKEN) }
+            }
+        }
     }
 
     suspend fun saveActiveEnvId(envId: String) {
@@ -173,5 +212,15 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setActiveRunEnv(env: String) {
         context.ideDataStore.edit { it[Keys.ACTIVE_RUN_ENV] = env }
+    }
+
+    internal suspend fun readRawEncryptedToken(): String? =
+        context.secureCredentialDataStore.data.first()[Keys.GIT_TOKEN_ENCRYPTED]
+
+    internal suspend fun readRawLegacyToken(): String? =
+        context.ideDataStore.data.first()[Keys.GIT_TOKEN]
+
+    internal suspend fun writeRawLegacyTokenForTest(token: String) {
+        context.ideDataStore.edit { it[Keys.GIT_TOKEN] = token }
     }
 }

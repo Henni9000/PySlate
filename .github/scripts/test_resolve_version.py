@@ -85,7 +85,7 @@ class TestSmartVersionResolver(unittest.TestCase):
         self.assertEqual(res["bump_type"], "minor")
 
     def test_big_update_large_churn_bumps_minor(self):
-        # Big update: > 8 files changed or > 250 lines
+        # Big update: > 8 files changed or > 250 lines with no commit prefix
         res = resolve_version(
             prop_file=self.prop_path,
             github_ref="refs/heads/main",
@@ -97,6 +97,30 @@ class TestSmartVersionResolver(unittest.TestCase):
         self.assertEqual(res["code"], "400")
         self.assertEqual(res["bump_type"], "minor")
         self.assertIn("large code churn", res["bump_reason"].lower())
+
+    def test_large_fix_prefix_stays_patch_despite_high_churn(self):
+        # Large bugfix prefixed with 'fix:' must stay a patch bump
+        res = resolve_version(
+            prop_file=self.prop_path,
+            github_ref="refs/heads/main",
+            existing_tags={"v0.3.0"},
+            mock_commits=["fix: resolve parser & edge case regressions", "chore: tidy tests"],
+            mock_diff_stats=(18, 720)
+        )
+        self.assertEqual(res["name"], "0.3.1")
+        self.assertEqual(res["code"], "301")
+        self.assertEqual(res["bump_type"], "patch")
+
+        # Breaking fix ('fix!:') still triggers minor
+        res_breaking = resolve_version(
+            prop_file=self.prop_path,
+            github_ref="refs/heads/main",
+            existing_tags={"v0.3.0"},
+            mock_commits=["fix!: overhaul credential storage format"],
+            mock_diff_stats=(2, 40)
+        )
+        self.assertEqual(res_breaking["name"], "0.4.0")
+        self.assertEqual(res_breaking["bump_type"], "minor")
 
     def test_small_update_advances_patch_from_latest_release(self):
         # If v0.4.0 already exists, small fix resolves to v0.4.1

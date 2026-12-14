@@ -174,23 +174,38 @@ def classify_changes(
     if commits is None:
         commits = []
         if since_ref:
-            rc, out = run_cmd(["git", "log", f"{since_ref}..HEAD", "--oneline", "-n", "30"])
+            rc, out = run_cmd(["git", "log", f"{since_ref}..HEAD", "--pretty=format:%s", "-n", "30"])
             if rc == 0 and out:
                 commits = out.splitlines()
         if not commits:
-            rc, out = run_cmd(["git", "log", "-n", "10", "--oneline"])
+            rc, out = run_cmd(["git", "log", "-n", "10", "--pretty=format:%s"])
             if rc == 0 and out:
                 commits = out.splitlines()
 
-    for commit in commits:
+    clean_commits = [
+        c.strip() for c in commits
+        if c.strip() and "[skip ci]" not in c.lower()
+    ]
+
+    for commit in clean_commits:
         for pat in EPOCH_UPDATE_COMMIT_PATTERNS:
             if pat.search(commit):
-                return "epoch", f"Commit triggers breaking security/structure epoch ({pat.pattern}): '{commit.strip()}'"
+                return "epoch", f"Commit triggers breaking security/structure epoch ({pat.pattern}): '{commit}'"
 
-    for commit in commits:
+    for commit in clean_commits:
         for pat in BIG_UPDATE_COMMIT_PATTERNS:
             if pat.search(commit):
-                return "minor", f"Commit matches big update keyword ({pat.pattern}): '{commit.strip()}'"
+                return "minor", f"Commit matches big update keyword ({pat.pattern}): '{commit}'"
+
+    # Check small-update prefixes (fix:, bugfix:, patch:, chore:, docs:, etc.) BEFORE code churn thresholds
+    # so large bugfixes or refactors aren't mislabeled as feature/minor releases.
+    unprefixed_commits = [
+        commit for commit in clean_commits
+        if not any(pat.search(commit) for pat in SMALL_UPDATE_COMMIT_PATTERNS)
+    ]
+    if clean_commits and not unprefixed_commits:
+        first_commit = clean_commits[0]
+        return "patch", f"Commit matches small update keyword: '{first_commit}'"
 
     if diff_stats is None and since_ref:
         rc, out = run_cmd(["git", "diff", "--shortstat", f"{since_ref}..HEAD"])
@@ -207,10 +222,10 @@ def classify_changes(
         if files >= 8 or lines >= 250:
             return "minor", f"Large code churn: {files} files changed, {lines} lines modified"
 
-    for commit in commits:
+    for commit in clean_commits:
         for pat in SMALL_UPDATE_COMMIT_PATTERNS:
             if pat.search(commit):
-                return "patch", f"Commit matches small update keyword ({pat.pattern}): '{commit.strip()}'"
+                return "patch", f"Commit matches small update keyword ({pat.pattern}): '{commit}'"
 
     return "patch", "Small code change (under threshold and no major keywords)"
 

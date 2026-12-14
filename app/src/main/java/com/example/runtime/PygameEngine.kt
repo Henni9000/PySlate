@@ -849,7 +849,7 @@ class PygameSession {
             "load" to PyBuiltin("load") { args, _ ->
                 val path = args.firstOrNull()?.toString()
                     ?: throw PyInterpreterException("TypeError: pygame.image.load() missing filename", 0, "TypeError")
-                val file = resolveWorkspaceFile(workspaceDir, path)
+                val file = resolveWorkspaceFile(workspaceDir, path, interp?.sandboxedExtensionMode == true)
                 if (!file.exists() || !file.isFile) {
                     throw PyInterpreterException(
                         "FileNotFoundError: No file '$path' found in project (import files/folders in Sidebar)",
@@ -870,7 +870,7 @@ class PygameSession {
                 val surf = args.getOrNull(0) as? PySurfaceData
                     ?: throw PyInterpreterException("TypeError: argument 1 must be pygame.Surface", 0, "TypeError")
                 val path = args.getOrNull(1)?.toString() ?: "frame.png"
-                val outFile = resolveWorkspaceFile(workspaceDir, path)
+                val outFile = resolveWorkspaceFile(workspaceDir, path, interp?.sandboxedExtensionMode == true)
                 surf.saveToFile(outFile)
                 null
             }
@@ -1632,7 +1632,7 @@ class PygameSession {
         ))
     }
 
-    fun buildPilModule(workspaceDir: File?): PyModule {
+    fun buildPilModule(workspaceDir: File?, sandboxed: Boolean = false): PyModule {
         val imageMod = PyModule("PIL.Image", linkedMapOf(
             "new" to PyBuiltin("new") { args, _ ->
                 val (w, h) = parseSizePair(args.getOrNull(1), 256, 256)
@@ -1641,7 +1641,7 @@ class PygameSession {
             },
             "open" to PyBuiltin("open") { args, _ ->
                 val path = args.firstOrNull()?.toString() ?: ""
-                val file = resolveWorkspaceFile(workspaceDir, path)
+                val file = resolveWorkspaceFile(workspaceDir, path, sandboxed)
                 if (!file.exists()) throw PyInterpreterException("FileNotFoundError: '$path'", 0, "FileNotFoundError")
                 val bmp = BitmapFactory.decodeFile(file.absolutePath)
                     ?: throw PyInterpreterException("RuntimeError: Cannot decode '${file.name}'", 0, "RuntimeError")
@@ -1905,8 +1905,6 @@ fun parsePyColor(arg: Any?): Int {
     return Color.WHITE
 }
 
-fun resolveWorkspaceFile(workspaceDir: File?, path: String): File {
-    val clean = path.trim()
-    val f = File(clean)
-    return if (f.isAbsolute || workspaceDir == null) f else File(workspaceDir, clean)
+fun resolveWorkspaceFile(workspaceDir: File?, path: String, sandboxed: Boolean = false): File {
+    return PythonStdlib.resolveFile(workspaceDir, path.trim(), sandboxed)
 }

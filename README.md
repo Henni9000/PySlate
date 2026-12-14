@@ -249,11 +249,10 @@ GitHub Releases are built with `:app:assembleRelease` and signed strictly using 
 PySlate is in active pre-1.0 development (`v0.8.0_a`, tracked in [`version.properties`](version.properties)). Every release increments `VERSION_CODE` monotonically so Android can upgrade in-place within the same signing/structure epoch.
 
 The automated GitHub Actions pipeline uses a **Smart SemVer Resolver** ([`.github/scripts/resolve_version.py`](.github/scripts/resolve_version.py)) alongside [`.github/scripts/update_readme.py`](.github/scripts/update_readme.py) and [`UPDATE_NOTICE.md`](UPDATE_NOTICE.md):
-- **Small Code Changes (`x.x.+1_a`)** — Triggered by bug fixes, refactoring, documentation, or small diffs (`fix:`, `chore:`, `docs:`, under 8 files or 250 lines changed), preserving the active epoch letter (`v0.6.0_a` → `v0.6.1_a`).
-- **Big Updates (`x.+1.0_a`)** — Triggered by feature additions, breaking changes, or large updates (`feat:`, `feat!:`, `BREAKING CHANGE:`, `major:`, or diffs of 8+ files / 250+ lines).
+- **Small Code Changes (`x.x.+1_a`)** — Triggered by commits prefixed with `fix:`, `bugfix:`, `patch:`, `chore:`, `docs:`, etc. (regardless of diff size) or small unprefixed diffs under 8 files and 250 lines, preserving the active epoch letter (`v0.6.0_a` → `v0.6.1_a`).
+- **Big Updates (`x.+1.0_a`)** — Triggered by feature additions, breaking changes (`feat:`, `feat!:`, `fix!:`, `BREAKING CHANGE:`, `major:`), or large unprefixed diffs of 8+ files / 250+ lines.
 - **Breaking Security / Structure Epochs (`x.x.x_a` → `x.+1.0_b`)** — Triggered via `epoch:` / `[epoch]` commits or the `epoch` workflow input whenever a signing key rotation or major structural shift prevents safe in-place Android upgrades. When PySlate detects a new epoch letter, direct in-app installation is blocked, `UPDATE_NOTICE.md` is displayed, and the APK is saved directly into your phone's **Downloads** folder for a clean uninstall + reinstall.
-- **Automatic README & Release Overview Sync** — After publishing each release, CI automatically updates the Version button in `README.md` to link directly to the newest release tag (`releases/tag/vX.Y.Z_a`) and attaches `UPDATE_NOTICE.md` to the release overview.
-- **Manual Overrides** — Push a git tag (e.g. `git tag v0.6.0_a && git push --tags`) or use the GitHub Actions **Run workflow** dropdown to select `auto`, `minor`, `patch`, or `epoch`, or specify an exact version override.
+- **Tag & Manual Release Publishing** — Branch pushes run Android/Robolectric tests, Python CI tests, and Firestore security rules tests without publishing releases. Official GitHub Releases (and README badge/overview syncs) are published only from `v*` tags (e.g. `git tag v0.8.1_a && git push --tags`) or manual **Run workflow** triggers.
 - **In-App Installation** — Within the same epoch letter, PySlate downloads, verifies, and launches the Android package installer directly inside the app.
 
 ---

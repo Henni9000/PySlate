@@ -58,16 +58,21 @@ object PythonExtendedStdlib {
             "fractions" -> createFractionsModule()
             "cmath" -> createCmathModule()
             "uuid" -> createUuidModule()
-            "glob" -> createGlobModule(workspaceDir)
-            "shutil" -> createShutilModule(workspaceDir)
+            "glob" -> createGlobModule(workspaceDir, interp.sandboxedExtensionMode)
+            "shutil" -> createShutilModule(workspaceDir, interp.sandboxedExtensionMode)
             "struct" -> createStructModule()
-            "sqlite3" -> createSqliteModule(workspaceDir)
+            "sqlite3" -> createSqliteModule(workspaceDir, interp.sandboxedExtensionMode)
             "typing" -> createTypingModule()
             "abc" -> createAbcModule()
             "logging" -> createLoggingModule(interp)
             "textwrap" -> createTextwrapModule()
             "unittest" -> createUnittestModule(interp)
-            "android" -> createAndroidModule(interp)
+            "android" -> {
+                if (interp.sandboxedExtensionMode) {
+                    throw PyInterpreterException("PermissionError: module 'android' is disabled in sandboxed extension hooks", 0, "PermissionError")
+                }
+                createAndroidModule(interp)
+            }
             else -> null
         }
     }
@@ -997,9 +1002,15 @@ object PythonExtendedStdlib {
         ))
     }
 
-    private fun createGlobModule(workspaceDir: File?): PyModule {
+    private fun createGlobModule(workspaceDir: File?, sandboxed: Boolean = false): PyModule {
         fun globMatch(patternRaw: String): MutableList<String> {
-            val base = workspaceDir ?: File(".")
+            val base = if (sandboxed) {
+                workspaceDir?.canonicalFile
+                    ?: throw PyInterpreterException("PermissionError: filesystem access is disabled in sandboxed extension hooks", 0, "PermissionError")
+            } else {
+                workspaceDir ?: File(".")
+            }
+            val basePrefix = base.canonicalPath.trimEnd(File.separatorChar) + File.separatorChar
             val cleanPat = patternRaw.trim()
             val regexStr = cleanPat
                 .replace(".", "\\.")
@@ -1010,6 +1021,10 @@ object PythonExtendedStdlib {
             val matches = mutableListOf<String>()
             base.walkTopDown().maxDepth(6).forEach { f ->
                 if (f.isFile) {
+                    if (sandboxed) {
+                        val canon = f.canonicalPath
+                        if (canon != base.canonicalPath && !canon.startsWith(basePrefix)) return@forEach
+                    }
                     val rel = runCatching { f.relativeTo(base).path.replace('\\', '/') }.getOrDefault(f.name)
                     if (rx.matches(rel) || rx.matches(f.name)) {
                         matches.add(rel)
@@ -1024,11 +1039,8 @@ object PythonExtendedStdlib {
         ))
     }
 
-    private fun createShutilModule(workspaceDir: File?): PyModule {
-        fun res(p: String): File {
-            val f = File(p)
-            return if (f.isAbsolute || workspaceDir == null) f else File(workspaceDir, p)
-        }
+    private fun createShutilModule(workspaceDir: File?, sandboxed: Boolean = false): PyModule {
+        fun res(p: String): File = PythonStdlib.resolveFile(workspaceDir, p, sandboxed)
         return PyModule("shutil", linkedMapOf(
             "copy" to PyBuiltin("copy") { args, _ ->
                 val src = res(args[0].toString())
@@ -1136,7 +1148,7 @@ object PythonExtendedStdlib {
         ))
     }
 
-    private fun createSqliteModule(workspaceDir: File?): PyModule {
+    private fun createSqliteModule(workspaceDir: File?, sandboxed: Boolean = false): PyModule {
         val connCls = PyClass("Connection", emptyList(), linkedMapOf())
         val curCls = PyClass("Cursor", emptyList(), linkedMapOf())
         return PyModule("sqlite3", linkedMapOf(
@@ -1145,7 +1157,7 @@ object PythonExtendedStdlib {
                 val db = if (target == ":memory:") {
                     SQLiteDatabase.create(null)
                 } else {
-                    val f = if (File(target).isAbsolute || workspaceDir == null) File(target) else File(workspaceDir, target)
+                    val f = PythonStdlib.resolveFile(workspaceDir, target, sandboxed)
                     f.parentFile?.mkdirs()
                     SQLiteDatabase.openOrCreateDatabase(f, null)
                 }
@@ -1390,6 +1402,9 @@ object PythonExtendedStdlib {
      * cleanly to Android notifications, clipboard, vibration, toast, share sheet, battery, and device info.
      */
     private fun createAndroidModule(interp: PythonInterpreter): PyModule {
+        if (interp.sandboxedExtensionMode) {
+            throw PyInterpreterException("PermissionError: module 'android' is disabled in sandboxed extension hooks", 0, "PermissionError")
+        }
         val ctx = interp.appContext
         return PyModule("android", linkedMapOf(
             "toast" to PyBuiltin("toast") { args, kwargs ->

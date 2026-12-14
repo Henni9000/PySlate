@@ -497,11 +497,7 @@ object PythonStdlib {
                 rawArg.toString()
             }
             val mode = (args.getOrNull(1) ?: kwargs["mode"])?.toString() ?: "r"
-            val resolvedFile = if (File(pathArg).isAbsolute || interp.workspaceDir == null) {
-                File(pathArg)
-            } else {
-                File(interp.workspaceDir, pathArg)
-            }
+            val resolvedFile = resolveFile(interp.workspaceDir, pathArg, interp.sandboxedExtensionMode)
             if (mode.startsWith("r") && !resolvedFile.exists()) {
                 throw PyInterpreterException("FileNotFoundError: No such file or directory: '$pathArg'", 0, "FileNotFoundError")
             }
@@ -705,6 +701,7 @@ object PythonStdlib {
             ))
 
             "os" -> {
+                val sandboxed = interp.sandboxedExtensionMode
                 val pathMod = PyModule("os.path", linkedMapOf(
                     "join" to PyBuiltin("join") { args, _ ->
                         var acc = ""
@@ -719,13 +716,13 @@ object PythonStdlib {
                         acc
                     },
                     "exists" to PyBuiltin("exists") { args, _ ->
-                        resolveFile(workspaceDir, args.firstOrNull()?.toString() ?: "").exists()
+                        resolveFile(workspaceDir, args.firstOrNull()?.toString() ?: "", sandboxed).exists()
                     },
                     "isfile" to PyBuiltin("isfile") { args, _ ->
-                        resolveFile(workspaceDir, args.firstOrNull()?.toString() ?: "").isFile
+                        resolveFile(workspaceDir, args.firstOrNull()?.toString() ?: "", sandboxed).isFile
                     },
                     "isdir" to PyBuiltin("isdir") { args, _ ->
-                        resolveFile(workspaceDir, args.firstOrNull()?.toString() ?: "").isDirectory
+                        resolveFile(workspaceDir, args.firstOrNull()?.toString() ?: "", sandboxed).isDirectory
                     },
                     "basename" to PyBuiltin("basename") { args, _ ->
                         File(args.firstOrNull()?.toString() ?: "").name
@@ -746,15 +743,19 @@ object PythonStdlib {
                     "environ" to linkedMapOf<Any?, Any?>("HOME" to (workspaceDir?.absolutePath ?: "/"), "PYTHONUNBUFFERED" to "1"),
                     "getcwd" to PyBuiltin("getcwd") { _, _ -> workspaceDir?.absolutePath ?: "/" },
                     "listdir" to PyBuiltin("listdir") { args, _ ->
-                        val dir = if (args.isEmpty()) workspaceDir else resolveFile(workspaceDir, args[0].toString())
-                        dir?.list()?.toMutableList() ?: mutableListOf<String>()
+                        val dir = if (args.isEmpty()) {
+                            resolveFile(workspaceDir, ".", sandboxed)
+                        } else {
+                            resolveFile(workspaceDir, args[0].toString(), sandboxed)
+                        }
+                        dir.list()?.toMutableList() ?: mutableListOf<String>()
                     },
                     "makedirs" to PyBuiltin("makedirs") { args, _ ->
-                        resolveFile(workspaceDir, args.firstOrNull()?.toString() ?: "").mkdirs()
+                        resolveFile(workspaceDir, args.firstOrNull()?.toString() ?: "", sandboxed).mkdirs()
                         null
                     },
                     "remove" to PyBuiltin("remove") { args, _ ->
-                        resolveFile(workspaceDir, args.firstOrNull()?.toString() ?: "").delete()
+                        resolveFile(workspaceDir, args.firstOrNull()?.toString() ?: "", sandboxed).delete()
                         null
                     }
                 ))
@@ -790,6 +791,9 @@ object PythonStdlib {
             ))
 
             "urllib" -> {
+                if (interp.sandboxedExtensionMode) {
+                    throw PyInterpreterException("PermissionError: module 'urllib' is disabled in sandboxed extension hooks", 0, "PermissionError")
+                }
                 val requestMod = PyModule("urllib.request", linkedMapOf(
                     "urlopen" to PyBuiltin("urlopen") { args, _ ->
                         val url = args.firstOrNull()?.toString() ?: ""
@@ -830,9 +834,9 @@ object PythonStdlib {
             }
 
             "csv" -> createCsvModule()
-            "pathlib" -> createPathlibModule(workspaceDir)
+            "pathlib" -> createPathlibModule(workspaceDir, interp.sandboxedExtensionMode)
             "pygame" -> (interp.pygameSession ?: PygameSession()).buildPygameModule(workspaceDir, interp)
-            "PIL" -> (interp.pygameSession ?: PygameSession()).buildPilModule(workspaceDir)
+            "PIL" -> (interp.pygameSession ?: PygameSession()).buildPilModule(workspaceDir, interp.sandboxedExtensionMode)
 
             else -> PythonExtendedStdlib.createModule(name, workspaceDir, interp)
         }
@@ -1062,10 +1066,10 @@ object PythonStdlib {
         ))
     }
 
-    private fun createPathlibModule(workspaceDir: File?): PyModule {
+    private fun createPathlibModule(workspaceDir: File?, sandboxed: Boolean = false): PyModule {
         val pathCls = PyClass("Path", emptyList(), linkedMapOf())
         fun makePathInstance(rawPath: String): PyInstance {
-            val file = resolveFile(workspaceDir, rawPath)
+            val file = resolveFile(workspaceDir, rawPath, sandboxed)
             val fields = linkedMapOf<String, Any?>(
                 "_path" to rawPath,
                 "_path_str" to file.path,
@@ -1111,6 +1115,8 @@ object PythonStdlib {
                         p.relativeTo(wsCanon).path
                     } else if (wsCanon != null && p == wsCanon) {
                         "."
+                    } else if (sandboxed) {
+                        "."
                     } else {
                         p.path
                     }
@@ -1136,9 +1142,34 @@ object PythonStdlib {
         ))
     }
 
-    private fun resolveFile(workspaceDir: File?, path: String): File {
+    fun resolveFile(workspaceDir: File?, path: String, sandboxed: Boolean = false): File {
+        if (workspaceDir == null) {
+            if (sandboxed) {
+                throw PyInterpreterException(
+                    "PermissionError: filesystem access is disabled in sandboxed extension hooks",
+                    0,
+                    "PermissionError"
+                )
+            }
+            return File(path)
+        }
+        val canonicalRoot = workspaceDir.canonicalFile
         val f = File(path)
-        return if (f.isAbsolute || workspaceDir == null) f else File(workspaceDir, path)
+        val candidate = if (f.isAbsolute) f else File(canonicalRoot, path)
+        val canonicalTarget = candidate.canonicalFile
+        if (sandboxed) {
+            val rootPath = canonicalRoot.path.trimEnd(File.separatorChar)
+            val targetPath = canonicalTarget.path
+            val isInside = targetPath == rootPath || targetPath.startsWith(rootPath + File.separatorChar)
+            if (!isInside) {
+                throw PyInterpreterException(
+                    "PermissionError: path '$path' escapes workspace boundary",
+                    0,
+                    "PermissionError"
+                )
+            }
+        }
+        return canonicalTarget
     }
 
     fun getBuiltinMethod(target: Any?, attr: String, interp: PythonInterpreter, line: Int): Any? {
@@ -1431,7 +1462,7 @@ object PythonStdlib {
                 "get_frect" -> PyBuiltin("get_frect") { _, kwargs -> buildSurfaceRect(kwargs) }
                 "save" -> PyBuiltin("save") { args, _ ->
                     val path = args.firstOrNull()?.toString() ?: "image.png"
-                    target.saveToFile(resolveFile(interp.workspaceDir, path))
+                    target.saveToFile(resolveFile(interp.workspaceDir, path, interp.sandboxedExtensionMode))
                     null
                 }
                 "width" -> target.width.toLong()
@@ -1673,7 +1704,7 @@ object PythonStdlib {
                         }
                         clsIter is PyFunction -> {
                             val res = kotlinx.coroutines.runBlocking {
-                                interp!!.callCallable(PyBoundMethod(v, clsIter), emptyList(), emptyMap(), line)
+                                interp.callCallable(PyBoundMethod(v, clsIter), emptyList(), emptyMap(), line)
                             }
                             if (res === v) drainNextIterator(v, line, interp) else toIterable(res, line, interp)
                         }

@@ -242,16 +242,12 @@ class ExtensionManager(private val context: Context) {
             if (ext.capabilities.contains(ExtensionCapability.PYTHON_HOOK)) {
                 File(targetFolder, "hooks.py").writeText(
                     """
-                    # PySlate Extension Python Hook
-                    # Available globals: pyslate_editor, pyslate_workspace, pyslate_toast
+                    # PySlate Sandboxed Extension Python Hook
+                    # Runs isolated without Android device permissions, network modules, or paths outside the active workspace.
 
                     def on_pre_save(file_path, content):
                         # Hook called right before a file is written
                         return content.rstrip() + "\n"
-
-                    def on_action_custom(file_path, content):
-                        pyslate_toast("Extension action executed for " + file_path)
-                        return content
                     """.trimIndent()
                 )
             }
@@ -332,7 +328,8 @@ class ExtensionManager(private val context: Context) {
     suspend fun applyEnabledPreSaveHooks(
         enabledExtensionIds: Set<String>,
         filePath: String,
-        content: String
+        content: String,
+        workspaceDir: File? = null
     ): String = withContext(Dispatchers.IO) {
         var current = content
         extensionsDir.listFiles()?.filter { it.isDirectory }?.forEach { folder ->
@@ -343,10 +340,11 @@ class ExtensionManager(private val context: Context) {
                 if (id in enabledExtensionIds) {
                     runCatching {
                         val interp = com.example.runtime.PythonInterpreter(
-                            workspaceDir = null,
+                            workspaceDir = workspaceDir,
                             installedPackages = emptySet(),
                             onPrint = { _, _ -> },
-                            appContext = context
+                            appContext = null,
+                            sandboxedExtensionMode = true
                         )
                         interp.executeScript("hooks.py", hookFile.readText())
                         val transformed = interp.invokePreSaveHook(filePath, current)

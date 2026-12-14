@@ -929,6 +929,8 @@ fun SettingsScreen(
                         }
 
                         item {
+                            val officialRepo = "Henni9000/PySlate"
+                            val isCustomSource = !updateRepoInput.trim().equals(officialRepo, ignoreCase = true)
                             SettingsGroup(title = "Release Source & Behavior") {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     OutlinedTextField(
@@ -942,7 +944,7 @@ fun SettingsScreen(
                                             val valid = GitHubUpdateChecker.isValidRepoSlug(updateRepoInput)
                                             Text(
                                                 text = if (valid) "Checks https://api.github.com/repos/${updateRepoInput.trim()}/releases"
-                                                else "Enter repository as owner/repo (e.g. henni9000/pyslate)",
+                                                else "Enter repository as owner/repo (e.g. Henni9000/PySlate)",
                                                 color = if (valid) SlateDimGray else accent
                                             )
                                         },
@@ -952,6 +954,62 @@ fun SettingsScreen(
                                             .testTag("update_repo_input"),
                                         colors = monochromeTextFieldColors()
                                     )
+                                    if (isCustomSource) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(SlateWarning.copy(alpha = 0.12f))
+                                                .border(1.dp, SlateWarning.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                                .padding(12.dp)
+                                                .testTag("custom_update_repo_warning"),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.Top,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.WarningAmber,
+                                                    contentDescription = "Custom update source warning",
+                                                    tint = SlateWarning,
+                                                    modifier = Modifier.size(18.dp).padding(top = 1.dp)
+                                                )
+                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Text(
+                                                        text = "Custom update source",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = SlateWarning
+                                                    )
+                                                    Text(
+                                                        text = "This repository is not Henni9000/PySlate. Android blocks APKs signed with another key, but an unverified repository can still display untrusted release notes and links.",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = SlateLightGray
+                                                    )
+                                                }
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    updateRepoInput = officialRepo
+                                                    onUpdateSettings { cur -> cur.copy(updateRepoSlug = officialRepo) }
+                                                },
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("reset_update_repo_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.RestartAlt,
+                                                    contentDescription = null,
+                                                    tint = accent,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Reset to default", color = SlateWhite, style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
                                     HairlineSep()
                                     ToggleSettingRow(
                                         title = "Include Pre-Releases (0.x.y)",

@@ -20,7 +20,8 @@ class PythonInterpreter(
     private val onPaused: suspend (DebugPauseSnapshot) -> Unit = {},
     val pygameSession: PygameSession? = null,
     val sitePackagesDir: File? = null,
-    val appContext: android.content.Context? = null
+    val appContext: android.content.Context? = null,
+    val sandboxedExtensionMode: Boolean = false
 ) {
     private val globalScope = PyScope().apply {
         setLocal("__name__", "__main__")
@@ -498,6 +499,13 @@ class PythonInterpreter(
     private suspend fun loadModule(modName: String, line: Int): PyModule {
         moduleCache[modName]?.let { return it }
         val top = modName.substringBefore(".")
+        if (sandboxedExtensionMode && top.lowercase() in SANDBOX_BLOCKED_MODULES) {
+            throw PyInterpreterException(
+                "PermissionError: module '$modName' is disabled in sandboxed extension hooks",
+                line,
+                "PermissionError"
+            )
+        }
         if (!modName.contains(".")) {
             PythonStdlib.createStdlibModule(top, workspaceDir, this)?.let {
                 moduleCache[top] = it
@@ -507,13 +515,19 @@ class PythonInterpreter(
 
         val relPathParts = modName.split(".")
         val relJoined = relPathParts.joinToString("/")
-        val searchRoots = listOfNotNull(workspaceDir, sitePackagesDir).filter { it.exists() }
+        val searchRoots = listOfNotNull(workspaceDir, if (sandboxedExtensionMode) null else sitePackagesDir).filter { it.exists() }
         for (root in searchRoots) {
-            val initFile = File(root, "$relJoined/__init__.py")
-            val pyFile = File(root, "$relJoined.py")
-            val dirOnly = File(root, relJoined)
+            val canonicalRoot = root.canonicalFile
+            val rootPrefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separatorChar
+            fun isConfinedToRoot(f: File): Boolean {
+                val c = f.canonicalFile
+                return c.path == canonicalRoot.path || c.path.startsWith(rootPrefix)
+            }
+            val initFile = File(canonicalRoot, "$relJoined/__init__.py")
+            val pyFile = File(canonicalRoot, "$relJoined.py")
+            val dirOnly = File(canonicalRoot, relJoined)
             when {
-                initFile.exists() && initFile.isFile -> {
+                initFile.exists() && initFile.isFile && isConfinedToRoot(initFile) -> {
                     val pkgMod = PyModule(modName, linkedMapOf("__name__" to modName, "__package__" to modName, "__file__" to initFile.absolutePath))
                     moduleCache[modName] = pkgMod
                     val modScope = PyScope(pkgMod.members).apply {
@@ -525,7 +539,7 @@ class PythonInterpreter(
                     execBlock(PyParser.parse(initFile.readText()), modScope, initFile.name, modName)
                     return pkgMod
                 }
-                pyFile.exists() && pyFile.isFile -> {
+                pyFile.exists() && pyFile.isFile && isConfinedToRoot(pyFile) -> {
                     val parentPkg = relPathParts.dropLast(1).joinToString(".")
                     val pyMod = PyModule(modName, linkedMapOf("__name__" to modName, "__package__" to parentPkg, "__file__" to pyFile.absolutePath))
                     moduleCache[modName] = pyMod
@@ -538,7 +552,7 @@ class PythonInterpreter(
                     execBlock(PyParser.parse(pyFile.readText()), modScope, pyFile.name, parentPkg)
                     return pyMod
                 }
-                dirOnly.exists() && dirOnly.isDirectory -> {
+                dirOnly.exists() && dirOnly.isDirectory && isConfinedToRoot(dirOnly) -> {
                     return PyModule(modName, linkedMapOf("__name__" to modName, "__package__" to modName)).also { moduleCache[modName] = it }
                 }
             }
@@ -548,7 +562,11 @@ class PythonInterpreter(
             val pypiAlias = ImportResolver.IMPORT_TO_PYPI_MAP[top] ?: top
             val isInstalled = installedPackages.any { it.equals(top, true) || it.equals(pypiAlias, true) }
             PythonStdlib.createPackageModule(top)?.let { pkgMod ->
-                if (isInstalled || top.equals("requests", ignoreCase = true) || top.equals("yaml", ignoreCase = true)) {
+                if (!sandboxedExtensionMode && (isInstalled || top.equals("requests", ignoreCase = true) || top.equals("yaml", ignoreCase = true))) {
+                    moduleCache[top] = pkgMod
+                    return pkgMod
+                }
+                if (sandboxedExtensionMode && top.equals("yaml", ignoreCase = true)) {
                     moduleCache[top] = pkgMod
                     return pkgMod
                 }
@@ -789,6 +807,9 @@ class PythonInterpreter(
     }
 
     companion object {
+        val SANDBOX_BLOCKED_MODULES = setOf(
+            "android", "requests", "urllib", "socket", "ssl", "http", "httpx", "aiohttp"
+        )
         fun formatPyStr(v: Any?): String = PythonStdlib.formatPyStr(v)
         fun formatPyRepr(v: Any?): String = PythonStdlib.formatPyRepr(v)
         fun pyTypeName(v: Any?): String = PythonStdlib.pyTypeName(v)

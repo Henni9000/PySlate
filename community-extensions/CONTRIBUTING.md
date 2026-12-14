@@ -127,7 +127,10 @@ If your extension includes `SNIPPETS`, place a JSON array in `snippets.json`:
 
 ## Writing Python Hooks (`hooks.py`)
 
-Extensions declaring `PYTHON_HOOK` can include a `hooks.py` file. PySlate runs it inside its **on-device Kotlin Python-subset interpreter** in an isolated workspace-free context whenever a user saves a file and your extension is enabled.
+Extensions declaring `PYTHON_HOOK` can include a `hooks.py` file. PySlate runs it inside its **on-device Kotlin Python-subset interpreter** in **sandboxed hook mode** whenever a user saves a file and your extension is enabled:
+- No Android `Context` is exposed (`android` module calls are blocked with `PermissionError`).
+- Network modules (`requests`, `urllib`, `socket`, `ssl`, `http`) are disabled.
+- Filesystem access is strictly confined to canonicalized paths inside the active local project workspace (parent traversal `..`, symlinks pointing outside the workspace, and arbitrary absolute paths are rejected; external SAF/device saves disable disk access completely).
 
 ### `on_pre_save(file_path, content)`
 

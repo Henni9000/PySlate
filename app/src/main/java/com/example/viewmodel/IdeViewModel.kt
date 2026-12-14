@@ -252,6 +252,9 @@ class IdeViewModel(
 
     private fun observePreferences() {
         viewModelScope.launch {
+            settingsStore.migrateLegacyGitTokenIfNeeded()
+        }
+        viewModelScope.launch {
             settingsStore.settingsFlow.collect { s ->
                 _uiState.update { it.copy(settings = s) }
             }
@@ -520,7 +523,13 @@ class IdeViewModel(
             }
             if (tab.name.endsWith(".py")) {
                 val enabledIds = state.extensions.filter { it.enabled }.map { it.id }.toSet()
-                contentToSave = extensionManager.applyEnabledPreSaveHooks(enabledIds, tab.relativePath, contentToSave)
+                val scopedWorkspace = if (tab.isExternalDeviceFile || state.isSafWorkspace) null else state.activeProjectDir
+                contentToSave = extensionManager.applyEnabledPreSaveHooks(
+                    enabledExtensionIds = enabledIds,
+                    filePath = tab.relativePath,
+                    content = contentToSave,
+                    workspaceDir = scopedWorkspace
+                )
             }
             val writeRes = runCatching {
                 workspaceRepo.writeFile(tab.absolutePath, tab.safUriString, contentToSave)

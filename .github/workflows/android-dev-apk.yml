@@ -62,6 +62,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Run Python CI script unit tests
+        shell: bash
+        run: python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
+
       - name: Resolve smart app version metadata
         id: version
         env:
@@ -287,18 +291,41 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  firestore-rules-test:
+    name: Firestore Rules Tests
+    if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (for Firestore Emulator)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Firestore rules test dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Run Firestore security rules tests against emulator
+        run: npx firebase emulators:exec --only firestore --project demo-no-project "npm run test:firestore"
+
   publish-release:
     name: Publish GitHub Release APK
-    needs: build-dev-apk
+    needs:
+      - build-dev-apk
+      - firestore-rules-test
     if: >-
       github.event_name != 'pull_request' &&
       needs.build-dev-apk.outputs.has_release_signing == 'true' && (
         startsWith(github.ref, 'refs/tags/v') ||
-        github.ref == 'refs/heads/main' ||
-        github.ref == 'refs/heads/master' ||
-        github.ref == 'refs/heads/dev' ||
-        github.ref == 'refs/heads/develop' ||
-        github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
         github.event_name == 'workflow_dispatch'
       )
     runs-on: ubuntu-latest
