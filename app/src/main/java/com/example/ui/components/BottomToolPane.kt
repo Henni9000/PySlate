@@ -137,20 +137,27 @@ fun BottomToolPane(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp)
+                .height(40.dp)
                 .background(SlateSurface)
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = if (isSidePane) 4.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isSidePane) 1.dp else 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 BottomPaneTab.entries.forEach { tab ->
                     val selected = state.bottomPaneTab == tab && state.isBottomPaneExpanded
+                    val compactTitle = when (tab) {
+                        BottomPaneTab.TERMINAL -> "REPL"
+                        BottomPaneTab.DEBUGGER -> "Debug"
+                        BottomPaneTab.PROBLEMS -> "Problems"
+                        BottomPaneTab.SEARCH -> "Search"
+                        BottomPaneTab.DEV_TOOLS -> "Tools"
+                    }
                     val badge = when (tab) {
                         BottomPaneTab.PROBLEMS -> if (state.diagnostics.isNotEmpty()) " (${state.diagnostics.size})" else ""
                         BottomPaneTab.SEARCH -> if (state.searchResults.isNotEmpty()) " (${state.searchResults.size})" else ""
@@ -159,15 +166,18 @@ fun BottomToolPane(
                     }
                     Column(
                         modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
                             .clickable { onSelectTab(tab) }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .padding(horizontal = if (isSidePane) 5.dp else 9.dp, vertical = 5.dp)
                             .testTag("bottom_tab_${tab.name.lowercase()}"),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "${tab.label}$badge",
+                            text = "$compactTitle$badge",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) SlateWhite else SlateMutedGray
+                            color = if (selected) SlateWhite else SlateMutedGray,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Spacer(Modifier.height(3.dp))
                         Box(
@@ -181,10 +191,19 @@ fun BottomToolPane(
                 }
             }
 
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(18.dp)
+                    .background(SlateBorder.copy(alpha = 0.7f))
+            )
+            Spacer(Modifier.width(4.dp))
+
             if (state.isBottomPaneExpanded && state.bottomPaneTab == BottomPaneTab.TERMINAL) {
                 IconButton(
                     onClick = onClearTerminal,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.ClearAll,

@@ -634,19 +634,21 @@ private fun FilesPanel(
                     )
                 }
             }
-            IconButton(
-                onClick = onRefreshFiles,
+            Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .width(34.dp)
+                    .height(32.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(SlateSurfaceContainer)
-                    .testTag("refresh_files_button")
+                    .clickable(onClick = onRefreshFiles)
+                    .testTag("refresh_files_button"),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Refresh,
                     contentDescription = "Refresh workspace files",
                     tint = SlateLightGray,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(15.dp)
                 )
             }
         }
@@ -1045,23 +1047,25 @@ private fun CompactIconAction(
     val accent = MaterialTheme.colorScheme.primary
     Row(
         modifier = modifier
-            .height(30.dp)
+            .height(32.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(if (accentHighlight) accent.copy(alpha = 0.14f) else SlateSurfaceContainer)
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp)
+            .padding(horizontal = 4.dp)
             .testTag(testTag),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(icon, contentDescription = label, tint = if (accentHighlight) accent else SlateLightGray, modifier = Modifier.size(13.dp))
-        Spacer(Modifier.width(4.dp))
+        Spacer(Modifier.width(3.dp))
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
             color = if (accentHighlight) accent else SlateLightGray,
             fontWeight = if (accentHighlight) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -1135,10 +1139,17 @@ private fun EnvironmentsPanel(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(env.name, style = MaterialTheme.typography.labelLarge, color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val versionLabel = if (env.pythonVersion.startsWith("Python", ignoreCase = true)) {
+                            env.pythonVersion
+                        } else {
+                            "Py ${env.pythonVersion}"
+                        }
                         Text(
-                            "Py ${env.pythonVersion} · ${env.packages.size} pkgs",
+                            "$versionLabel · ${env.packages.size} pkgs",
                             style = MaterialTheme.typography.labelSmall,
-                            color = SlateMutedGray
+                            color = SlateMutedGray,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     if (isSelected) {
@@ -1226,14 +1237,20 @@ private fun EnvironmentsPanel(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(32.dp)
+                        .height(36.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(SlateSurfaceContainer)
                         .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     if (packageInput.isEmpty()) {
-                        Text("package (e.g. requests)", style = MaterialTheme.typography.labelSmall, color = SlateDimGray)
+                        Text(
+                            "PyPI pkg...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateDimGray,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     BasicTextField(
                         value = packageInput,
@@ -1246,7 +1263,7 @@ private fun EnvironmentsPanel(
                 }
                 Box(
                     modifier = Modifier
-                        .height(32.dp)
+                        .height(36.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(SlateSurfaceHigh)
                         .clickable(enabled = packageInput.isNotBlank() && isOnline) {
@@ -1263,7 +1280,7 @@ private fun EnvironmentsPanel(
                 }
                 Box(
                     modifier = Modifier
-                        .height(32.dp)
+                        .height(36.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(if (packageInput.isNotBlank() && isOnline) accent else SlateSurfaceContainer)
                         .clickable(enabled = packageInput.isNotBlank() && isOnline) {
@@ -1843,10 +1860,27 @@ private fun ExtensionsPanel(
                             .padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text(ext.name, style = MaterialTheme.typography.labelLarge, color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("v${ext.version}", style = MaterialTheme.typography.labelSmall, color = SlateMutedGray)
+                        Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    ext.name,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = SlateWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Text(
+                                    "v${ext.version}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateMutedGray,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                             Text(ext.description, style = MaterialTheme.typography.labelSmall, color = SlateMutedGray, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             if (ext.capabilities.isNotEmpty()) {

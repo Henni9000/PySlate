@@ -1427,7 +1427,7 @@ private fun EditorBreadcrumbBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(24.dp)
+            .height(26.dp)
             .background(SlateBg)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1442,7 +1442,7 @@ private fun EditorBreadcrumbBar(
         ) {
             Icon(Icons.Outlined.AccountTree, contentDescription = "Symbol outline", tint = accent, modifier = Modifier.size(12.dp))
             Text(
-                text = "${tab.relativePath} · Ln ${tab.cursorLine}:${tab.cursorColumn}",
+                text = "${tab.relativePath} · Outline",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                 color = SlateMutedGray,
                 maxLines = 1,

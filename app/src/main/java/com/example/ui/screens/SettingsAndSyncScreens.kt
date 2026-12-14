@@ -118,7 +118,7 @@ private enum class SettingsTab(val label: String) {
     APPEARANCE("Appearance"),
     EDITOR("Editor"),
     TOOLBAR("Toolbar"),
-    RUNTIME_GIT("Runtime & Git"),
+    RUNTIME_GIT("Runtime"),
     UPDATES("Updates")
 }
 
@@ -224,8 +224,8 @@ fun SettingsScreen(
                 .fillMaxWidth()
                 .background(SlateSurface)
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             SettingsTab.entries.forEach { tab ->
                 val isSelected = selectedTab == tab
@@ -233,13 +233,15 @@ fun SettingsScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
                         .clickable { selectedTab = tab }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 9.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
                         text = tab.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (isSelected) SlateWhite else SlateMutedGray
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isSelected) SlateWhite else SlateMutedGray,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Spacer(Modifier.height(6.dp))
                     Box(
@@ -1138,9 +1140,10 @@ private fun TokenColorPill(
     ) {
         Box(
             modifier = Modifier
-                .size(11.dp)
+                .size(12.dp)
                 .clip(CircleShape)
                 .background(Color(parseHexColorInt(hex)))
+                .border(1.dp, SlateBorderStrong, CircleShape)
         )
         Text(label, style = MaterialTheme.typography.labelSmall, color = SlateWhite)
     }

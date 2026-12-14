@@ -9,8 +9,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 
+private fun wcagContrast(a: Color, b: Color): Float {
+    val l1 = a.luminance()
+    val l2 = b.luminance()
+    val hi = maxOf(l1, l2)
+    val lo = minOf(l1, l2)
+    return (hi + 0.05f) / (lo + 0.05f)
+}
+
 fun computeOnAccentColor(accent: Color): Color {
-    return if (accent.luminance() > 0.45f) SlateBg else SlateWhite
+    return if (wcagContrast(SlateBg, accent) >= wcagContrast(SlateWhite, accent)) SlateBg else SlateWhite
 }
 
 @Composable

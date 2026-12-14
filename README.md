@@ -12,7 +12,7 @@
 [![Android Dev APK CI](https://github.com/henni9000/pyslate/actions/workflows/android-dev-apk.yml/badge.svg?style=for-the-badge)](.github/workflows/android-dev-apk.yml)
 [![Built with Google AI Studio](https://img.shields.io/badge/Built%20with-Google%20AI%20Studio-4285F4?style=for-the-badge&logo=google&logoColor=white)](#ai-development-disclosure)
 
-[Latest Release](#latest-release) · [What's New](#whats-new) · [Core Capabilities](#core-capabilities) · [Extensions](community-extensions/CONTRIBUTING.md) · [Architecture](#architecture) · [Build & CI](#building-from-source) · [License](#license)
+[Install on Android](#easy-installation-guide) · [Screenshots](#screenshots) · [Latest Release](#latest-release) · [What's New](#whats-new) · [Core Capabilities](#core-capabilities) · [Extensions](community-extensions/CONTRIBUTING.md) · [Build & CI](#building-from-source) · [License](#license)
 
 </div>
 
@@ -39,6 +39,75 @@
 **Maintenance & Docs**
 - Add test helpers and setup for editor tests
 <!-- LATEST_RELEASE_END -->
+
+---
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/ide_workspace_tablet.png" width="760" alt="PySlate adaptive tablet workspace showing file explorer, syntax-highlighted editor, and REPL side pane" />
+  <br />
+  <sub><strong>Adaptive Tablet & Foldable Workspace</strong> — Side-by-side file tree, syntax-highlighted Sora editor, REPL console, and custom coding bar.</sub>
+</p>
+
+<table align="center">
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/ide_workspace_phone.png" width="230" alt="PySlate mobile code editor and REPL console" /><br />
+      <sub><strong>Code Editor & REPL</strong><br />Syntax highlighting, quick toolbar & console</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/bottom_pane_debugger.png" width="230" alt="PySlate visual step debugger with call stack, locals, and watch expressions" /><br />
+      <sub><strong>Visual Step Debugger</strong><br />Breakpoints, locals, call stack & watch</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/sidebar_git.png" width="230" alt="PySlate built-in Git panel with inline diff and commit history" /><br />
+      <sub><strong>Built-in Git & Diffs</strong><br />Stage, commit, pull, push & inline diffs</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/settings_appearance.png" width="230" alt="PySlate theme studio with live syntax preview and accent colors" /><br />
+      <sub><strong>Live Theme Studio</strong><br />Accent swatches, syntax presets & token colors</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/docs_snippets_dialog.png" width="230" alt="PySlate searchable Python docs and code snippets hub" /><br />
+      <sub><strong>Docs & Snippets Hub</strong><br />Offline reference with 1-tap code insert</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/pygame_window_dialog.png" width="230" alt="PySlate interactive Pygame canvas window" /><br />
+      <sub><strong>Pygame Canvas Window</strong><br />Live graphics, FPS counter & virtual gamepad</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Easy Installation Guide
+
+> **No coding tools, computer, or Android Studio required.** You can install PySlate directly on any Android phone or tablet (Android 7.0+) in about two minutes.
+
+### Step 1 — Download the App File (`.apk`)
+1. On your Android phone or tablet, tap the orange **Version** button at the top of this page (or open [**Latest GitHub Releases**](https://github.com/Henni9000/PySlate/releases/latest)).
+2. Scroll down to **Assets** *(on mobile, tap **Assets** if the list is collapsed)*.
+3. Tap the file ending in **`.apk`** (for example `pyslate-v0.6.0_a-build600.apk`) to download it.
+
+### Step 2 — Open & Allow Installation
+1. When the download finishes, tap **Open** *(or open your phone's **Files** / **My Files** app → **Downloads** and tap the `.apk` file)*.
+2. Android blocks apps outside Google Play by default. When a security popup appears:
+   - Tap **Settings** in the popup.
+   - Turn ON **"Allow from this source"**.
+   - Tap the **Back** button, then tap **Install**.
+3. If **Google Play Protect** shows a warning because the app came from GitHub instead of the Play Store, tap **More details** → **Install anyway**.
+
+### Step 3 — Start Coding
+1. Open **PySlate** from your home screen or app drawer.
+2. On the welcome screen, tap **Continue Offline (Local Workspace)** to start coding immediately — no account required *(you can also choose **Sign in with Google** anytime if you want optional cloud backup)*.
+
+### Updating PySlate Later
+PySlate checks for new versions automatically (**Settings → Updates**):
+- **Regular updates (same ending letter, e.g. `v0.6.0_a` → `v0.6.1_a`):** Tap **Update** inside the app and PySlate will download and install the new version for you.
+- **Major structure updates (new letter, e.g. `_a` → `_b`, or upgrading from `v0.5.0` or earlier):** Android prevents updating across different security/signing setups. PySlate will save the new `.apk` to your **Downloads** folder — simply back up any important files if needed, **uninstall** the old PySlate app, and tap the new `.apk` in **Downloads** to install cleanly. See [`UPDATE_NOTICE.md`](UPDATE_NOTICE.md) for details.
 
 ---
 
