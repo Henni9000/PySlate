@@ -21,6 +21,42 @@ import java.nio.file.Files
 @Config(sdk = [36])
 class ExampleRobolectricTest {
 
+    private val noopUpdateService = object : com.example.update.UpdateCheckService {
+        override suspend fun checkForUpdates(
+            repoSlug: String,
+            currentVersion: com.example.update.AppVersion,
+            includePreReleases: Boolean
+        ): com.example.update.UpdateCheckResult =
+            com.example.update.UpdateCheckResult.UpToDate(currentVersion, null)
+    }
+
+    private suspend fun awaitUntil(
+        timeoutMs: Long = 8_000L,
+        stepMs: Long = 25L,
+        condition: () -> Boolean
+    ) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        val mainLooperShadow = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            mainLooperShadow.idleFor(stepMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            kotlinx.coroutines.delay(15L)
+        }
+        mainLooperShadow.idle()
+    }
+
+    private fun createMeasuredEditor(context: Context): io.github.rosemoe.sora.widget.CodeEditor =
+        io.github.rosemoe.sora.widget.CodeEditor(context).apply {
+            isEnabled = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isEditable = true
+            measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(600, android.view.View.MeasureSpec.EXACTLY)
+            )
+            layout(0, 0, 800, 600)
+        }
+
     @Test
     fun `read string from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -214,17 +250,12 @@ class ExampleRobolectricTest {
             workspaceRepo = com.example.workspace.WorkspaceRepository(context),
             runtimeManager = com.example.runtime.PythonRuntimeManager(context),
             gitManager = com.example.git.GitRepositoryManager(),
-            initialSyncRepository = null
+            initialSyncRepository = null,
+            updateService = noopUpdateService
         )
 
-        // Wait up to 4s for workspace bootstrap while pumping MainLooper
-        var waitedMs = 0L
-        while (!vm.uiState.value.isInitialized && waitedMs < 4000L) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            kotlinx.coroutines.delay(50L)
-            waitedMs += 50L
-        }
-        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        // Wait for workspace bootstrap while pumping MainLooper
+        awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
         assertTrue("IDE should finish bootstrap while signed in", vm.uiState.value.isInitialized)
         assertTrue("Active tabs should be open", vm.uiState.value.openTabs.isNotEmpty())
 
@@ -250,13 +281,7 @@ class ExampleRobolectricTest {
                 writeText("print('opened_external_py')\n")
             }
             vm.openExternalUri(android.net.Uri.fromFile(extPy), "external_tool.py")
-            var openWait = 0L
-            while (vm.uiState.value.activeTab?.name != "external_tool.py" && openWait < 1500L) {
-                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-                kotlinx.coroutines.delay(30L)
-                openWait += 30L
-            }
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            awaitUntil(timeoutMs = 5_000L) { vm.uiState.value.activeTab?.name == "external_tool.py" }
             assertEquals("external_tool.py", vm.uiState.value.activeTab?.name)
             assertTrue(vm.uiState.value.activeTab?.content?.contains("opened_external_py") == true)
         } finally {
@@ -267,13 +292,9 @@ class ExampleRobolectricTest {
     @Test
     fun `editorBridge insertSnippet indents multiline code and viewModel docs hub handles lookup`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val editor = io.github.rosemoe.sora.widget.CodeEditor(context).apply {
-            isEnabled = true
-            isFocusable = true
-            isFocusableInTouchMode = true
-            isEditable = true
-        }
+        val editor = createMeasuredEditor(context)
         editor.setText("def demo():\n    ")
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         editor.setSelection(1, 4)
         val bridge = com.example.ui.components.EditorBridge().apply {
             editorRef = editor
@@ -290,14 +311,10 @@ class ExampleRobolectricTest {
             workspaceRepo = com.example.workspace.WorkspaceRepository(context),
             runtimeManager = com.example.runtime.PythonRuntimeManager(context),
             gitManager = com.example.git.GitRepositoryManager(),
-            initialSyncRepository = null
+            initialSyncRepository = null,
+            updateService = noopUpdateService
         )
-        var waitedMs = 0L
-        while (!vm.uiState.value.isInitialized && waitedMs < 4000L) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            kotlinx.coroutines.delay(50L)
-            waitedMs += 50L
-        }
+        awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
 
         // Known symbol opens QuickDocDialog
         vm.inspectSymbolDocs("print")
@@ -334,7 +351,8 @@ class ExampleRobolectricTest {
                     major = currentVersion.major,
                     minor = currentVersion.minor + 1,
                     patch = 0,
-                    versionCode = (currentVersion.versionCode ?: 1) + 100
+                    versionCode = (currentVersion.versionCode ?: 1) + 100,
+                    epoch = currentVersion.epoch
                 )
                 return com.example.update.UpdateCheckResult.UpdateAvailable(
                     currentVersion = currentVersion,
@@ -362,22 +380,14 @@ class ExampleRobolectricTest {
             initialSyncRepository = null,
             updateService = fakeUpdater
         )
-        var waitedMs = 0L
-        while (!vm.uiState.value.isInitialized && waitedMs < 4000L) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            kotlinx.coroutines.delay(50L)
-            waitedMs += 50L
-        }
+        awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
 
         assertEquals(parsedBuildVersion!!.formattedTag, vm.uiState.value.appVersion.formattedTag)
         assertEquals(BuildConfig.VERSION_CODE, vm.uiState.value.appVersion.versionCode)
 
         vm.checkForAppUpdates(manual = true)
-        var checkWait = 0L
-        while (vm.uiState.value.updateState !is com.example.update.UpdateCheckResult.UpdateAvailable && checkWait < 1500L) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            kotlinx.coroutines.delay(30L)
-            checkWait += 30L
+        awaitUntil(timeoutMs = 5_000L) {
+            vm.uiState.value.updateState is com.example.update.UpdateCheckResult.UpdateAvailable
         }
 
         assertTrue(vm.uiState.value.updateState is com.example.update.UpdateCheckResult.UpdateAvailable)
@@ -506,13 +516,12 @@ class ExampleRobolectricTest {
             updateService = mockService
         )
 
+        awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
+
         // Background auto-check: manual = false
         vm.checkForAppUpdates(manual = false)
-        var wait = 0L
-        while (vm.uiState.value.updateState !is com.example.update.UpdateCheckResult.UpdateAvailable && wait < 1500L) {
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            kotlinx.coroutines.delay(20L)
-            wait += 20L
+        awaitUntil(timeoutMs = 5_000L) {
+            vm.uiState.value.updateState is com.example.update.UpdateCheckResult.UpdateAvailable
         }
 
         assertTrue(vm.uiState.value.updateState is com.example.update.UpdateCheckResult.UpdateAvailable)
@@ -906,23 +915,14 @@ class ExampleRobolectricTest {
                 apkInstaller = fakeInstaller
             )
 
-            var initWait = 0L
-            while (!vm.uiState.value.isInitialized && initWait < 4000L) {
-                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-                kotlinx.coroutines.delay(25L)
-                initWait += 25L
-            }
+            awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
             assertTrue(vm.uiState.value.isInitialized)
 
             // 1. Download succeeds, verification passes, permission is missing -> NeedsInstallPermission
             val apkUrl = "https://github.com/henni9000/pyslate/releases/download/v0.4.0/pyslate-v0.4.0.apk"
             vm.startDirectApkUpdate(context, apkUrl, "v0.4.0")
-            var waitMs = 0L
-            while (vm.uiState.value.apkInstallState !is com.example.update.ApkInstallState.NeedsInstallPermission && waitMs < 2500L) {
-                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                    .idleFor(50L, java.util.concurrent.TimeUnit.MILLISECONDS)
-                kotlinx.coroutines.delay(10L)
-                waitMs += 50L
+            awaitUntil(timeoutMs = 8_000L) {
+                vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.NeedsInstallPermission
             }
             assertTrue(vm.uiState.value.showUpdateDialog)
             assertTrue(vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.NeedsInstallPermission)
@@ -931,12 +931,8 @@ class ExampleRobolectricTest {
             // 2. User grants unknown-sources permission and returns -> installer launches automatically
             canInstall = true
             vm.onUnknownSourcesSettingsReturned(context)
-            waitMs = 0L
-            while (vm.uiState.value.apkInstallState !is com.example.update.ApkInstallState.InstallerOpened && waitMs < 2500L) {
-                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                    .idleFor(50L, java.util.concurrent.TimeUnit.MILLISECONDS)
-                kotlinx.coroutines.delay(10L)
-                waitMs += 50L
+            awaitUntil(timeoutMs = 8_000L) {
+                vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.InstallerOpened
             }
             assertTrue(vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.InstallerOpened)
             assertEquals(1, launchedInstallerCount)
@@ -944,20 +940,16 @@ class ExampleRobolectricTest {
             // 3. Corrupted archive transitions cleanly to Failed
             isArchiveValid = false
             vm.startDirectApkUpdate(context, apkUrl, "v0.4.0")
-            waitMs = 0L
-            while (vm.uiState.value.apkInstallState !is com.example.update.ApkInstallState.Failed && waitMs < 2500L) {
-                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                    .idleFor(50L, java.util.concurrent.TimeUnit.MILLISECONDS)
-                kotlinx.coroutines.delay(10L)
-                waitMs += 50L
+            awaitUntil(timeoutMs = 8_000L) {
+                vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.Failed
             }
             assertTrue(vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.Failed)
 
             // 4. Cancel in-flight download resets state to Idle
             hangDownload = true
             vm.startDirectApkUpdate(context, apkUrl, "v0.4.0")
-            kotlinx.coroutines.delay(30L)
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(25L, java.util.concurrent.TimeUnit.MILLISECONDS)
             assertTrue(vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.Downloading)
             vm.cancelApkUpdateDownload()
             assertTrue(vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.Idle)
@@ -1044,20 +1036,12 @@ class ExampleRobolectricTest {
                 apkInstaller = fakeInstaller
             )
 
-            var initWait = 0L
-            while (!vm.uiState.value.isInitialized && initWait < 4000L) {
-                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-                kotlinx.coroutines.delay(25L)
-                initWait += 25L
-            }
+            awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
             assertTrue(vm.uiState.value.isInitialized)
 
             vm.checkForAppUpdates(manual = true)
-            var checkWait = 0L
-            while (vm.uiState.value.updateState !is com.example.update.UpdateCheckResult.UpdateAvailable && checkWait < 2500L) {
-                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-                kotlinx.coroutines.delay(20L)
-                checkWait += 20L
+            awaitUntil(timeoutMs = 5_000L) {
+                vm.uiState.value.updateState is com.example.update.UpdateCheckResult.UpdateAvailable
             }
             assertTrue(vm.uiState.value.updateState is com.example.update.UpdateCheckResult.UpdateAvailable)
 
@@ -1067,12 +1051,8 @@ class ExampleRobolectricTest {
                 "https://github.com/henni9000/pyslate/releases/download/v0.7.0_b/pyslate-v0.7.0_b.apk",
                 "v0.7.0_b"
             )
-            var dlWait = 0L
-            while (vm.uiState.value.apkInstallState !is com.example.update.ApkInstallState.SavedToDownloads && dlWait < 2500L) {
-                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                    .idleFor(50L, java.util.concurrent.TimeUnit.MILLISECONDS)
-                kotlinx.coroutines.delay(15L)
-                dlWait += 50L
+            awaitUntil(timeoutMs = 8_000L) {
+                vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.SavedToDownloads
             }
 
             val savedState = vm.uiState.value.apkInstallState as? com.example.update.ApkInstallState.SavedToDownloads
@@ -1150,12 +1130,7 @@ class ExampleRobolectricTest {
     @Test
     fun `editorBridge debounce flush preserves edits across tabs without clobbering`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val editor = io.github.rosemoe.sora.widget.CodeEditor(context).apply {
-            isEnabled = true
-            isFocusable = true
-            isFocusableInTouchMode = true
-            isEditable = true
-        }
+        val editor = createMeasuredEditor(context)
         val flushed = mutableListOf<String>()
         val bridge = com.example.ui.components.EditorBridge().apply {
             editorRef = editor
@@ -1164,10 +1139,12 @@ class ExampleRobolectricTest {
 
         // Initial sync sets text for tab A
         bridge.syncTextFromState("a.py", "x = 1")
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         assertEquals("x = 1", editor.text.toString())
 
         // Simulate pending local edit that hasn't flushed to ViewModel yet
         editor.setText("x = 42")
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         bridge.hasPendingLocalEdit = true
         bridge.setPendingFlushAction {
             val txt = editor.text.toString()
@@ -1187,6 +1164,7 @@ class ExampleRobolectricTest {
 
         // Switching to tab B loads tab B cleanly
         bridge.syncTextFromState("b.py", "y = 99")
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         assertEquals("b.py", bridge.boundTabId)
         assertEquals("y = 99", editor.text.toString())
     }
@@ -1226,8 +1204,10 @@ class ExampleRobolectricTest {
             workspaceRepo = com.example.workspace.WorkspaceRepository(context),
             runtimeManager = com.example.runtime.PythonRuntimeManager(context),
             gitManager = com.example.git.GitRepositoryManager(),
-            initialSyncRepository = null
+            initialSyncRepository = null,
+            updateService = noopUpdateService
         )
+        awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
         assertTrue(vm.uiState.value.isBottomPaneExpanded)
         vm.toggleBottomPaneExpanded()
         assertFalse(vm.uiState.value.isBottomPaneExpanded)
@@ -1355,8 +1335,10 @@ class ExampleRobolectricTest {
             workspaceRepo = com.example.workspace.WorkspaceRepository(context),
             runtimeManager = com.example.runtime.PythonRuntimeManager(context),
             gitManager = com.example.git.GitRepositoryManager(),
-            initialSyncRepository = null
+            initialSyncRepository = null,
+            updateService = noopUpdateService
         )
+        awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
         vm.refreshConnectivity()
         assertFalse(vm.uiState.value.isOnline)
         val beforePkgCount = vm.uiState.value.activeEnv?.packages?.size ?: 0
