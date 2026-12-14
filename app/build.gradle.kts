@@ -29,7 +29,7 @@ val resolvedUpdateRepo = (findProperty("updateRepo")?.toString()?.trim()?.takeIf
   ?: "henni9000/pyslate")
 
 android {
-  namespace = "com.example"
+  namespace = "de.henni9000"
   compileSdk = 36
 
   defaultConfig {

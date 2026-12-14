@@ -128,9 +128,9 @@ If your extension includes `SNIPPETS`, place a JSON array in `snippets.json`:
 ## Writing Python Hooks (`hooks.py`)
 
 Extensions declaring `PYTHON_HOOK` can include a `hooks.py` file. PySlate runs it inside its **on-device Kotlin Python-subset interpreter** in **sandboxed hook mode** whenever a user saves a file and your extension is enabled:
-- No Android `Context` is exposed (`android` module calls are blocked with `PermissionError`).
-- Network modules (`requests`, `urllib`, `socket`, `ssl`, `http`) are disabled.
-- Filesystem access is strictly confined to canonicalized paths inside the active local project workspace (parent traversal `..`, symlinks pointing outside the workspace, and arbitrary absolute paths are rejected; external SAF/device saves disable disk access completely).
+- **Positive module allowlist:** Only safe pure-Python modules (`re`, `json`, `math`, `cmath`, `decimal`, `fractions`, `statistics`, `string`, `textwrap`, `datetime`, `time`, `hashlib`, `base64`, `uuid`, `collections`, `itertools`, `functools`, `dataclasses`, `enum`, `contextlib`, `io`, `heapq`, `bisect`, `copy`, `pprint`, `struct`, `typing`, `abc`, `csv`, `yaml`) can be imported. Everything else (`android`, `os`, `sys`, `pathlib`, `shutil`, `glob`, `sqlite3`, `requests`, `urllib`, `socket`, `ssl`, `http`, `pygame`, `PIL`, workspace modules, etc.) is rejected with `PermissionError`.
+- **Interpreter-enforced execution timeout:** Each hook has a strict `1.5s` execution budget checked inside statements, loops, comprehensions, function calls, and `time.sleep(...)` so endless loops or deep recursion abort cleanly without stalling saves.
+- **Workspace-confined paths:** `open(...)` is strictly confined to canonicalized paths inside the active local project workspace (parent traversal `..`, symlinks pointing outside the workspace, prefix-matching sibling directories, and arbitrary absolute paths are rejected; external SAF/device saves disable disk access completely).
 
 ### `on_pre_save(file_path, content)`
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ./gradlew :app:testDebugUnitTest \
-  --tests "com.example.ui.inspect.UiSnapshotAuditTest" \
+  --tests "de.henni9000.ui.inspect.UiSnapshotAuditTest" \
   --no-configuration-cache \
   --console=plain \
   --max-workers=2

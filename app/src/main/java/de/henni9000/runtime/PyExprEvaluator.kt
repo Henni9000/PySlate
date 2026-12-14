@@ -1,0 +1,1021 @@
+package de.henni9000.runtime
+
+import kotlinx.coroutines.runBlocking
+import kotlin.math.floor
+import kotlin.math.pow
+
+/**
+ * Token-driven expression evaluator, operator engine, unpacking/target assigner,
+ * comprehension runner, f-string interpolator, and structural pattern matcher.
+ */
+internal class PyExprEvaluator(private val interp: PythonInterpreter) {
+
+    private val exprTokenCache = HashMap<String, List<PyToken>>(256)
+
+    suspend fun evalExpr(expr: String, scope: PyScope, line: Int): Any? {
+        val trimmed = expr.trim()
+        if (trimmed.isEmpty()) return null
+        val tokens = if (trimmed.length <= 512) {
+            exprTokenCache[trimmed] ?: PyLexer.tokenize(trimmed, line).also { toks ->
+                if (exprTokenCache.size >= 2048) exprTokenCache.clear()
+                exprTokenCache[trimmed] = toks
+            }
+        } else {
+            PyLexer.tokenize(trimmed, line)
+        }
+        return evalExprTokens(tokens, scope, line)
+    }
+
+    suspend fun evalExprTokens(tokens: List<PyToken>, scope: PyScope, line: Int): Any? {
+        if (tokens.isEmpty()) return null
+        return ExprParser(tokens, scope, line).parseExprOrTuple()
+    }
+
+    suspend fun evalSingleTokens(tokens: List<PyToken>, scope: PyScope, line: Int): Any? {
+        if (tokens.isEmpty()) return null
+        return ExprParser(tokens, scope, line).parseLambda()
+    }
+
+    private inner class ExprParser(
+        private val tokens: List<PyToken>,
+        private val scope: PyScope,
+        private val line: Int
+    ) {
+        private var pos = 0
+
+        private fun peek(offset: Int = 0): PyToken? = tokens.getOrNull(pos + offset)
+        private fun consume(): PyToken = tokens[pos++]
+        private fun match(text: String): Boolean {
+            if (peek()?.text == text) {
+                pos++
+                return true
+            }
+            return false
+        }
+
+        suspend fun parseExprOrTuple(): Any? {
+            val first = parseLambda()
+            if (peek()?.text == ",") {
+                val items = mutableListOf(first)
+                while (match(",")) {
+                    if (peek() == null) break
+                    items.add(parseLambda())
+                }
+                return PyTuple(items)
+            }
+            return first
+        }
+
+        suspend fun parseLambda(): Any? {
+            if (peek()?.type == PyTokenType.IDENT && peek()?.text == "lambda") {
+                consume()
+                val paramTokens = collectUntilTopLevel(listOf(":"))
+                if (!match(":")) throw PyInterpreterException("SyntaxError: expected ':' in lambda", line, "SyntaxError")
+                val params = PyParser.parseParamDefs(paramTokens)
+                val bodyTokens = mutableListOf<PyToken>()
+                var depth = 0
+                while (peek() != null) {
+                    val t = peek()!!
+                    if (depth == 0 && t.text in listOf(",", ")", "]", "}")) break
+                    if (t.text in listOf("(", "[", "{")) depth++
+                    if (t.text in listOf(")", "]", "}")) {
+                        if (depth == 0) break
+                        depth--
+                    }
+                    bodyTokens.add(consume())
+                }
+                return PyFunction("<lambda>", params, emptyList(), scope, exprBodyTokens = bodyTokens)
+            }
+            if (peek()?.type == PyTokenType.IDENT && peek(1)?.text == ":=") {
+                val targetName = consume().text
+                consume() // :=
+                val assigned = parseLambda()
+                scope.set(targetName, assigned)
+                return assigned
+            }
+            return parseTernary()
+        }
+
+        private fun skipExpressionUntil(stopWords: Set<String>) {
+            var depth = 0
+            var inLambdaParams = false
+            while (peek() != null) {
+                val t = peek()!!
+                if (depth == 0) {
+                    if (t.text == "lambda") {
+                        inLambdaParams = true
+                    } else if (t.text == ":" && inLambdaParams) {
+                        inLambdaParams = false
+                        consume()
+                        continue
+                    } else if (t.text in stopWords) {
+                        break
+                    }
+                }
+                if (t.text in listOf("(", "[", "{")) depth++
+                else if (t.text in listOf(")", "]", "}")) {
+                    if (depth == 0) break
+                    depth--
+                }
+                consume()
+            }
+        }
+
+        suspend fun parseTernary(): Any? {
+            var scanPos = pos
+            var depth = 0
+            var hasTopLevelIf = false
+            while (scanPos < tokens.size) {
+                val t = tokens[scanPos]
+                if (depth == 0) {
+                    if (t.text == "if") {
+                        hasTopLevelIf = true
+                        break
+                    }
+                    if (t.text in listOf(",", ")", "]", "}", "for", "else", ":", "=", ":=")) break
+                }
+                if (t.text in listOf("(", "[", "{")) depth++
+                else if (t.text in listOf(")", "]", "}")) {
+                    if (depth == 0) break
+                    depth--
+                }
+                scanPos++
+            }
+            if (!hasTopLevelIf) return parseOr()
+            val trueTokens = collectUntilTopLevel(listOf("if"))
+            if (!match("if")) throw PyInterpreterException("SyntaxError: expected 'if' in conditional expression", line, "SyntaxError")
+            val cond = parseOr()
+            if (!match("else")) throw PyInterpreterException("SyntaxError: expected 'else' in conditional expression", line, "SyntaxError")
+            return if (PythonStdlib.isTruthy(cond)) {
+                skipExpressionUntil(setOf(",", ")", "]", "}", "for", "=", ":=", ":"))
+                ExprParser(trueTokens, scope, line).parseOr()
+            } else {
+                parseLambda()
+            }
+        }
+
+        suspend fun parseOr(): Any? {
+            var left = parseAnd()
+            while (match("or")) {
+                if (PythonStdlib.isTruthy(left)) {
+                    skipExpressionUntil(setOf("or", "if", "else", "for", ",", ")", "]", "}", ":", "=", ":="))
+                } else {
+                    left = parseAnd()
+                }
+            }
+            return left
+        }
+
+        suspend fun parseAnd(): Any? {
+            var left = parseNot()
+            while (match("and")) {
+                if (!PythonStdlib.isTruthy(left)) {
+                    skipExpressionUntil(setOf("and", "or", "if", "else", "for", ",", ")", "]", "}", ":", "=", ":="))
+                } else {
+                    left = parseNot()
+                }
+            }
+            return left
+        }
+
+        suspend fun parseNot(): Any? {
+            if (match("not")) return !PythonStdlib.isTruthy(parseNot())
+            return parseComparison()
+        }
+
+        suspend fun parseComparison(): Any? {
+            var left = parseBitOr()
+            val compOps = setOf("==", "!=", "<", "<=", ">", ">=", "in", "is")
+            var hasChain = false
+            var chainResult = true
+            while (true) {
+                val op = peek()?.text
+                if (op in compOps) {
+                    consume()
+                    val negated = op == "is" && match("not")
+                    val right = parseBitOr()
+                    val stepRes = when (op) {
+                        "==" -> pyEquals(left, right)
+                        "!=" -> !pyEquals(left, right)
+                        "<" -> PythonStdlib.compareValues(left, right) < 0
+                        "<=" -> PythonStdlib.compareValues(left, right) <= 0
+                        ">" -> PythonStdlib.compareValues(left, right) > 0
+                        ">=" -> PythonStdlib.compareValues(left, right) >= 0
+                        "in" -> PythonStdlib.containsValue(right, left)
+                        "is" -> {
+                            val eq = left === right || (left == null && right == null) ||
+                                (left is Boolean && left == right) ||
+                                (left is Long && right is Long && left == right)
+                            if (negated) !eq else eq
+                        }
+                        else -> false
+                    }
+                    hasChain = true
+                    chainResult = chainResult && stepRes
+                    left = right
+                } else if (op == "not" && peek(1)?.text == "in") {
+                    consume(); consume()
+                    val right = parseBitOr()
+                    hasChain = true
+                    chainResult = chainResult && !PythonStdlib.containsValue(right, left)
+                    left = right
+                } else break
+            }
+            return if (hasChain) chainResult else left
+        }
+
+        suspend fun parseBitOr(): Any? {
+            var left = parseBitXor()
+            while (match("|")) {
+                val right = parseBitXor()
+                left = if (left is PySet && right is PySet) PySet(LinkedHashSet(left.items + right.items))
+                else PythonStdlib.toLong(left) or PythonStdlib.toLong(right)
+            }
+            return left
+        }
+
+        suspend fun parseBitXor(): Any? {
+            var left = parseBitAnd()
+            while (match("^")) {
+                val right = parseBitAnd()
+                left = PythonStdlib.toLong(left) xor PythonStdlib.toLong(right)
+            }
+            return left
+        }
+
+        suspend fun parseBitAnd(): Any? {
+            var left = parseShift()
+            while (match("&")) {
+                val right = parseShift()
+                left = if (left is PySet && right is PySet) PySet(LinkedHashSet(left.items.filter { it in right.items }))
+                else PythonStdlib.toLong(left) and PythonStdlib.toLong(right)
+            }
+            return left
+        }
+
+        suspend fun parseShift(): Any? {
+            var left = parseAddSub()
+            while (peek()?.text == "<<" || peek()?.text == ">>") {
+                val op = consume().text
+                val right = PythonStdlib.toLong(parseAddSub()).toInt()
+                left = if (op == "<<") PythonStdlib.toLong(left) shl right else PythonStdlib.toLong(left) shr right
+            }
+            return left
+        }
+
+        suspend fun parseAddSub(): Any? {
+            var left = parseMulDiv()
+            while (peek()?.text == "+" || peek()?.text == "-") {
+                val op = consume().text
+                val right = parseMulDiv()
+                left = applyBinary(op, left, right, line)
+            }
+            return left
+        }
+
+        suspend fun parseMulDiv(): Any? {
+            var left = parseUnary()
+            while (peek()?.text in listOf("*", "/", "//", "%")) {
+                val op = consume().text
+                val right = parseUnary()
+                left = applyBinary(op, left, right, line)
+            }
+            return left
+        }
+
+        suspend fun parseUnary(): Any? {
+            return when {
+                match("-") -> {
+                    val v = parseUnary()
+                    when (v) {
+                        is Long -> -v
+                        is Int -> -v.toLong()
+                        is Number -> -v.toDouble()
+                        is Boolean -> if (v) -1L else 0L
+                        is PyInstance -> {
+                            val negFn = v.fields["__neg__"] ?: interp.lookupClassMember(v.pyClass, "__neg__")
+                            when (negFn) {
+                                is PyFunction -> interp.callCallable(PyBoundMethod(v, negFn), emptyList(), emptyMap(), line)
+                                is PyBuiltin -> negFn.invoke(if (negFn.isStatic) emptyList() else listOf(v), emptyMap())
+                                else -> throw PyInterpreterException("TypeError: bad operand type for unary -: '${v.pyClass.name}'", line, "TypeError")
+                            }
+                        }
+                        else -> throw PyInterpreterException("TypeError: bad operand type for unary -: '${PythonStdlib.pyTypeName(v)}'", line, "TypeError")
+                    }
+                }
+                match("+") -> {
+                    val v = parseUnary()
+                    if (v is PyInstance) {
+                        val posFn = v.fields["__pos__"] ?: interp.lookupClassMember(v.pyClass, "__pos__")
+                        when (posFn) {
+                            is PyFunction -> interp.callCallable(PyBoundMethod(v, posFn), emptyList(), emptyMap(), line)
+                            is PyBuiltin -> posFn.invoke(if (posFn.isStatic) emptyList() else listOf(v), emptyMap())
+                            else -> v
+                        }
+                    } else v
+                }
+                match("~") -> PythonStdlib.toLong(parseUnary()).inv()
+                else -> parsePower()
+            }
+        }
+
+        suspend fun parsePower(): Any? {
+            val base = parsePostfix()
+            if (match("**")) {
+                val exp = parseUnary()
+                return applyBinary("**", base, exp, line)
+            }
+            return base
+        }
+
+        suspend fun parsePostfix(): Any? {
+            var cur = parsePrimary()
+            while (true) {
+                when {
+                    match(".") -> {
+                        val attrTok = peek() ?: throw PyInterpreterException("SyntaxError: expected attribute name", line, "SyntaxError")
+                        consume()
+                        cur = interp.resolveAttr(cur, attrTok.text, line)
+                    }
+                    match("(") -> {
+                        val posArgs = mutableListOf<Any?>()
+                        val kwArgs = linkedMapOf<String, Any?>()
+                        while (peek() != null && peek()?.text != ")") {
+                            if (match("**")) {
+                                val mapVal = parseLambda()
+                                if (mapVal is Map<*, *>) mapVal.forEach { (k, v) -> kwArgs[k.toString()] = v }
+                            } else if (match("*")) {
+                                posArgs.addAll(PythonStdlib.toIterable(parseLambda(), line, interp))
+                            } else if (peek()?.type == PyTokenType.IDENT && peek(1)?.text == "=") {
+                                val k = consume().text
+                                consume()
+                                kwArgs[k] = parseLambda()
+                            } else {
+                                if (posArgs.isEmpty() && kwArgs.isEmpty()) {
+                                    val saveArgPos = pos
+                                    val genExprTokens = collectUntilTopLevel(listOf("for", ",", ")"))
+                                    if (peek()?.text == "for") {
+                                        val genItems = evalComprehension(listOf(genExprTokens), scope, line, closing = ")")
+                                        posArgs.add(PyGenerator(genItems.toList()))
+                                        break
+                                    }
+                                    pos = saveArgPos
+                                }
+                                posArgs.add(parseLambda())
+                            }
+                            if (!match(",")) break
+                        }
+                        if (!match(")")) throw PyInterpreterException("SyntaxError: expected ')'", line, "SyntaxError")
+                        cur = interp.callCallable(cur, posArgs, kwArgs, line)
+                    }
+                    match("[") -> {
+                        val firstExpr = if (peek()?.text == ":") null else parseLambda()
+                        if (match(":")) {
+                            val secondExpr = if (peek()?.text == "]" || peek()?.text == ":") null else parseLambda()
+                            val stepExpr = if (match(":")) {
+                                if (peek()?.text == "]") null else parseLambda()
+                            } else null
+                            if (!match("]")) throw PyInterpreterException("SyntaxError: expected ']'", line, "SyntaxError")
+                            cur = sliceValue(cur, firstExpr, secondExpr, stepExpr, line)
+                        } else {
+                            if (!match("]")) throw PyInterpreterException("SyntaxError: expected ']'", line, "SyntaxError")
+                            cur = indexValue(cur, firstExpr, line)
+                        }
+                    }
+                    else -> break
+                }
+            }
+            return cur
+        }
+
+        suspend fun parsePrimary(): Any? {
+            val tok = peek() ?: throw PyInterpreterException("SyntaxError: unexpected end of expression", line, "SyntaxError")
+            return when (tok.type) {
+                PyTokenType.NUMBER -> {
+                    consume()
+                    parseNumberLiteral(tok.text)
+                }
+                PyTokenType.STRING -> {
+                    consume()
+                    var s = tok.text
+                    while (peek()?.type == PyTokenType.STRING || peek()?.type == PyTokenType.FSTRING) {
+                        val next = consume()
+                        s += if (next.type == PyTokenType.FSTRING) interpolateFString(next.text, scope, line) else next.text
+                    }
+                    s
+                }
+                PyTokenType.FSTRING -> {
+                    consume()
+                    var s = interpolateFString(tok.text, scope, line)
+                    while (peek()?.type == PyTokenType.STRING || peek()?.type == PyTokenType.FSTRING) {
+                        val next = consume()
+                        s += if (next.type == PyTokenType.FSTRING) interpolateFString(next.text, scope, line) else next.text
+                    }
+                    s
+                }
+                PyTokenType.IDENT -> {
+                    consume()
+                    when (tok.text) {
+                        "True" -> true
+                        "False" -> false
+                        "None" -> null
+                        else -> if (scope.contains(tok.text)) scope.get(tok.text)
+                        else throw PyInterpreterException("NameError: name '${tok.text}' is not defined", line, "NameError")
+                    }
+                }
+                PyTokenType.SYMBOL -> when (tok.text) {
+                    "(" -> {
+                        consume()
+                        if (match(")")) return PyTuple(emptyList())
+                        val savePos = pos
+                        val firstTokens = collectUntilTopLevel(listOf("for", ",", ")"))
+                        if (peek()?.text == "for") {
+                            val out = evalComprehension(listOf(firstTokens), scope, line, closing = ")")
+                            match(")")
+                            return PyGenerator(out.toList())
+                        }
+                        pos = savePos
+                        val first = parseLambda()
+                        if (match(",")) {
+                            val tuple = mutableListOf(first)
+                            while (peek() != null && peek()?.text != ")") {
+                                tuple.add(parseLambda())
+                                if (!match(",")) break
+                            }
+                            if (!match(")")) throw PyInterpreterException("SyntaxError: expected ')'", line, "SyntaxError")
+                            PyTuple(tuple)
+                        } else {
+                            if (!match(")")) throw PyInterpreterException("SyntaxError: expected ')'", line, "SyntaxError")
+                            first
+                        }
+                    }
+                    "[" -> {
+                        consume()
+                        if (match("]")) return mutableListOf<Any?>()
+                        val savePos = pos
+                        val firstExprTokens = collectUntilTopLevel(listOf("for", ",", "]"))
+                        if (peek()?.text == "for") {
+                            val out = evalComprehension(listOf(firstExprTokens), scope, line, closing = "]")
+                            match("]")
+                            return out
+                        }
+                        pos = savePos
+                        val list = mutableListOf<Any?>()
+                        while (peek() != null && peek()?.text != "]") {
+                            if (match("*")) list.addAll(PythonStdlib.toIterable(parseLambda(), line, interp))
+                            else list.add(parseLambda())
+                            if (!match(",")) break
+                        }
+                        if (!match("]")) throw PyInterpreterException("SyntaxError: expected ']'", line, "SyntaxError")
+                        list
+                    }
+                    "{" -> {
+                        consume()
+                        if (match("}")) return linkedMapOf<Any?, Any?>()
+                        val savePos = pos
+                        val keyOrElemTokens = collectUntilTopLevel(listOf(":", "for", ",", "}"))
+                        when (peek()?.text) {
+                            ":" -> {
+                                consume()
+                                val valTokens = collectUntilTopLevel(listOf("for", ",", "}"))
+                                if (peek()?.text == "for") {
+                                    val pairs = evalComprehension(listOf(keyOrElemTokens, valTokens), scope, line, closing = "}")
+                                    match("}")
+                                    val map = linkedMapOf<Any?, Any?>()
+                                    for (p in pairs) {
+                                        @Suppress("UNCHECKED_CAST")
+                                        val row = p as List<Any?>
+                                        map[row[0]] = row[1]
+                                    }
+                                    return map
+                                }
+                                pos = savePos
+                                val map = linkedMapOf<Any?, Any?>()
+                                while (peek() != null && peek()?.text != "}") {
+                                    if (match("**")) {
+                                        val merged = parseLambda()
+                                        if (merged is Map<*, *>) merged.forEach { (k, v) -> map[k] = v }
+                                    } else {
+                                        val k = parseLambda()
+                                        if (!match(":")) throw PyInterpreterException("SyntaxError: expected ':' in dict literal", line, "SyntaxError")
+                                        map[k] = parseLambda()
+                                    }
+                                    if (!match(",")) break
+                                }
+                                if (!match("}")) throw PyInterpreterException("SyntaxError: expected '}'", line, "SyntaxError")
+                                map
+                            }
+                            "for" -> {
+                                val items = evalComprehension(listOf(keyOrElemTokens), scope, line, closing = "}")
+                                match("}")
+                                PySet(LinkedHashSet(items))
+                            }
+                            else -> {
+                                pos = savePos
+                                val set = PySet()
+                                while (peek() != null && peek()?.text != "}") {
+                                    if (match("*")) set.items.addAll(PythonStdlib.toIterable(parseLambda(), line, interp))
+                                    else set.items.add(parseLambda())
+                                    if (!match(",")) break
+                                }
+                                if (!match("}")) throw PyInterpreterException("SyntaxError: expected '}'", line, "SyntaxError")
+                                set
+                            }
+                        }
+                    }
+                    else -> throw PyInterpreterException("SyntaxError: unexpected token '${tok.text}'", line, "SyntaxError")
+                }
+            }
+        }
+
+        private suspend fun evalComprehension(
+            exprParts: List<List<PyToken>>,
+            outerScope: PyScope,
+            line: Int,
+            closing: String
+        ): MutableList<Any?> {
+            data class CompClause(val target: PyTarget, val iterTokens: List<PyToken>, val condTokens: List<PyToken>?)
+            val clauses = mutableListOf<CompClause>()
+            while (match("for")) {
+                val targetToks = collectUntilTopLevel(listOf("in"))
+                if (!match("in")) throw PyInterpreterException("SyntaxError: expected 'in' in comprehension", line, "SyntaxError")
+                val iterToks = collectUntilTopLevel(listOf("if", "for", closing))
+                val condToks = if (match("if")) collectUntilTopLevel(listOf("for", closing)) else null
+                clauses.add(CompClause(PyParser.parseTarget(targetToks, line), iterToks, condToks))
+            }
+
+            val results = mutableListOf<Any?>()
+            suspend fun runClause(idx: Int, curScope: PyScope) {
+                if (idx >= clauses.size) {
+                    if (exprParts.size == 1) {
+                        results.add(ExprParser(exprParts[0], curScope, line).parseLambda())
+                    } else {
+                        results.add(exprParts.map { ExprParser(it, curScope, line).parseLambda() })
+                    }
+                    return
+                }
+                val c = clauses[idx]
+                val iterVal = PythonStdlib.toIterable(ExprParser(c.iterTokens, curScope, line).parseTernary(), line, interp)
+                for (item in iterVal) {
+                    interp.checkExecutionLimits(line)
+                    val stepScope = PyScope(parent = curScope)
+                    assignTargetLocal(c.target, item, stepScope, line)
+                    val keep = if (c.condTokens != null) {
+                        PythonStdlib.isTruthy(ExprParser(c.condTokens, stepScope, line).parseTernary())
+                    } else true
+                    if (keep) runClause(idx + 1, stepScope)
+                }
+            }
+            runClause(0, outerScope)
+            return results
+        }
+
+        private fun collectUntilTopLevel(stopWords: List<String>): List<PyToken> {
+            val collected = mutableListOf<PyToken>()
+            var depth = 0
+            while (peek() != null) {
+                val t = peek()!!
+                if (depth == 0 && t.text in stopWords) break
+                if (t.text in listOf("(", "[", "{")) depth++
+                if (t.text in listOf(")", "]", "}")) {
+                    if (depth == 0) break
+                    depth--
+                }
+                collected.add(consume())
+            }
+            return collected
+        }
+    }
+
+    suspend fun evalTargetCurrentValue(target: PyTarget, scope: PyScope, line: Int): Any? {
+        return when (target) {
+            is PyTarget.Name -> if (scope.contains(target.name)) scope.get(target.name)
+            else throw PyInterpreterException("NameError: name '${target.name}' is not defined", line, "NameError")
+            is PyTarget.Attr -> interp.resolveAttr(evalExprTokens(target.objTokens, scope, line), target.attr, line)
+            is PyTarget.Subscript -> indexValue(
+                evalExprTokens(target.objTokens, scope, line),
+                evalExprTokens(target.keyTokens, scope, line),
+                line
+            )
+            else -> throw PyInterpreterException("SyntaxError: invalid target for augmented assignment", line, "SyntaxError")
+        }
+    }
+
+    suspend fun assignTarget(target: PyTarget, value: Any?, scope: PyScope, line: Int) {
+        when (target) {
+            is PyTarget.Name -> if (target.name != "_") scope.set(target.name, value)
+            is PyTarget.Attr -> {
+                val obj = evalExprTokens(target.objTokens, scope, line)
+                interp.assignAttr(obj, target.attr, value, line)
+            }
+            is PyTarget.Subscript -> {
+                val container = evalExprTokens(target.objTokens, scope, line)
+                val key = evalExprTokens(target.keyTokens, scope, line)
+                when (container) {
+                    is MutableMap<*, *> -> {
+                        @Suppress("UNCHECKED_CAST")
+                        (container as MutableMap<Any?, Any?>)[key] = value
+                    }
+                    is MutableList<*> -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val list = container as MutableList<Any?>
+                        var idx = PythonStdlib.toLong(key).toInt()
+                        if (idx < 0) idx += list.size
+                        if (idx in list.indices) list[idx] = value
+                        else throw PyInterpreterException("IndexError: list assignment index out of range", line, "IndexError")
+                    }
+                    is PyInstance -> {
+                        val setItemFn = container.fields["__setitem__"] ?: interp.lookupClassMember(container.pyClass, "__setitem__")
+                        when (setItemFn) {
+                            is PyFunction -> interp.callCallable(PyBoundMethod(container, setItemFn), listOf(key, value), emptyMap(), line)
+                            is PyBuiltin -> interp.callCallable(PyBoundBuiltin(container, setItemFn), listOf(key, value), emptyMap(), line)
+                            else -> throw PyInterpreterException("TypeError: '${container.pyClass.name}' object does not support item assignment", line, "TypeError")
+                        }
+                    }
+                    else -> throw PyInterpreterException("TypeError: '${PythonStdlib.pyTypeName(container)}' object does not support item assignment", line, "TypeError")
+                }
+            }
+            is PyTarget.Tuple -> {
+                val items = PythonStdlib.toIterable(value, line, interp).toList()
+                val starIdx = target.items.indexOfFirst { it is PyTarget.Starred }
+                if (starIdx == -1) {
+                    target.items.forEachIndexed { idx, part ->
+                        val v = items.getOrElse(idx) {
+                            throw PyInterpreterException("ValueError: not enough values to unpack", line, "ValueError")
+                        }
+                        assignTarget(part, v, scope, line)
+                    }
+                } else {
+                    val beforeCount = starIdx
+                    val afterCount = target.items.size - 1 - starIdx
+                    for (k in 0 until beforeCount) assignTarget(target.items[k], items.getOrNull(k), scope, line)
+                    val starEnd = (items.size - afterCount).coerceAtLeast(beforeCount)
+                    val starred = target.items[starIdx] as PyTarget.Starred
+                    assignTarget(starred.inner, items.subList(beforeCount, starEnd).toMutableList(), scope, line)
+                    for (k in 0 until afterCount) assignTarget(target.items[starIdx + 1 + k], items.getOrNull(starEnd + k), scope, line)
+                }
+            }
+            is PyTarget.Starred -> assignTarget(target.inner, value, scope, line)
+        }
+    }
+
+    private fun assignTargetLocal(target: PyTarget, value: Any?, scope: PyScope, line: Int) {
+        when (target) {
+            is PyTarget.Name -> scope.setLocal(target.name, value)
+            is PyTarget.Tuple -> {
+                val items = PythonStdlib.toIterable(value, line, interp).toList()
+                target.items.forEachIndexed { idx, part -> assignTargetLocal(part, items.getOrNull(idx), scope, line) }
+            }
+            else -> runBlocking { assignTarget(target, value, scope, line) }
+        }
+    }
+
+    suspend fun deleteTarget(target: PyTarget, scope: PyScope, line: Int) {
+        when (target) {
+            is PyTarget.Name -> scope.remove(target.name)
+            is PyTarget.Subscript -> {
+                val container = evalExprTokens(target.objTokens, scope, line)
+                val key = evalExprTokens(target.keyTokens, scope, line)
+                if (container is MutableMap<*, *>) container.remove(key)
+                else if (container is MutableList<*>) {
+                    var idx = PythonStdlib.toLong(key).toInt()
+                    if (idx < 0) idx += container.size
+                    if (idx in container.indices) container.removeAt(idx)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    suspend fun matchPattern(
+        pattern: PyPattern,
+        subject: Any?,
+        bindings: MutableMap<String, Any?>,
+        scope: PyScope,
+        line: Int
+    ): Boolean {
+        return when (pattern) {
+            PyPattern.Wildcard -> true
+            is PyPattern.Capture -> {
+                bindings[pattern.name] = subject
+                true
+            }
+            is PyPattern.As -> {
+                if (!matchPattern(pattern.inner, subject, bindings, scope, line)) return false
+                if (pattern.alias != "_") bindings[pattern.alias] = subject
+                true
+            }
+            is PyPattern.Or -> {
+                for (variant in pattern.variants) {
+                    val sub = linkedMapOf<String, Any?>()
+                    if (matchPattern(variant, subject, sub, scope, line)) {
+                        bindings.putAll(sub)
+                        return true
+                    }
+                }
+                false
+            }
+            is PyPattern.Sequence -> {
+                if (subject !is List<*>) return false
+                val pats = pattern.elements
+                if (pattern.starIndex == -1) {
+                    if (subject.size != pats.size) return false
+                    pats.indices.all { idx -> matchPattern(pats[idx], subject[idx], bindings, scope, line) }
+                } else {
+                    val before = pattern.starIndex
+                    val after = pats.size - 1 - before
+                    if (subject.size < before + after) return false
+                    for (k in 0 until before) {
+                        if (!matchPattern(pats[k], subject[k], bindings, scope, line)) return false
+                    }
+                    val starEnd = subject.size - after
+                    val sName = pattern.starName
+                    if (!sName.isNullOrEmpty() && sName != "_") {
+                        bindings[sName] = subject.subList(before, starEnd).toMutableList()
+                    }
+                    for (k in 0 until after) {
+                        if (!matchPattern(pats[before + 1 + k], subject[starEnd + k], bindings, scope, line)) return false
+                    }
+                    true
+                }
+            }
+            is PyPattern.Mapping -> {
+                if (subject !is Map<*, *>) return false
+                for ((kToks, vPat) in pattern.entries) {
+                    val key = evalExprTokens(kToks, scope, line)
+                    if (!subject.containsKey(key)) return false
+                    if (!matchPattern(vPat, subject[key], bindings, scope, line)) return false
+                }
+                true
+            }
+            is PyPattern.Literal -> {
+                val lit = runCatching { evalExprTokens(pattern.exprTokens, scope, line) }.getOrNull()
+                pyEquals(subject, lit)
+            }
+        }
+    }
+
+    fun applyBinary(op: String, left: Any?, right: Any?, line: Int): Any? {
+        if (op == "+" && left is String && right is String) return left + right
+        if (op == "+" && left is PyTuple && right is PyTuple) return PyTuple(left.items + right.items)
+        if (op == "+" && left is List<*> && right is List<*>) return (left + right).toMutableList()
+        if (op == "*" && left is String && right is Number) return left.repeat(right.toInt().coerceIn(0, 50_000))
+        if (op == "*" && left is Number && right is String) return right.repeat(left.toInt().coerceIn(0, 50_000))
+        if (op == "*" && left is PyTuple && right is Number) {
+            val out = mutableListOf<Any?>()
+            repeat(right.toInt().coerceIn(0, 50_000)) { out.addAll(left.items) }
+            return PyTuple(out)
+        }
+        if (op == "*" && left is List<*> && right is Number) {
+            val out = mutableListOf<Any?>()
+            repeat(right.toInt().coerceIn(0, 50_000)) { out.addAll(left) }
+            return out
+        }
+        if (op == "/" && left is PyInstance && left.pyClass.name == "Path") {
+            val joinFn = left.fields["joinpath"] as? PyBuiltin
+            if (joinFn != null) return runBlocking { joinFn.invoke(listOf(right?.toString() ?: ""), emptyMap()) }
+        }
+        if (left is PyInstance) {
+            val dunderName = when (op) {
+                "+" -> "__add__"; "-" -> "__sub__"; "*" -> "__mul__"
+                "/" -> "__truediv__"; "//" -> "__floordiv__"; "%" -> "__mod__"; "**" -> "__pow__"
+                else -> null
+            }
+            if (dunderName != null) {
+                val instFn = left.fields[dunderName]
+                val clsFn = interp.lookupClassMember(left.pyClass, dunderName)
+                when {
+                    instFn is PyFunction -> return runBlocking { interp.callCallable(PyBoundMethod(left, instFn), listOf(right), emptyMap(), line) }
+                    instFn is PyBuiltin -> return runBlocking { instFn.invoke(listOf(right), emptyMap()) }
+                    clsFn is PyFunction -> return runBlocking { interp.callCallable(PyBoundMethod(left, clsFn), listOf(right), emptyMap(), line) }
+                    clsFn is PyBuiltin -> return runBlocking { clsFn.invoke(if (clsFn.isStatic) listOf(right) else listOf(left, right), emptyMap()) }
+                }
+            }
+        }
+        if (right is PyInstance) {
+            val rdunder = when (op) {
+                "+" -> "__radd__"; "-" -> "__rsub__"; "*" -> "__rmul__"
+                "/" -> "__rtruediv__"; "//" -> "__rfloordiv__"; "%" -> "__rmod__"
+                else -> null
+            }
+            if (rdunder != null) {
+                val instFn = right.fields[rdunder]
+                val clsFn = interp.lookupClassMember(right.pyClass, rdunder)
+                when {
+                    instFn is PyFunction -> return runBlocking { interp.callCallable(PyBoundMethod(right, instFn), listOf(left), emptyMap(), line) }
+                    instFn is PyBuiltin -> return runBlocking { instFn.invoke(listOf(left), emptyMap()) }
+                    clsFn is PyFunction -> return runBlocking { interp.callCallable(PyBoundMethod(right, clsFn), listOf(left), emptyMap(), line) }
+                    clsFn is PyBuiltin -> return runBlocking { clsFn.invoke(if (clsFn.isStatic) listOf(left) else listOf(right, left), emptyMap()) }
+                }
+            }
+        }
+        if (op == "-" && left is PySet && right is PySet) {
+            return PySet(LinkedHashSet(left.items.filterNot { it in right.items }))
+        }
+        val aDouble = left is Double || left is Float || right is Double || right is Float || op == "/"
+        return if (aDouble) {
+            val a = PythonStdlib.toDouble(left)
+            val b = PythonStdlib.toDouble(right)
+            when (op) {
+                "+" -> a + b
+                "-" -> a - b
+                "*" -> a * b
+                "/" -> if (b == 0.0) throw PyInterpreterException("ZeroDivisionError: float division by zero", line, "ZeroDivisionError") else a / b
+                "//" -> if (b == 0.0) throw PyInterpreterException("ZeroDivisionError: float floor division by zero", line, "ZeroDivisionError") else floor(a / b)
+                "%" -> if (b == 0.0) throw PyInterpreterException("ZeroDivisionError: float modulo", line, "ZeroDivisionError") else ((a % b) + b) % b
+                "**" -> a.pow(b)
+                else -> 0.0
+            }
+        } else {
+            val a = PythonStdlib.toLong(left)
+            val b = PythonStdlib.toLong(right)
+            when (op) {
+                "+" -> a + b
+                "-" -> a - b
+                "*" -> a * b
+                "//" -> if (b == 0L) throw PyInterpreterException("ZeroDivisionError: integer division or modulo by zero", line, "ZeroDivisionError") else Math.floorDiv(a, b)
+                "%" -> if (b == 0L) throw PyInterpreterException("ZeroDivisionError: integer division or modulo by zero", line, "ZeroDivisionError") else Math.floorMod(a, b)
+                "**" -> if (b < 0L) a.toDouble().pow(b.toDouble()) else a.toDouble().pow(b.toDouble()).toLong()
+                else -> 0L
+            }
+        }
+    }
+
+    private suspend fun interpolateFString(raw: String, scope: PyScope, line: Int): String {
+        val sb = StringBuilder()
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '{') {
+                if (i + 1 < raw.length && raw[i + 1] == '{') {
+                    sb.append('{'); i += 2; continue
+                }
+                val end = findMatchingClosingBrace(raw, i)
+                if (end == -1) {
+                    sb.append(raw.substring(i))
+                    break
+                }
+                val inner = raw.substring(i + 1, end)
+                val colonIdx = if (inner.trimStart().startsWith("lambda ")) -1 else findTopLevelCharColon(inner)
+                val rawExprPart = if (colonIdx != -1) inner.substring(0, colonIdx) else inner
+                val specPart = if (colonIdx != -1) inner.substring(colonIdx + 1) else null
+
+                if (specPart == null && rawExprPart.endsWith("=") &&
+                    !rawExprPart.endsWith("==") && !rawExprPart.endsWith("!=") &&
+                    !rawExprPart.endsWith("<=") && !rawExprPart.endsWith(">=")
+                ) {
+                    val expr = rawExprPart.dropLast(1)
+                    val valResult = evalExpr(expr, scope, line)
+                    sb.append(expr).append('=').append(PythonStdlib.formatPyRepr(valResult))
+                } else {
+                    val valResult = evalExpr(rawExprPart, scope, line)
+                    val formatted = if (specPart != null) PythonStdlib.formatSpec(valResult, specPart) else interp.formatPyStrAsync(valResult, line)
+                    sb.append(formatted)
+                }
+                i = end + 1
+            } else if (ch == '}' && i + 1 < raw.length && raw[i + 1] == '}') {
+                sb.append('}'); i += 2
+            } else {
+                sb.append(ch); i++
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun findMatchingClosingBrace(raw: String, openIdx: Int): Int {
+        var depth = 0; var inS = false; var inD = false; var i = openIdx
+        while (i < raw.length) {
+            val c = raw[i]
+            if ((inS || inD) && c == '\\') { i += 2; continue }
+            if (c == '\'' && !inD) inS = !inS
+            else if (c == '"' && !inS) inD = !inD
+            else if (!inS && !inD) {
+                if (c == '{') depth++
+                else if (c == '}') {
+                    depth--
+                    if (depth == 0) return i
+                }
+            }
+            i++
+        }
+        return -1
+    }
+
+    private fun findTopLevelCharColon(line: String): Int {
+        var depth = 0; var inS = false; var inD = false; var i = 0
+        while (i < line.length) {
+            val c = line[i]
+            if ((inS || inD) && c == '\\') { i += 2; continue }
+            if (c == '\'' && !inD) inS = !inS
+            else if (c == '"' && !inS) inD = !inD
+            else if (!inS && !inD) {
+                when (c) {
+                    '(', '[', '{' -> depth++
+                    ')', ']', '}' -> depth--
+                    ':' -> if (depth == 0 && line.getOrNull(i + 1) != '=') return i
+                }
+            }
+            i++
+        }
+        return -1
+    }
+
+    private fun indexValue(container: Any?, key: Any?, line: Int): Any? {
+        return when (container) {
+            is List<*> -> {
+                var idx = PythonStdlib.toLong(key).toInt()
+                if (idx < 0) idx += container.size
+                container.getOrElse(idx) { throw PyInterpreterException("IndexError: list index out of range", line, "IndexError") }
+            }
+            is String -> {
+                var idx = PythonStdlib.toLong(key).toInt()
+                if (idx < 0) idx += container.length
+                container.getOrNull(idx)?.toString() ?: throw PyInterpreterException("IndexError: string index out of range", line, "IndexError")
+            }
+            is Map<*, *> -> {
+                if (!container.containsKey(key)) throw PyInterpreterException("KeyError: $key", line, "KeyError")
+                container[key]
+            }
+            is PyInstance -> {
+                val instFn = container.fields["__getitem__"]
+                val clsFn = interp.lookupClassMember(container.pyClass, "__getitem__")
+                when {
+                    instFn is PyFunction -> runBlocking { interp.callCallable(PyBoundMethod(container, instFn), listOf(key), emptyMap(), line) }
+                    instFn is PyBuiltin -> runBlocking { instFn.invoke(listOf(key), emptyMap()) }
+                    clsFn is PyFunction -> runBlocking { interp.callCallable(PyBoundMethod(container, clsFn), listOf(key), emptyMap(), line) }
+                    clsFn is PyBuiltin -> runBlocking { clsFn.invoke(if (clsFn.isStatic) listOf(key) else listOf(container, key), emptyMap()) }
+                    else -> throw PyInterpreterException("TypeError: '${container.pyClass.name}' object is not subscriptable", line, "TypeError")
+                }
+            }
+            else -> throw PyInterpreterException("TypeError: '${PythonStdlib.pyTypeName(container)}' object is not subscriptable", line, "TypeError")
+        }
+    }
+
+    private fun sliceValue(container: Any?, startVal: Any?, stopVal: Any?, stepVal: Any?, line: Int): Any? {
+        val step = (stepVal as? Number)?.toInt() ?: 1
+        if (step == 0) throw PyInterpreterException("ValueError: slice step cannot be zero", line, "ValueError")
+        return when (container) {
+            is List<*> -> {
+                val out = sliceIndices(container.size, startVal, stopVal, step).map { container[it] }
+                if (container is PyTuple) PyTuple(out) else out.toMutableList()
+            }
+            is String -> sliceIndices(container.length, startVal, stopVal, step).map { container[it] }.joinToString("")
+            else -> container
+        }
+    }
+
+    private fun sliceIndices(len: Int, startVal: Any?, stopVal: Any?, step: Int): List<Int> {
+        val out = mutableListOf<Int>()
+        if (step > 0) {
+            val s = (startVal as? Number)?.toInt()?.let { if (it < 0) (len + it).coerceAtLeast(0) else it } ?: 0
+            val e = (stopVal as? Number)?.toInt()?.let { if (it < 0) (len + it).coerceAtLeast(0) else it } ?: len
+            var i = s.coerceIn(0, len)
+            val bound = e.coerceIn(0, len)
+            while (i < bound) { out.add(i); i += step }
+        } else {
+            val s = (startVal as? Number)?.toInt()?.let { if (it < 0) len + it else it.coerceAtMost(len - 1) } ?: (len - 1)
+            val e = (stopVal as? Number)?.toInt()?.let { if (it < 0) len + it else it } ?: -1
+            var i = s.coerceAtMost(len - 1)
+            while (i > e && i >= 0) { out.add(i); i += step }
+        }
+        return out
+    }
+
+    private fun pyEquals(left: Any?, right: Any?): Boolean {
+        if (left == right) return true
+        if (left is PyInstance) {
+            val instEq = left.fields["__eq__"]
+            val clsEq = interp.lookupClassMember(left.pyClass, "__eq__")
+            when {
+                instEq is PyFunction -> return PythonStdlib.isTruthy(runBlocking { interp.callCallable(PyBoundMethod(left, instEq), listOf(right), emptyMap(), 0) })
+                instEq is PyBuiltin -> return PythonStdlib.isTruthy(runBlocking { instEq.invoke(listOf(right), emptyMap()) })
+                clsEq is PyFunction -> return PythonStdlib.isTruthy(runBlocking { interp.callCallable(PyBoundMethod(left, clsEq), listOf(right), emptyMap(), 0) })
+                clsEq is PyBuiltin -> return PythonStdlib.isTruthy(runBlocking { clsEq.invoke(if (clsEq.isStatic) listOf(right) else listOf(left, right), emptyMap()) })
+            }
+        }
+        if (right is PyInstance) {
+            val instEq = right.fields["__eq__"]
+            val clsEq = interp.lookupClassMember(right.pyClass, "__eq__")
+            when {
+                instEq is PyFunction -> return PythonStdlib.isTruthy(runBlocking { interp.callCallable(PyBoundMethod(right, instEq), listOf(left), emptyMap(), 0) })
+                instEq is PyBuiltin -> return PythonStdlib.isTruthy(runBlocking { instEq.invoke(listOf(left), emptyMap()) })
+                clsEq is PyFunction -> return PythonStdlib.isTruthy(runBlocking { interp.callCallable(PyBoundMethod(right, clsEq), listOf(left), emptyMap(), 0) })
+                clsEq is PyBuiltin -> return PythonStdlib.isTruthy(runBlocking { clsEq.invoke(if (clsEq.isStatic) listOf(left) else listOf(right, left), emptyMap()) })
+            }
+        }
+        if (left is Number && right is Number) return left.toDouble() == right.toDouble()
+        if (left is List<*> && right is List<*> && (left is PyTuple) == (right is PyTuple)) {
+            if (left.size != right.size) return false
+            return left.indices.all { pyEquals(left[it], right[it]) }
+        }
+        return false
+    }
+
+    private fun parseNumberLiteral(text: String): Any {
+        val clean = text.replace("_", "")
+        if (clean.startsWith("0x", ignoreCase = true)) return clean.drop(2).toLong(16)
+        if (clean.startsWith("0b", ignoreCase = true)) return clean.drop(2).toLong(2)
+        if (clean.startsWith("0o", ignoreCase = true)) return clean.drop(2).toLong(8)
+        return if (clean.contains(".") || clean.contains("e", ignoreCase = true)) clean.toDouble() else clean.toLong()
+    }
+}
