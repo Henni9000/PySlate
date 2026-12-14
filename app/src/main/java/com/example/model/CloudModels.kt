@@ -14,7 +14,7 @@ data class CloudProject(
     @DocumentId val id: String = "",
     val userId: String = "",
     val name: String = "",
-    val pythonVersion: String = "3.13.2",
+    val pythonVersion: String = "Python subset",
     val gitRemoteUrl: String = "",
     val fileCount: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,

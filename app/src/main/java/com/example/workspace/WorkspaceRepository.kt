@@ -71,7 +71,7 @@ class WorkspaceRepository(private val context: Context) {
                 |[project]
                 |name = "pyslate-starter"
                 |version = "0.1.0"
-                |requires-python = ">=3.13"
+                |requires-python = ">=3.10"
                 |dependencies = ["requests>=2.32.0"]
                 |
                 |[tool.ruff]

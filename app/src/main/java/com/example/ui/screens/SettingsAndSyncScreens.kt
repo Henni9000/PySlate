@@ -37,12 +37,14 @@ import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Colorize
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Login
 import androidx.compose.material.icons.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SystemUpdateAlt
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -104,6 +106,7 @@ import com.example.ui.theme.SlateMutedGray
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.SlateSurfaceContainer
 import com.example.ui.theme.SlateSurfaceHigh
+import com.example.ui.theme.SlateWarning
 import com.example.ui.theme.SlateWhite
 import com.example.update.AppReleaseInfo
 import com.example.update.AppVersion
@@ -777,11 +780,17 @@ fun SettingsScreen(
                                     when (updateState) {
                                         is UpdateCheckResult.UpdateAvailable -> {
                                             val rel = updateState.release
+                                            val requiresManualReinstall = rel.version.requiresManualReinstallFrom(currentVersion)
+                                            val cardAccent = if (requiresManualReinstall) SlateWarning else accent
+                                            val noticeText = rel.updateNotice?.takeIf { it.isNotBlank() } ?: if (requiresManualReinstall) {
+                                                "Epoch _${rel.version.normalizedEpoch ?: "new"} requires saving the APK to Downloads, uninstalling the older app, and installing manually."
+                                            } else null
+
                                             Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .background(accent.copy(alpha = 0.14f))
+                                                    .background(cardAccent.copy(alpha = 0.14f))
                                                     .padding(12.dp),
                                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
@@ -793,12 +802,42 @@ fun SettingsScreen(
                                                     Text(
                                                         text = "Update available: ${rel.version.formattedTag}",
                                                         style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
-                                                        color = accent
+                                                        color = cardAccent
                                                     )
-                                                    if (rel.isPreRelease) {
+                                                    if (requiresManualReinstall) {
+                                                        Text(
+                                                            text = "epoch _${rel.version.normalizedEpoch}",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                                            color = SlateWarning
+                                                        )
+                                                    } else if (rel.isPreRelease) {
                                                         Text(
                                                             text = "pre-release",
                                                             style = MaterialTheme.typography.labelSmall,
+                                                            color = SlateLightGray
+                                                        )
+                                                    }
+                                                }
+                                                if (noticeText != null) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(SlateBg.copy(alpha = 0.72f))
+                                                            .border(1.dp, cardAccent.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                                            .padding(9.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        verticalAlignment = Alignment.Top
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (requiresManualReinstall) Icons.Outlined.WarningAmber else Icons.Outlined.Info,
+                                                            contentDescription = null,
+                                                            tint = cardAccent,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Text(
+                                                            text = noticeText,
+                                                            style = MaterialTheme.typography.bodySmall,
                                                             color = SlateLightGray
                                                         )
                                                     }
@@ -813,8 +852,8 @@ fun SettingsScreen(
                                                 Button(
                                                     onClick = { onOpenUpdateUrl(rel.apkDownloadUrl ?: rel.htmlUrl) },
                                                     colors = ButtonDefaults.buttonColors(
-                                                        containerColor = accent,
-                                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                                        containerColor = cardAccent,
+                                                        contentColor = if (requiresManualReinstall) SlateBg else MaterialTheme.colorScheme.onPrimary
                                                     ),
                                                     shape = RoundedCornerShape(8.dp),
                                                     modifier = Modifier
@@ -823,12 +862,22 @@ fun SettingsScreen(
                                                         .testTag("open_update_download_button")
                                                 ) {
                                                     Icon(
-                                                        imageVector = if (rel.apkDownloadUrl != null) Icons.Outlined.SystemUpdateAlt else Icons.AutoMirrored.Outlined.OpenInNew,
+                                                        imageVector = when {
+                                                            rel.apkDownloadUrl == null -> Icons.AutoMirrored.Outlined.OpenInNew
+                                                            requiresManualReinstall -> Icons.Outlined.CloudDownload
+                                                            else -> Icons.Outlined.SystemUpdateAlt
+                                                        },
                                                         contentDescription = null,
                                                         modifier = Modifier.size(16.dp)
                                                     )
                                                     Spacer(Modifier.width(6.dp))
-                                                    Text(if (rel.apkDownloadUrl != null) "Download & Install (${rel.version.formattedTag})" else "Open Release Page")
+                                                    Text(
+                                                        when {
+                                                            rel.apkDownloadUrl == null -> "Open Release Page"
+                                                            requiresManualReinstall -> "Save APK to Downloads (${rel.version.formattedTag})"
+                                                            else -> "Download & Install (${rel.version.formattedTag})"
+                                                        }
+                                                    )
                                                 }
                                                 if (rel.apkDownloadUrl != null) {
                                                     OutlinedButton(

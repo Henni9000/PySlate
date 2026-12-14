@@ -86,7 +86,7 @@ fun WelcomeGateScreen(
                     color = SlateWhite
                 )
                 Text(
-                    text = "Distraction-free Python 3.13 IDE for Android.",
+                    text = "Distraction-free Python IDE & on-device subset runtime for Android.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = SlateMutedGray,
                     textAlign = TextAlign.Center

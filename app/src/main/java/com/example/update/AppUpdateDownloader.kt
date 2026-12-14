@@ -1,11 +1,13 @@
 package com.example.update
 
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +52,12 @@ sealed interface ApkInstallState {
         val apkFile: File
     ) : ApkInstallState
 
+    data class SavedToDownloads(
+        val versionTag: String,
+        val fileName: String,
+        val savedLocationLabel: String
+    ) : ApkInstallState
+
     data class Failed(
         val versionTag: String,
         val message: String,
@@ -70,6 +78,12 @@ interface ApkPackageInstaller {
     fun canRequestPackageInstalls(context: Context): Boolean
 
     fun launchApkInstaller(context: Context, apkFile: File): Boolean
+
+    suspend fun saveApkToPublicDownloads(
+        context: Context,
+        sourceApkFile: File,
+        versionTag: String
+    ): Result<String>
 }
 
 /**
@@ -227,6 +241,60 @@ object AppUpdateDownloader : ApkPackageInstaller {
             context.startActivity(intent)
             true
         }.getOrDefault(false)
+    }
+
+    override suspend fun saveApkToPublicDownloads(
+        context: Context,
+        sourceApkFile: File,
+        versionTag: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (!sourceApkFile.exists() || !isValidApkArchive(sourceApkFile)) {
+            return@withContext Result.failure(IllegalArgumentException("Downloaded file is not a valid APK package."))
+        }
+        val fileName = sanitizedApkFileName(versionTag)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("Could not create Downloads entry in MediaStore.")
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        sourceApkFile.inputStream().use { input ->
+                            input.copyTo(out)
+                        }
+                        out.flush()
+                    } ?: throw IllegalStateException("Could not open Downloads output stream.")
+                    val finalizeValues = ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }
+                    resolver.update(uri, finalizeValues, null, null)
+                } catch (e: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw e
+                }
+                "Downloads/$fileName"
+            } else {
+                @Suppress("DEPRECATION")
+                val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (downloadsDir == null || (!downloadsDir.exists() && !downloadsDir.mkdirs()) || !downloadsDir.canWrite()) {
+                    throw IllegalStateException("Public Downloads directory is not directly writable on this Android version.")
+                }
+                val destFile = File(downloadsDir, fileName)
+                sourceApkFile.inputStream().use { input ->
+                    FileOutputStream(destFile).use { out ->
+                        input.copyTo(out)
+                        out.flush()
+                    }
+                }
+                "Downloads/$fileName"
+            }
+        }
     }
 
     /**

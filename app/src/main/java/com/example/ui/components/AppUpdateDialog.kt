@@ -29,19 +29,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -91,6 +95,7 @@ fun AppUpdateDialog(
     release: AppReleaseInfo,
     installState: ApkInstallState,
     onInstallApk: (String, String) -> Unit,
+    onSaveToDownloads: (String, String) -> Unit = onInstallApk,
     onRequestInstallPermission: () -> Unit,
     onRetryInstall: () -> Unit,
     onCancelDownload: () -> Unit,
@@ -99,6 +104,11 @@ fun AppUpdateDialog(
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val hasDirectApk = release.apkDownloadUrl != null
+    val requiresManualReinstall = release.version.requiresManualReinstallFrom(currentVersion)
+    val noticeText = release.updateNotice?.takeIf { it.isNotBlank() } ?: if (requiresManualReinstall) {
+        val epochLabel = release.version.normalizedEpoch ?: "new"
+        "Major update boundary (_$epochLabel) detected. Direct in-app installation is blocked for this update.\n\n1. Tap 'Save APK to Downloads' (or download from GitHub Releases).\n2. Uninstall your older PySlate version first.\n3. Open your Downloads folder and install ${release.version.formattedTag} manually."
+    } else null
     val isDownloadingOrVerifying = installState is ApkInstallState.Downloading ||
         installState is ApkInstallState.Verifying ||
         installState is ApkInstallState.LaunchingInstaller
@@ -116,7 +126,11 @@ fun AppUpdateDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Outlined.SystemUpdateAlt, contentDescription = null, tint = accent)
+                Icon(
+                    imageVector = if (requiresManualReinstall) Icons.Outlined.WarningAmber else Icons.Outlined.SystemUpdateAlt,
+                    contentDescription = null,
+                    tint = if (requiresManualReinstall) SlateWarning else accent
+                )
                 Text(
                     text = "Update Available · ${release.version.formattedTag}",
                     style = MaterialTheme.typography.titleMedium
@@ -124,7 +138,10 @@ fun AppUpdateDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -138,9 +155,15 @@ fun AppUpdateDialog(
                     Text(
                         text = "${currentVersion.formattedTag} → ${release.version.formattedTag}",
                         style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = accent
+                        color = if (requiresManualReinstall) SlateWarning else accent
                     )
-                    if (release.isPreRelease) {
+                    if (requiresManualReinstall) {
+                        Text(
+                            text = "epoch _${release.version.normalizedEpoch}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = SlateWarning
+                        )
+                    } else if (release.isPreRelease) {
                         Text(
                             text = "pre-release",
                             style = MaterialTheme.typography.labelSmall,
@@ -149,11 +172,54 @@ fun AppUpdateDialog(
                     }
                 }
 
+                if (noticeText != null &&
+                    (installState is ApkInstallState.Idle || installState is ApkInstallState.SavedToDownloads)
+                ) {
+                    val bannerTint = if (requiresManualReinstall) SlateWarning else accent
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(bannerTint.copy(alpha = 0.10f))
+                            .border(1.dp, bannerTint.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 11.dp, vertical = 9.dp)
+                            .testTag("update_notice_banner"),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (requiresManualReinstall) Icons.Outlined.WarningAmber else Icons.Outlined.Info,
+                                contentDescription = null,
+                                tint = bannerTint,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (requiresManualReinstall) {
+                                    "Manual Reinstall Required (Epoch _${release.version.normalizedEpoch})"
+                                } else {
+                                    "Update Notice"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = bannerTint
+                            )
+                        }
+                        Text(
+                            text = noticeText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SlateLightGray
+                        )
+                    }
+                }
+
                 ApkInstallAnimationStage(
                     installState = installState,
                     accent = accent,
                     targetVersionTag = release.version.formattedTag,
-                    hasDirectApk = hasDirectApk
+                    hasDirectApk = hasDirectApk,
+                    requiresManualReinstall = requiresManualReinstall
                 )
 
                 if (installState is ApkInstallState.Idle) {
@@ -165,7 +231,11 @@ fun AppUpdateDialog(
                         )
                     }
                     val notes = release.changelog.ifBlank {
-                        "A newer build of PySlate is ready. Download and install the APK directly inside PySlate."
+                        if (requiresManualReinstall) {
+                            "A breaking security/structure update is ready. Save the APK to your Downloads folder, uninstall the old app, and install the new build."
+                        } else {
+                            "A newer build of PySlate is ready. Download and install the APK directly inside PySlate."
+                        }
                     }
                     Text(
                         text = notes.take(360),
@@ -182,25 +252,41 @@ fun AppUpdateDialog(
                         onClick = {
                             val apkUrl = release.apkDownloadUrl
                             if (apkUrl != null) {
-                                onInstallApk(apkUrl, release.version.formattedTag)
+                                if (requiresManualReinstall) {
+                                    onSaveToDownloads(apkUrl, release.version.formattedTag)
+                                } else {
+                                    onInstallApk(apkUrl, release.version.formattedTag)
+                                }
                             } else {
                                 onOpenReleasePage?.invoke(release.htmlUrl)
                                 onDismiss()
                             }
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = accent,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
+                            containerColor = if (requiresManualReinstall && hasDirectApk) SlateWarning else accent,
+                            contentColor = if (requiresManualReinstall && hasDirectApk) SlateBg else MaterialTheme.colorScheme.onPrimary
                         ),
-                        modifier = Modifier.testTag("update_download_button")
+                        modifier = Modifier.testTag(
+                            if (requiresManualReinstall && hasDirectApk) "update_save_downloads_button" else "update_download_button"
+                        )
                     ) {
                         Icon(
-                            imageVector = if (hasDirectApk) Icons.Outlined.InstallMobile else Icons.AutoMirrored.Outlined.OpenInNew,
+                            imageVector = when {
+                                !hasDirectApk -> Icons.AutoMirrored.Outlined.OpenInNew
+                                requiresManualReinstall -> Icons.Outlined.CloudDownload
+                                else -> Icons.Outlined.InstallMobile
+                            },
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text(if (hasDirectApk) "Download & Install" else "Open Release")
+                        Text(
+                            when {
+                                !hasDirectApk -> "Open Release"
+                                requiresManualReinstall -> "Save APK to Downloads"
+                                else -> "Download & Install"
+                            }
+                        )
                     }
                 }
                 is ApkInstallState.Downloading -> {
@@ -255,12 +341,30 @@ fun AppUpdateDialog(
                         Text("Install Again")
                     }
                 }
+                is ApkInstallState.SavedToDownloads -> {
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SlateSuccess,
+                            contentColor = SlateBg
+                        ),
+                        modifier = Modifier.testTag("update_saved_done_button")
+                    ) {
+                        Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Done")
+                    }
+                }
                 is ApkInstallState.Failed -> {
                     Button(
                         onClick = {
                             val retryUrl = installState.apkUrl ?: release.apkDownloadUrl
                             if (retryUrl != null) {
-                                onInstallApk(retryUrl, release.version.formattedTag)
+                                if (requiresManualReinstall) {
+                                    onSaveToDownloads(retryUrl, release.version.formattedTag)
+                                } else {
+                                    onInstallApk(retryUrl, release.version.formattedTag)
+                                }
                             } else {
                                 onOpenReleasePage?.invoke(release.htmlUrl)
                                 onDismiss()
@@ -279,7 +383,9 @@ fun AppUpdateDialog(
         },
         dismissButton = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (onOpenReleasePage != null && hasDirectApk && installState is ApkInstallState.Idle) {
+                if (onOpenReleasePage != null &&
+                    ((hasDirectApk && installState is ApkInstallState.Idle) || installState is ApkInstallState.SavedToDownloads)
+                ) {
                     TextButton(
                         onClick = {
                             onOpenReleasePage(release.htmlUrl)
@@ -288,10 +394,10 @@ fun AppUpdateDialog(
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Notes", color = SlateLightGray)
+                        Text("GitHub", color = SlateLightGray)
                     }
                 }
-                if (!isDownloadingOrVerifying) {
+                if (!isDownloadingOrVerifying && installState !is ApkInstallState.SavedToDownloads) {
                     TextButton(onClick = onDismiss) {
                         Text(
                             if (installState is ApkInstallState.InstallerOpened) "Close" else "Later",
@@ -309,15 +415,18 @@ fun ApkInstallAnimationStage(
     installState: ApkInstallState,
     accent: Color,
     targetVersionTag: String,
-    hasDirectApk: Boolean
+    hasDirectApk: Boolean,
+    requiresManualReinstall: Boolean = false
 ) {
     val errorColor = MaterialTheme.colorScheme.error
     val stageColor = when (installState) {
         is ApkInstallState.Verifying,
         is ApkInstallState.LaunchingInstaller,
-        is ApkInstallState.InstallerOpened -> SlateSuccess
+        is ApkInstallState.InstallerOpened,
+        is ApkInstallState.SavedToDownloads -> SlateSuccess
         is ApkInstallState.NeedsInstallPermission -> SlateWarning
         is ApkInstallState.Failed -> errorColor
+        is ApkInstallState.Idle -> if (requiresManualReinstall) SlateWarning else accent
         else -> accent
     }
 
@@ -356,7 +465,8 @@ fun ApkInstallAnimationStage(
         is ApkInstallState.Verifying -> 0.92f
         is ApkInstallState.NeedsInstallPermission -> 0.94f
         is ApkInstallState.LaunchingInstaller,
-        is ApkInstallState.InstallerOpened -> 1f
+        is ApkInstallState.InstallerOpened,
+        is ApkInstallState.SavedToDownloads -> 1f
         is ApkInstallState.Failed -> 0f
     }
     val animatedSweep by animateFloatAsState(
@@ -370,7 +480,9 @@ fun ApkInstallAnimationStage(
 
     val stagePopScale by animateFloatAsState(
         targetValue = when (installState) {
-            is ApkInstallState.LaunchingInstaller, is ApkInstallState.InstallerOpened -> 1.08f
+            is ApkInstallState.LaunchingInstaller,
+            is ApkInstallState.InstallerOpened,
+            is ApkInstallState.SavedToDownloads -> 1.08f
             else -> 1f
         },
         animationSpec = spring(
@@ -419,7 +531,8 @@ fun ApkInstallAnimationStage(
                 // Expanding shockwave rings during verification & launch
                 if (installState is ApkInstallState.Verifying ||
                     installState is ApkInstallState.LaunchingInstaller ||
-                    installState is ApkInstallState.InstallerOpened
+                    installState is ApkInstallState.InstallerOpened ||
+                    installState is ApkInstallState.SavedToDownloads
                 ) {
                     val maxRadius = size.minDimension / 2f
                     val ringRadius = (maxRadius * 0.56f) + (maxRadius * 0.42f * pulseFraction)
@@ -495,7 +608,8 @@ fun ApkInstallAnimationStage(
                     }
                     is ApkInstallState.NeedsInstallPermission,
                     is ApkInstallState.LaunchingInstaller,
-                    is ApkInstallState.InstallerOpened -> {
+                    is ApkInstallState.InstallerOpened,
+                    is ApkInstallState.SavedToDownloads -> {
                         drawArc(
                             color = stageColor,
                             startAngle = -90f,
@@ -542,12 +656,13 @@ fun ApkInstallAnimationStage(
                     label = "apk_icon_transition"
                 ) { cls ->
                     val icon = when (cls) {
-                        ApkInstallState.Idle::class -> if (hasDirectApk) Icons.Outlined.Android else Icons.Outlined.CloudDownload
+                        ApkInstallState.Idle::class -> if (hasDirectApk && !requiresManualReinstall) Icons.Outlined.Android else Icons.Outlined.CloudDownload
                         ApkInstallState.Downloading::class -> Icons.Outlined.CloudDownload
                         ApkInstallState.Verifying::class -> Icons.Outlined.VerifiedUser
                         ApkInstallState.NeedsInstallPermission::class -> Icons.Outlined.Security
                         ApkInstallState.LaunchingInstaller::class -> Icons.Outlined.RocketLaunch
                         ApkInstallState.InstallerOpened::class -> Icons.Outlined.CheckCircle
+                        ApkInstallState.SavedToDownloads::class -> Icons.Outlined.CheckCircle
                         else -> Icons.Outlined.ErrorOutline
                     }
                     Icon(
@@ -564,12 +679,20 @@ fun ApkInstallAnimationStage(
         when (installState) {
             is ApkInstallState.Idle -> {
                 Text(
-                    text = if (hasDirectApk) "Direct In-App APK Install Ready" else "Release Page Ready",
+                    text = when {
+                        !hasDirectApk -> "Download from GitHub Ready"
+                        requiresManualReinstall -> "Save APK to Downloads Ready"
+                        else -> "Direct In-App APK Install Ready"
+                    },
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = SlateWhite
                 )
                 Text(
-                    text = if (hasDirectApk) "PySlate will download, verify, and open the Android installer for $targetVersionTag." else "Open GitHub Releases to download $targetVersionTag.",
+                    text = when {
+                        !hasDirectApk -> "Open GitHub Releases to download $targetVersionTag."
+                        requiresManualReinstall -> "Direct install is disabled for this epoch change. PySlate will save $targetVersionTag into your Downloads folder."
+                        else -> "PySlate will download, verify, and open the Android installer for $targetVersionTag."
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = SlateMutedGray
                 )
@@ -656,6 +779,18 @@ fun ApkInstallAnimationStage(
                 )
                 Text(
                     text = "Confirm 'Update' in the Android prompt to finish installing PySlate $targetVersionTag.\n\nTip: If Android reports 'Package conflicts with an existing package', uninstall the older instance first so the signing certificates align.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateLightGray
+                )
+            }
+            is ApkInstallState.SavedToDownloads -> {
+                Text(
+                    text = "Saved to Downloads!",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = SlateSuccess
+                )
+                Text(
+                    text = "Saved ${installState.fileName} to ${installState.savedLocationLabel}.\n\nNext steps:\n1. Uninstall your older PySlate app.\n2. Open your Files / Downloads folder and tap ${installState.fileName} to install cleanly.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SlateLightGray
                 )

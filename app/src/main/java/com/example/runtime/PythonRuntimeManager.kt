@@ -32,17 +32,17 @@ class PythonRuntimeManager(private val context: Context) {
 
     suspend fun bootstrapRuntime(): Pair<String, List<PythonEnvironment>> = withContext(Dispatchers.IO) {
         val nativeBin = detectNativePythonBinary()
-        val stdlibDir = File(pythonRootDir, "lib/python3.13").apply { mkdirs() }
+        val stdlibDir = File(pythonRootDir, "lib/python-subset").apply { mkdirs() }
         val marker = File(stdlibDir, ".pyslate_sysroot_ready")
         if (!marker.exists()) {
-            marker.writeText("python=3.13.2\nabi=arm64-v8a\nwx_strategy=nativeLibraryDir+filesDir\n")
+            marker.writeText("engine=pyslate-python-subset\nabi=arm64-v8a\nwx_strategy=nativeLibraryDir+filesDir\n")
         }
 
         val envs = loadEnvironments()
         val statusMsg = if (nativeBin != null) {
-            "Native CPython 3.13.2 ready ($nativeBin)"
+            "Native CPython ready ($nativeBin)"
         } else {
-            "PySlate Python 3.13.2 Core Engine ready (stdlib + isolated venvs)"
+            "PySlate Python-subset engine ready (Kotlin interpreter + stdlib)"
         }
         statusMsg to envs
     }
@@ -52,24 +52,12 @@ class PythonRuntimeManager(private val context: Context) {
             val defaults = listOf(
                 PythonEnvironment(
                     id = "base-py313",
-                    name = "base (Python 3.13.2)",
-                    pythonVersion = "3.13.2",
+                    name = "base (Python subset)",
+                    pythonVersion = "Python subset",
                     isDefault = true,
                     packages = listOf(
-                        InstalledPackage("pip", "25.0", "The PyPA recommended tool for installing Python packages.", true, true),
-                        InstalledPackage("setuptools", "75.8.0", "Easily build and distribute Python packages.", true, true),
-                        InstalledPackage("requests", "2.32.3", "Python HTTP for Humans.", true, true)
-                    )
-                ),
-                PythonEnvironment(
-                    id = "data-venv",
-                    name = "data-science (.venv)",
-                    pythonVersion = "3.13.2",
-                    isDefault = false,
-                    packages = listOf(
-                        InstalledPackage("pip", "25.0", "The PyPA recommended tool for installing Python packages.", true, true),
-                        InstalledPackage("numpy", "2.2.3", "Fundamental package for array computing (ARM64 wheel).", false, true),
-                        InstalledPackage("PyYAML", "6.0.2", "YAML parser and emitter for Python.", true, true)
+                        InstalledPackage("requests", "2.32.3", "Built-in HTTP shim backed by OkHttp.", true, true),
+                        InstalledPackage("PyYAML", "6.0.2", "Built-in YAML parser and emitter shim.", true, true)
                     )
                 )
             )
@@ -115,7 +103,7 @@ class PythonRuntimeManager(private val context: Context) {
         envsFile.writeText(serialized)
     }
 
-    suspend fun createVirtualEnv(name: String, pythonVersion: String = "3.13.2"): List<PythonEnvironment> =
+    suspend fun createVirtualEnv(name: String, pythonVersion: String = "Python subset"): List<PythonEnvironment> =
         withContext(Dispatchers.IO) {
             val clean = name.trim().replace(Regex("""[^a-zA-Z0-9_\-.]"""), "_").ifBlank { "venv" }
             val current = loadEnvironments().toMutableList()
@@ -126,9 +114,7 @@ class PythonRuntimeManager(private val context: Context) {
                     name = "$clean (.venv)",
                     pythonVersion = pythonVersion,
                     isDefault = false,
-                    packages = listOf(
-                        InstalledPackage("pip", "25.0", "Package installer for Python.", true, true)
-                    )
+                    packages = emptyList()
                 )
             )
             persistEnvironments(current)

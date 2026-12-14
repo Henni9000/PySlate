@@ -897,6 +897,9 @@ fun IdeWorkspaceScreen(
             onInstallApk = { url, tag ->
                 viewModel.startDirectApkUpdate(context, url, tag)
             },
+            onSaveToDownloads = { url, tag ->
+                viewModel.startSaveApkToDownloads(context, url, tag)
+            },
             onRequestInstallPermission = {
                 runCatching {
                     unknownSourcesLauncher.launch(AppUpdateDownloader.createUnknownSourcesSettingsIntent(context))
@@ -1150,7 +1153,7 @@ private fun IdeTopBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val envLabel = state.activeEnv?.name ?: "py3.13"
+                val envLabel = state.activeEnv?.name ?: "py-subset"
                 val branchLabel = if (state.gitState.isInitialized) " · ${state.gitState.currentBranch}" else ""
                 Text(
                     text = "$envLabel$branchLabel",

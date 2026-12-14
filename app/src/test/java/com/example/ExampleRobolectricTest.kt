@@ -144,8 +144,14 @@ class ExampleRobolectricTest {
             isFocusable = true
             isFocusableInTouchMode = true
             isEditable = true
+            measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(600, android.view.View.MeasureSpec.EXACTLY)
+            )
+            layout(0, 0, 800, 600)
         }
         editor.setText("x = 1\ny = 2")
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         val bridge = com.example.ui.components.EditorBridge().apply {
             editorRef = editor
             isReadOnly = false
@@ -871,6 +877,12 @@ class ExampleRobolectricTest {
                     launchedInstallerCount += 1
                     return true
                 }
+
+                override suspend fun saveApkToPublicDownloads(
+                    context: Context,
+                    sourceApkFile: File,
+                    versionTag: String
+                ): Result<String> = Result.success("Downloads/PySlate-$versionTag.apk")
             }
 
             val fastUpdateService = object : com.example.update.UpdateCheckService {
@@ -949,6 +961,156 @@ class ExampleRobolectricTest {
             assertTrue(vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.Downloading)
             vm.cancelApkUpdateDownload()
             assertTrue(vm.uiState.value.apkInstallState is com.example.update.ApkInstallState.Idle)
+        } finally {
+            tempApk.delete()
+        }
+    }
+
+    @Test
+    fun `ideViewModel routes cross-epoch update to SavedToDownloads without launching installer`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tempApk = File.createTempFile("pyslate_epoch_update_", ".apk", context.cacheDir)
+        tempApk.writeBytes(ByteArray(128).apply {
+            this[0] = 0x50
+            this[1] = 0x4B
+            this[2] = 0x03
+            this[3] = 0x04
+        })
+
+        try {
+            var launchedInstallerCount = 0
+            var savedDownloadsCount = 0
+            val fakeInstaller = object : com.example.update.ApkPackageInstaller {
+                override suspend fun downloadApkToCache(
+                    context: Context,
+                    apkUrl: String,
+                    versionTag: String,
+                    onProgress: (bytesRead: Long, totalBytes: Long) -> Unit
+                ): Result<File> {
+                    onProgress(512_000L, 512_000L)
+                    return Result.success(tempApk)
+                }
+
+                override fun isValidApkArchive(file: File): Boolean = true
+                override fun canRequestPackageInstalls(context: Context): Boolean = true
+                override fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+                    launchedInstallerCount += 1
+                    return true
+                }
+
+                override suspend fun saveApkToPublicDownloads(
+                    context: Context,
+                    sourceApkFile: File,
+                    versionTag: String
+                ): Result<String> {
+                    savedDownloadsCount += 1
+                    return Result.success("Downloads/PySlate-$versionTag.apk")
+                }
+            }
+
+            val epochReleaseService = object : com.example.update.UpdateCheckService {
+                override suspend fun checkForUpdates(
+                    repoSlug: String,
+                    currentVersion: com.example.update.AppVersion,
+                    includePreReleases: Boolean
+                ): com.example.update.UpdateCheckResult {
+                    val nextEpoch = com.example.update.AppVersion(0, 7, 0, epoch = "b")
+                    return com.example.update.UpdateCheckResult.UpdateAvailable(
+                        currentVersion = com.example.update.AppVersion(0, 6, 0, epoch = "a"),
+                        release = com.example.update.AppReleaseInfo(
+                            version = nextEpoch,
+                            rawTag = "v0.7.0_b",
+                            releaseName = "v0.7.0_b",
+                            changelog = "Breaking epoch b",
+                            htmlUrl = "https://github.com/henni9000/pyslate/releases/tag/v0.7.0_b",
+                            apkDownloadUrl = "https://github.com/henni9000/pyslate/releases/download/v0.7.0_b/pyslate-v0.7.0_b.apk",
+                            isPreRelease = true,
+                            publishedAt = "2026-12-13",
+                            updateNotice = "Manual reinstall required."
+                        )
+                    )
+                }
+            }
+
+            val vm = com.example.viewmodel.IdeViewModel(
+                appContext = context,
+                initialUserId = null,
+                settingsStore = com.example.model.SettingsDataStore(context),
+                workspaceRepo = com.example.workspace.WorkspaceRepository(context),
+                runtimeManager = com.example.runtime.PythonRuntimeManager(context),
+                gitManager = com.example.git.GitRepositoryManager(),
+                initialSyncRepository = null,
+                updateService = epochReleaseService,
+                apkInstaller = fakeInstaller
+            )
+
+            var initWait = 0L
+            while (!vm.uiState.value.isInitialized && initWait < 4000L) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                kotlinx.coroutines.delay(25L)
+                initWait += 25L
+            }
+            assertTrue(vm.uiState.value.isInitialized)
+
+            vm.checkForAppUpdates(manual = true)
+            var checkWait = 0L
+            while (vm.uiState.value.updateState !is com.example.update.UpdateCheckResult.UpdateAvailable && checkWait < 2500L) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                kotlinx.coroutines.delay(20L)
+                checkWait += 20L
+            }
+            assertTrue(vm.uiState.value.updateState is com.example.update.UpdateCheckResult.UpdateAvailable)
+
+            // Even if startDirectApkUpdate is triggered, cross-epoch guard routes to Downloads-only
+            vm.startDirectApkUpdate(
+                context,
+                "https://github.com/henni9000/pyslate/releases/download/v0.7.0_b/pyslate-v0.7.0_b.apk",
+                "v0.7.0_b"
+            )
+            var dlWait = 0L
+            while (vm.uiState.value.apkInstallState !is com.example.update.ApkInstallState.SavedToDownloads && dlWait < 2500L) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                    .idleFor(50L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                kotlinx.coroutines.delay(15L)
+                dlWait += 50L
+            }
+
+            val savedState = vm.uiState.value.apkInstallState as? com.example.update.ApkInstallState.SavedToDownloads
+            assertTrue(savedState != null)
+            assertEquals("PySlate-v0.7.0_b.apk", savedState?.fileName)
+            assertEquals(1, savedDownloadsCount)
+            assertEquals(0, launchedInstallerCount)
+
+            val releaseJson = """
+                [
+                  {
+                    "tag_name": "v0.6.0_a",
+                    "name": "v0.6.0_a",
+                    "prerelease": true,
+                    "draft": false,
+                    "html_url": "https://github.com/henni9000/pyslate/releases/tag/v0.6.0_a",
+                    "published_at": "2026-12-13T12:00:00Z",
+                    "body": "Private signing transition",
+                    "assets": [
+                      {
+                        "name": "pyslate-v0.6.0_a-build600.apk",
+                        "browser_download_url": "https://github.com/henni9000/pyslate/releases/download/v0.6.0_a/pyslate-v0.6.0_a-build600.apk"
+                      },
+                      {
+                        "name": "UPDATE_NOTICE.md",
+                        "browser_download_url": "https://github.com/henni9000/pyslate/releases/download/v0.6.0_a/UPDATE_NOTICE.md"
+                      }
+                    ]
+                  }
+                ]
+            """.trimIndent()
+            val parsedReleases = com.example.update.GitHubUpdateChecker.parseReleasesJson(releaseJson, includePreReleases = true)
+            assertEquals(1, parsedReleases.size)
+            assertEquals("a", parsedReleases.first().version.normalizedEpoch)
+            assertEquals(
+                "https://github.com/henni9000/pyslate/releases/download/v0.6.0_a/UPDATE_NOTICE.md",
+                parsedReleases.first().noticeAssetUrl
+            )
         } finally {
             tempApk.delete()
         }

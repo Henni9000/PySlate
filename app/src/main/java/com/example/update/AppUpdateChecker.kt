@@ -16,7 +16,9 @@ data class AppReleaseInfo(
     val htmlUrl: String,
     val apkDownloadUrl: String?,
     val isPreRelease: Boolean,
-    val publishedAt: String
+    val publishedAt: String,
+    val updateNotice: String? = null,
+    val noticeAssetUrl: String? = null
 )
 
 sealed interface UpdateCheckResult {
@@ -66,11 +68,23 @@ class GitHubUpdateChecker(
                 when (response.code) {
                     200 -> {
                         val body = response.body?.string().orEmpty()
-                        evaluateReleasesPayload(
+                        val eval = evaluateReleasesPayload(
                             jsonPayload = body,
                             currentVersion = currentVersion,
                             includePreReleases = includePreReleases
                         )
+                        if (eval is UpdateCheckResult.UpdateAvailable) {
+                            val fetchedNotice = fetchUpdateNoticeForRelease(cleanRepo, eval.release)
+                            if (!fetchedNotice.isNullOrBlank()) {
+                                eval.copy(
+                                    release = eval.release.copy(updateNotice = fetchedNotice)
+                                )
+                            } else {
+                                eval
+                            }
+                        } else {
+                            eval
+                        }
                     }
                     404 -> UpdateCheckResult.Failed(
                         "No published releases found for $cleanRepo yet (current: ${currentVersion.formattedTag})."
@@ -90,15 +104,70 @@ class GitHubUpdateChecker(
         }
     }
 
+    private fun fetchUpdateNoticeForRelease(repoSlug: String, release: AppReleaseInfo): String? {
+        val candidateUrls = buildList {
+            release.noticeAssetUrl?.let { add(it) }
+            add("https://raw.githubusercontent.com/$repoSlug/${release.rawTag}/UPDATE_NOTICE.md")
+            add("https://raw.githubusercontent.com/$repoSlug/main/UPDATE_NOTICE.md")
+        }.distinct()
+
+        for (candidate in candidateUrls) {
+            val safe = sanitizeHttpsUrl(candidate) ?: continue
+            val text = runCatching {
+                val req = Request.Builder()
+                    .url(safe)
+                    .header("User-Agent", "PySlate-Android/${release.version.formatted}")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string() else null
+                }
+            }.getOrNull()
+            val parsed = parseUpdateNotice(text.orEmpty(), release.version.normalizedEpoch)
+            if (!parsed.isNullOrBlank()) return parsed
+        }
+        return release.updateNotice
+    }
+
     companion object {
         val REPO_SLUG_REGEX = Regex("""^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$""")
         private val VERSION_CODE_HINT_REGEX = Regex("""(?i)version[_\s-]*code\s*[:=]\s*(\d+)""")
+        private val NOTICE_MARKER_REGEX = Regex("""<!--\s*UPDATE_NOTICE_START\s*-->(.*?)<!--\s*UPDATE_NOTICE_END\s*-->""", RegexOption.DOT_MATCHES_ALL)
 
         fun isValidRepoSlug(repoSlug: String): Boolean = REPO_SLUG_REGEX.matches(repoSlug.trim())
 
         fun sanitizeHttpsUrl(url: String?): String? {
             val trimmed = url?.trim() ?: return null
             return trimmed.takeIf { it.startsWith("https://", ignoreCase = true) }
+        }
+
+        fun parseUpdateNotice(rawText: String, targetEpoch: String? = null): String? {
+            val trimmed = rawText.trim()
+            if (trimmed.isEmpty()) return null
+            val marked = NOTICE_MARKER_REGEX.find(trimmed)?.groupValues?.get(1)?.trim()
+            val candidate = marked?.ifBlank { trimmed } ?: trimmed
+            if (!targetEpoch.isNullOrBlank()) {
+                val epochHeadingRegex = Regex(
+                    """(?im)^##\s+Epoch\s+`?_${Regex.escape(targetEpoch)}`?[^\r\n]*\r?\n(.*?)(?=^##\s+Epoch|\z)""",
+                    setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.MULTILINE)
+                )
+                val match = epochHeadingRegex.find(candidate)
+                if (match != null) {
+                    val sectionBody = cleanNoticeMarkdown(match.groupValues[1])
+                    if (sectionBody.isNotBlank()) return sectionBody
+                }
+            }
+            val cleaned = cleanNoticeMarkdown(candidate)
+            return cleaned.takeIf { it.isNotBlank() }
+        }
+
+        private fun cleanNoticeMarkdown(markdown: String): String {
+            return markdown.lines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("<!--") && it != "---" }
+                .joinToString("\n")
+                .replace("**", "")
+                .replace("`", "")
+                .take(700)
         }
 
         fun evaluateReleasesPayload(
@@ -147,17 +216,22 @@ class GitHubUpdateChecker(
                 val htmlUrl = sanitizeHttpsUrl(obj.optString("html_url")) ?: continue
                 val assets = obj.optJSONArray("assets")
                 var apkUrl: String? = null
+                var noticeAssetUrl: String? = null
                 if (assets != null) {
                     for (aIdx in 0 until assets.length()) {
                         val asset = assets.optJSONObject(aIdx) ?: continue
                         val assetName = asset.optString("name", "").lowercase()
                         val download = sanitizeHttpsUrl(asset.optString("browser_download_url"))
-                        if (download != null && assetName.endsWith(".apk")) {
+                        if (download != null && assetName.endsWith(".apk") && apkUrl == null) {
                             apkUrl = download
-                            break
+                        } else if (download != null && assetName in setOf("update_notice.md", "update_notice.txt", "update-notice.md")) {
+                            noticeAssetUrl = download
                         }
                     }
                 }
+
+                val inlineNotice = parseUpdateNotice(bodyText, version.normalizedEpoch)
+                    ?.takeIf { NOTICE_MARKER_REGEX.containsMatchIn(bodyText) || bodyText.contains("Manual Reinstall", ignoreCase = true) }
 
                 parsed.add(
                     AppReleaseInfo(
@@ -168,7 +242,9 @@ class GitHubUpdateChecker(
                         htmlUrl = htmlUrl,
                         apkDownloadUrl = apkUrl,
                         isPreRelease = isPre,
-                        publishedAt = obj.optString("published_at", "").take(10)
+                        publishedAt = obj.optString("published_at", "").take(10),
+                        updateNotice = inlineNotice,
+                        noticeAssetUrl = noticeAssetUrl
                     )
                 )
             }

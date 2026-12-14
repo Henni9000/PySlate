@@ -694,7 +694,7 @@ object PythonStdlib {
             ))
 
             "sys" -> PyModule("sys", linkedMapOf(
-                "version" to "3.13.2 (PySlate Android)",
+                "version" to "3.x-subset (PySlate Kotlin Engine, Android)",
                 "platform" to "android",
                 "argv" to mutableListOf(workspaceDir?.let { File(it, "main.py").name } ?: "script.py"),
                 "path" to mutableListOf(workspaceDir?.absolutePath ?: "."),

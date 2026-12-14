@@ -829,4 +829,43 @@ class PySlateCoreUnitTest {
         interp.executeScript("cli.py", script)
         assertEquals(listOf("cli.py --mode fast staging"), output)
     }
+
+    @Test
+    fun appVersion_parsesEpochsAndDetectsManualReinstallBoundary() {
+        val legacy = com.example.update.AppVersion.parseOrNull("v0.5.0")!!
+        val v060a = com.example.update.AppVersion.parseOrNull("v0.6.0_a")!!
+        val v061a = com.example.update.AppVersion.parseOrNull("0.6.1_a")!!
+        val v070b = com.example.update.AppVersion.parseOrNull("v0.7.0_b")!!
+
+        assertEquals("0.6.0_a", v060a.formatted)
+        assertEquals("v0.6.0_a", v060a.formattedTag)
+        assertEquals("a", v060a.normalizedEpoch)
+        assertTrue(v060a.isNewerThan(legacy))
+        assertTrue(v061a.isNewerThan(v060a))
+        assertTrue(v070b.isNewerThan(v061a))
+
+        // Cross-epoch requires manual Downloads-folder reinstall; same-epoch upgrades in-place
+        assertTrue(v060a.requiresManualReinstallFrom(legacy))
+        assertTrue(!v061a.requiresManualReinstallFrom(v060a))
+        assertTrue(v070b.requiresManualReinstallFrom(v061a))
+    }
+
+    @Test
+    fun updateChecker_parsesUpdateNoticeEpochSections() {
+        val rawNotice = """
+            # PySlate Update Notice
+            <!-- UPDATE_NOTICE_START -->
+            ## Epoch `_a` (v0.6.0_a+) — Private Signing
+            **Manual Reinstall Required:** Download to Downloads and reinstall.
+            ## Epoch `_b` (v0.7.0_b+) — Engine Overhaul
+            Download `_b` APK to Downloads before uninstalling `_a`.
+            <!-- UPDATE_NOTICE_END -->
+        """.trimIndent()
+
+        val parsedA = com.example.update.GitHubUpdateChecker.parseUpdateNotice(rawNotice, "a")!!
+        val parsedB = com.example.update.GitHubUpdateChecker.parseUpdateNotice(rawNotice, "b")!!
+        assertTrue(parsedA.contains("Manual Reinstall Required"))
+        assertTrue(!parsedA.contains("Engine Overhaul"))
+        assertTrue(parsedB.contains("uninstall"))
+    }
 }

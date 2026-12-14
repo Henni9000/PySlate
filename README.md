@@ -2,16 +2,17 @@
 
 # PySlate
 
-**A minimalist, adaptive Python IDE & on-device runtime built natively for Android.**
+**A minimalist, adaptive Python IDE & on-device Python-subset runtime built natively for Android.**
 
-[![Version](https://img.shields.io/badge/Version-v0.5.1%20%28Pre--1.0%20Dev%29-F59E0B?style=for-the-badge)](https://github.com/Henni9000/PySlate/releases/tag/v0.5.1)
+[![Version](https://img.shields.io/badge/Version-v0.6.0__a%20%28Pre--1.0%20Dev%29-F59E0B?style=for-the-badge)](https://github.com/Henni9000/PySlate/releases/tag/v0.6.0_a)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024--36)-3DDC84?style=for-the-badge&logo=android&logoColor=black)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4%20%7C%20Compose%20M3-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
-[![Python Runtime](https://img.shields.io/badge/Python-3.13%20On--Device-3776AB?style=for-the-badge&logo=python&logoColor=white)](#on-device-python-runtime--packages)
+[![Python Runtime](https://img.shields.io/badge/Runtime-Python%20Subset%20(Kotlin)-3776AB?style=for-the-badge&logo=python&logoColor=white)](#core-capabilities)
 [![Android Dev APK CI](https://github.com/henni9000/pyslate/actions/workflows/android-dev-apk.yml/badge.svg?style=for-the-badge)](.github/workflows/android-dev-apk.yml)
 [![Built with Google AI Studio](https://img.shields.io/badge/Built%20with-Google%20AI%20Studio-4285F4?style=for-the-badge&logo=google&logoColor=white)](#ai-development-disclosure)
 
-[Latest Release](#latest-release) · [What's New](#whats-new) · [Core Capabilities](#core-capabilities) · [Extensions](community-extensions/CONTRIBUTING.md) · [Architecture](#architecture) · [Build & CI](#building-from-source)
+[Latest Release](#latest-release) · [What's New](#whats-new) · [Core Capabilities](#core-capabilities) · [Extensions](community-extensions/CONTRIBUTING.md) · [Architecture](#architecture) · [Build & CI](#building-from-source) · [License](#license)
 
 </div>
 
@@ -19,20 +20,22 @@
 
 > [!NOTE]
 > ### AI Development Disclosure
-> PySlate was designed, engineered, and iterated using **Google AI Studio**. From Jetpack Compose Material 3 screens and adaptive tablet layouts to the on-device Python interpreter, intelligent `.pyi` code completion engine, Git/Checkpoint systems, and Robolectric test suite, Google AI Studio played a central role across the entire development lifecycle.
+> PySlate was designed, engineered, and iterated using **Google AI Studio**. From Jetpack Compose Material 3 screens and adaptive tablet layouts to the on-device Kotlin Python-subset interpreter, intelligent `.pyi` code completion engine, Git/Checkpoint systems, and Robolectric test suite, Google AI Studio played a central role across the entire development lifecycle.
 
 ---
 
 ## Latest Release
 
 <!-- LATEST_RELEASE_START -->
-### Latest Release Overview — [v0.5.1](https://github.com/Henni9000/PySlate/releases/tag/v0.5.1)
+### Latest Release Overview — [v0.6.0_a](https://github.com/Henni9000/PySlate/releases/tag/v0.6.0_a)
 
-> **Version:** `v0.5.1` (build `501`) · **Date:** `2026-12-12` · **Type:** Patch Release  
-> **APK Artifact:** [`pyslate-v0.5.1-build501.apk`](https://github.com/Henni9000/PySlate/releases/tag/v0.5.1) · [**Open Release on GitHub ↗**](https://github.com/Henni9000/PySlate/releases/tag/v0.5.1)
+> **Version:** `v0.6.0_a` (build `600`) · **Date:** `2026-12-13` · **Type:** Breaking Security / Structure Epoch  
+> **APK Artifact:** [`pyslate-v0.6.0_a-build600.apk`](https://github.com/Henni9000/PySlate/releases/tag/v0.6.0_a) · [**Open Release on GitHub ↗**](https://github.com/Henni9000/PySlate/releases/tag/v0.6.0_a)
 
 **Features & Improvements**
-- Add MIT License to the project
+- Switch to private release keystore signing (`epoch _a`) with modularized AST Python-subset engine & ViewModel coordinators
+- Add [`UPDATE_NOTICE.md`](UPDATE_NOTICE.md) release guidance surfaced in GitHub Releases and inside the in-app updater
+- Automatically detect new epoch letters (`x.x.x_a`, `x.x.x_b`, …) in-app and save the APK into `Downloads` instead of attempting blocked in-place installation
 <!-- LATEST_RELEASE_END -->
 
 ---
@@ -46,7 +49,7 @@
 - **PyPI Version Picker & Compatibility Guard** — Pick any released package version from PyPI instead of forcing latest, guarded by real OS network checks and warnings for native C-extension (`cpXX`/ABI) or dependency mismatches.
 - **Community & Custom Extensions** — Browse and install approved extensions from [`community-extensions/`](community-extensions/CONTRIBUTING.md) on GitHub or import local `.zip` bundles supporting both declarative snippets/themes and Python lifecycle hooks.
 - **Developer Quality-of-Life Suite** — Live **Symbol Outline**, custom **Run Configurations** (`args`, `env`, `cwd`), **Dev Tools Pane** (Regex tester + JSON formatter), clickable **Traceback** file/line links, and persistent **REPL History**.
-- **Auto-Updated README Version Badge & Overview** — Every CI release automatically updates the Version button at the top of `README.md` to link directly to the newest release tag alongside a short overview of every update.
+- **Auto-Updated README Version Badge & Epoch Update Notices** — Every CI release automatically updates the Version button at the top of `README.md`, includes [`UPDATE_NOTICE.md`](UPDATE_NOTICE.md), and flags breaking epoch boundaries (`x.x.x_a`, `x.x.x_b`) so PySlate saves the APK cleanly to `Downloads` for manual reinstall.
 
 ---
 
@@ -56,8 +59,8 @@
 | :--- | :--- |
 | **Code Editor & UX** | Built on **Sora Editor**, customizable accent colors & 6 dark syntax presets (*PySlate Slate, Monokai, Dracula, One Dark, Nord, GitHub Dark*), bracket matching, line-start `#` comment toggle, responsive hardware/IME keyboard handling, and **Zen Mode**. |
 | **Smart Tooling** | Universal `.pyi` & chained autocomplete, missing-import detector, live PEP 8 linting with `+import` quick-fix, PEP 8 formatter, **Symbol Outline**, **Search & Replace**, **Dev Tools** (Regex & JSON), **Docs & Snippets Hub**, and **Command Palette** (`Ctrl+P` / `:line`). |
-| **Python 3.13 Engine** | On-device execution supporting classes, inheritance, `@property`, decorators, generators (`yield` / `yield from`), `match`/`case`, closures, f-strings with format specs, exceptions hierarchy, relative package imports, custom **Run Configurations**, and clickable tracebacks. |
-| **Packages & Venvs** | Isolated virtual environments, full **PyPI version selector** for pure-Python `.whl` packages, live connectivity checks, Android ABI / dependency compatibility warnings, and `requirements.txt` export. |
+| **Python-Subset Engine** | Built-in token/AST **Kotlin Python-subset interpreter** (plus optional external native CPython binary if bundled/installed on device). Supports classes, inheritance, `@property`, decorators, generators (`yield` / `yield from`), `match`/`case`, closures, comprehensions, f-strings with format specs, exception hierarchy, relative imports, custom **Run Configurations**, and clickable tracebacks. *(Compiled C-extension wheels such as NumPy/SciPy are not supported without a native CPython binary.)* |
+| **Packages & Venvs** | Isolated virtual environments, full **PyPI version selector** for pure-Python `.whl` packages, live connectivity checks, Android ABI / C-extension compatibility warnings, built-in `requests`/`PyYAML` shims, and `requirements.txt` export. |
 | **Checkpoints & Git** | Optional automatic + manual **Code Checkpoints** with line diffs & restore, paired with full **Eclipse JGit** (`init`, `clone`, `commit`, `pull`, `push`, inline diffs) and optional **Google Sign-In + Firebase Firestore** sync. |
 | **Extensions System** | Dual-mode plugin engine loading community registry packages from GitHub (`community-extensions/`) or local `.zip` archives — supporting declarative snippets, themes, commands, and sandboxed Python hooks. |
 | **Graphics & Output** | Live `pygame` window dialog (touch-to-mouse translation, virtual D-Pad + A/B buttons, FPS readout, PNG snapshot export), `PIL.Image` / `ImageDraw` rendering, and automatic file-tree sync. |
@@ -68,10 +71,10 @@
 ## Stdlib & Android Bridge
 
 <details>
-<summary><strong>Included Python Modules & Native Android APIs</strong></summary>
+<summary><strong>Included Python-Subset Modules & Native Android APIs</strong></summary>
 
-### Built-in Python & Enriched Stdlib
-`math`, `cmath`, `random`, `statistics`, `decimal`, `fractions`, `json`, `csv`, `re`, `datetime`, `time`, `collections` (`Counter`, `deque`, `defaultdict`, `namedtuple`), `itertools`, `functools` (`lru_cache`, `reduce`), `dataclasses`, `typing`, `pathlib`, `io` (`StringIO`), `os`, `sys`, `hashlib`, `base64`, `heapq`, `bisect`, `sqlite3`, `asyncio`, `uuid`, `urllib.parse`, `yaml`, `pygame`, `PIL` (`Image`, `ImageDraw`, `ImageFont`), `android`.
+### Built-in Stdlib Modules
+`math`, `cmath`, `random`, `statistics`, `decimal`, `fractions`, `json`, `csv`, `re`, `datetime`, `time`, `collections` (`Counter`, `deque`, `defaultdict`, `namedtuple`), `itertools`, `functools` (`lru_cache`, `reduce`), `dataclasses`, `typing`, `pathlib`, `io` (`StringIO`), `os`, `sys`, `hashlib`, `base64`, `heapq`, `bisect`, `sqlite3`, `asyncio`, `uuid`, `urllib.parse`, `yaml`, `requests`, `pygame`, `PIL` (`Image`, `ImageDraw`, `ImageFont`), `android`.
 
 ### Native `android` Python Module
 | Function | Description |
@@ -119,8 +122,8 @@
 ### Repository Layout
 ```text
 ├── .github/
-│   ├── scripts/                   # Smart SemVer resolver, README & release notes updater, keystore tools
-│   └── workflows/                 # Automated CI unit/Robolectric tests, APK build & README/release sync
+│   ├── scripts/                   # Smart SemVer resolver, README & release notes updater, keystore helpers
+│   └── workflows/                 # Automated CI unit/Robolectric tests, signed release APK build & README sync
 ├── community-extensions/          # Approved community extension registry & contributor guide
 ├── app/src/main/java/com/example/
 │   ├── auth/                      # Google Sign-In via Credential Manager
@@ -129,7 +132,7 @@
 │   ├── extension/                 # Community GitHub & ZIP extension installer + Python hook runner
 │   ├── git/                       # Eclipse JGit wrapper (clone, commit, pull, push, diff)
 │   ├── model/                     # IDE UI models, syntax palettes, DataStore preferences
-│   ├── runtime/                   # On-device Python 3.13 interpreter, stdlib, Pygame, PyPI version resolver
+│   ├── runtime/                   # Modular Python-subset Lexer/AST/Parser/Evaluator, stdlib, Pygame, PyPI resolver
 │   ├── service/                   # Foreground Service for background script execution
 │   ├── sync/                      # Optional Firebase cloud sync repository
 │   ├── ui/
@@ -137,7 +140,7 @@
 │   │   ├── screens/               # Workspace IDE, Settings, Sync Center, Welcome screens
 │   │   └── theme/                 # Slate + Accent M3 theme and JetBrains Mono typography
 │   ├── update/                    # Pre-1.0 GitHub Release checker & animated in-app APK installer
-│   ├── viewmodel/                 # IdeViewModel state orchestration
+│   ├── viewmodel/                 # IdeUiState + feature coordinators & IdeViewModel facade
 │   └── workspace/                 # Local project storage, SAF trees & device-wide file repository
 └── app/src/test/java/com/example/ # Interpreter, completion, checkpoint, extension & Robolectric UI/VM tests
 ```
@@ -166,12 +169,28 @@ The compiled debug APK is written to:
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### Versioning & Smart In-App Updates
-PySlate is in active pre-1.0 development (`v0.5.1`, tracked in [`version.properties`](version.properties)). Every release increments `VERSION_CODE` monotonically so Android can upgrade in-place over previous installs.
+### Release Signing & CI Secrets
+GitHub Releases are built with `:app:assembleRelease` and signed strictly using a **private release keystore** stored in GitHub Actions Secrets (no signing keys or passwords are committed to the repository):
+- `RELEASE_KEYSTORE_BASE64` — Base64-encoded `.jks`/`.keystore` containing the `upload` key alias
+- `RELEASE_STORE_PASSWORD` — Keystore password
+- `RELEASE_KEY_PASSWORD` — Key password for alias `upload`
 
-The automated GitHub Actions pipeline uses a **Smart SemVer Resolver** ([`.github/scripts/resolve_version.py`](.github/scripts/resolve_version.py)) alongside [`.github/scripts/update_readme.py`](.github/scripts/update_readme.py):
-- **Small Code Changes (`x.x.+1`)** — Triggered by bug fixes, refactoring, documentation, or small diffs (`fix:`, `chore:`, `docs:`, under 8 files or 250 lines changed). For example, `v0.4.0` → `v0.4.1`.
-- **Big Updates (`x.+1.0`)** — Triggered by feature additions, breaking changes, or large updates (`feat:`, `feat!:`, `BREAKING CHANGE:`, `major:`, or diffs of 8+ files / 250+ lines). For example, `v0.4.x` → `v0.5.0`.
-- **Automatic README & Release Overview Sync** — After publishing each release, CI automatically updates the Version button in `README.md` to link directly to the newest release tag (`releases/tag/vX.Y.Z`) and refreshes the categorized **Latest Release Overview** in both `README.md` and the GitHub Release notes.
-- **Manual Overrides** — Push a git tag (e.g. `git tag v0.5.0 && git push --tags`) or use the GitHub Actions **Run workflow** dropdown to select `auto`, `minor`, or `patch`, or specify an exact version override.
-- **In-App Installation** — Every published release attaches the built APK (`pyslate-vX.Y.Z-buildNNN.apk`) so installed copies check, download, verify, and launch the Android package installer directly inside PySlate.
+> [!IMPORTANT]
+> Releases prior to private release signing used a public debug key. Existing users upgrading to a privately signed release APK must perform a **one-time uninstall and reinstall** so Android accepts the new signing certificate. Subsequent privately signed updates upgrade in-place seamlessly.
+
+### Versioning & Smart In-App Updates
+PySlate is in active pre-1.0 development (`v0.6.0_a`, tracked in [`version.properties`](version.properties)). Every release increments `VERSION_CODE` monotonically so Android can upgrade in-place within the same signing/structure epoch.
+
+The automated GitHub Actions pipeline uses a **Smart SemVer Resolver** ([`.github/scripts/resolve_version.py`](.github/scripts/resolve_version.py)) alongside [`.github/scripts/update_readme.py`](.github/scripts/update_readme.py) and [`UPDATE_NOTICE.md`](UPDATE_NOTICE.md):
+- **Small Code Changes (`x.x.+1_a`)** — Triggered by bug fixes, refactoring, documentation, or small diffs (`fix:`, `chore:`, `docs:`, under 8 files or 250 lines changed), preserving the active epoch letter (`v0.6.0_a` → `v0.6.1_a`).
+- **Big Updates (`x.+1.0_a`)** — Triggered by feature additions, breaking changes, or large updates (`feat:`, `feat!:`, `BREAKING CHANGE:`, `major:`, or diffs of 8+ files / 250+ lines).
+- **Breaking Security / Structure Epochs (`x.x.x_a` → `x.+1.0_b`)** — Triggered via `epoch:` / `[epoch]` commits or the `epoch` workflow input whenever a signing key rotation or major structural shift prevents safe in-place Android upgrades. When PySlate detects a new epoch letter, direct in-app installation is blocked, `UPDATE_NOTICE.md` is displayed, and the APK is saved directly into your phone's **Downloads** folder for a clean uninstall + reinstall.
+- **Automatic README & Release Overview Sync** — After publishing each release, CI automatically updates the Version button in `README.md` to link directly to the newest release tag (`releases/tag/vX.Y.Z_a`) and attaches `UPDATE_NOTICE.md` to the release overview.
+- **Manual Overrides** — Push a git tag (e.g. `git tag v0.6.0_a && git push --tags`) or use the GitHub Actions **Run workflow** dropdown to select `auto`, `minor`, `patch`, or `epoch`, or specify an exact version override.
+- **In-App Installation** — Within the same epoch letter, PySlate downloads, verifies, and launches the Android package installer directly inside the app.
+
+---
+
+## License
+
+PySlate is licensed under the **MIT License** — see [`LICENSE`](LICENSE) for the full text (`Copyright (c) 2026 Henni9000`). Community contributions and third-party extensions are welcome under these terms.

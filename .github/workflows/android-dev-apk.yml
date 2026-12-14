@@ -23,7 +23,7 @@ on:
         required: false
         type: string
       bump_type:
-        description: 'Version bump strategy (auto / minor (x.+1.0) / patch (x.x.+1))'
+        description: 'Version bump strategy (auto / minor / patch / epoch)'
         required: false
         default: 'auto'
         type: choice
@@ -31,6 +31,7 @@ on:
           - auto
           - minor
           - patch
+          - epoch
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -52,6 +53,7 @@ jobs:
       bump_type: ${{ steps.version.outputs.bump_type }}
       bump_reason: ${{ steps.version.outputs.bump_reason }}
       prev_tag: ${{ steps.version.outputs.prev_tag }}
+      has_release_signing: ${{ steps.signing.outputs.has_release_signing }}
       artifact_name: pyslate-v${{ steps.version.outputs.name }}-build${{ steps.version.outputs.code }}
 
     steps:
@@ -145,11 +147,28 @@ jobs:
           set -o pipefail
           ls -la "$SDK_ROOT/platforms" "$SDK_ROOT/build-tools" 2>/dev/null || true
 
-      - name: Prepare debug signing keystore
+      - name: Prepare signing keystores (private release via secrets + ephemeral debug for unit tests)
+        id: signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         shell: bash
         run: |
           chmod +x .github/scripts/prepare_keystore.py
-          python3 .github/scripts/prepare_keystore.py debug.keystore debug.keystore.base64
+          # Always ensure a fresh ephemeral debug keystore for debug unit test compilation only
+          rm -f debug.keystore
+          python3 .github/scripts/prepare_keystore.py debug debug.keystore non_existent_debug.b64
+
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_STORE_PASSWORD" ] && [ -n "$RELEASE_KEY_PASSWORD" ]; then
+            REL_KS="${{ runner.temp }}/release-upload.jks"
+            python3 .github/scripts/prepare_keystore.py release "$REL_KS"
+            echo "has_release_signing=true" >> "$GITHUB_OUTPUT"
+            echo "release_keystore_path=$REL_KS" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Private release signing secrets (RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_PASSWORD) are not configured. Building ephemeral debug APK for verification only; release publishing will be skipped."
+            echo "has_release_signing=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Ensure Gradle wrapper is ready
         shell: bash
@@ -194,7 +213,22 @@ jobs:
             fi
           fi
 
-      - name: Build versioned debug APK
+      - name: Build versioned Release APK (private secret key)
+        if: steps.signing.outputs.has_release_signing == 'true'
+        env:
+          GRADLE_OPTS: "-Xmx512m -Dfile.encoding=UTF-8"
+          KEYSTORE_PATH: ${{ steps.signing.outputs.release_keystore_path }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: >
+          ./gradlew :app:assembleRelease
+          -PversionName="${{ steps.version.outputs.name }}"
+          -PversionCode="${{ steps.version.outputs.code }}"
+          --no-configuration-cache --stacktrace --max-workers=2
+          -Dorg.gradle.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+
+      - name: Build ephemeral Debug APK (PR / fallback verification)
+        if: steps.signing.outputs.has_release_signing != 'true'
         env:
           GRADLE_OPTS: "-Xmx512m -Dfile.encoding=UTF-8"
         run: >
@@ -218,9 +252,13 @@ jobs:
         id: apk
         shell: bash
         run: |
-          RAW_APK=$(find app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' | head -n 1)
+          if [ "${{ steps.signing.outputs.has_release_signing }}" = "true" ]; then
+            RAW_APK=$(find app/build/outputs/apk/release -maxdepth 2 -type f -name '*.apk' | head -n 1)
+          else
+            RAW_APK=$(find app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' | head -n 1)
+          fi
           if [ -z "$RAW_APK" ]; then
-            echo "No debug APK found in app/build/outputs/apk/debug" >&2
+            echo "No built APK found" >&2
             exit 1
           fi
           OUT_DIR="dist-apk"
@@ -253,7 +291,8 @@ jobs:
     name: Publish GitHub Release APK
     needs: build-dev-apk
     if: >-
-      github.event_name != 'pull_request' && (
+      github.event_name != 'pull_request' &&
+      needs.build-dev-apk.outputs.has_release_signing == 'true' && (
         startsWith(github.ref, 'refs/tags/v') ||
         github.ref == 'refs/heads/main' ||
         github.ref == 'refs/heads/master' ||
@@ -299,7 +338,8 @@ jobs:
             --bump-reason "$BUMP_REASON" \
             --prev-tag "$PREV_TAG" \
             --notes-out "${{ runner.temp }}/release-notes.md" \
-            --version-properties version.properties
+            --version-properties version.properties \
+            --update-notice UPDATE_NOTICE.md
 
       - name: Create or update GitHub Release with APK
         env:
@@ -316,16 +356,20 @@ jobs:
             exit 1
           fi
           NOTES_FILE="${{ runner.temp }}/release-notes.md"
+          EXTRA_ASSETS=()
+          if [ -f "UPDATE_NOTICE.md" ]; then
+            EXTRA_ASSETS+=("UPDATE_NOTICE.md")
+          fi
 
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" "$APK_FILE" --clobber
+            gh release upload "$TAG_NAME" "$APK_FILE" "${EXTRA_ASSETS[@]}" --clobber
             gh release edit "$TAG_NAME" --notes-file "$NOTES_FILE" || true
           else
             PRE_FLAG=""
             if [ "$IS_PRE" = "true" ]; then
               PRE_FLAG="--prerelease"
             fi
-            gh release create "$TAG_NAME" "$APK_FILE" \
+            gh release create "$TAG_NAME" "$APK_FILE" "${EXTRA_ASSETS[@]}" \
               --target "$TARGET_SHA" \
               --title "PySlate $TAG_NAME" \
               --notes-file "$NOTES_FILE" \

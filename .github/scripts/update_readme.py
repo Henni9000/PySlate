@@ -33,8 +33,17 @@ LATEST_RELEASE_BLOCK_PATTERN = re.compile(
 )
 
 INLINE_DEV_VERSION_PATTERN = re.compile(
-    r"(PySlate is in active pre-1\.0 development \(`)v?[0-9A-Za-z.\-]+(`)"
+    r"(PySlate is in active pre-1\.0 development \(`)v?[0-9A-Za-z._\-]+(`)"
 )
+
+
+def extract_update_notice(notice_path: str) -> str:
+    if not notice_path or not os.path.isfile(notice_path):
+        return ""
+    with open(notice_path, "r", encoding="utf-8", errors="ignore") as f:
+        raw = f.read()
+    m = re.search(r"<!-- UPDATE_NOTICE_START -->(.*?)<!-- UPDATE_NOTICE_END -->", raw, re.DOTALL)
+    return (m.group(1) if m else raw).strip()
 
 
 def run_git(args: List[str]) -> Tuple[int, str]:
@@ -121,8 +130,8 @@ def format_version_badge(version_name: str, repo_slug: str, is_prerelease: bool)
     tag = f"v{clean_ver}"
     release_url = f"https://github.com/{repo_slug}/releases/tag/{tag}"
     suffix = " (Pre-1.0 Dev)" if is_prerelease else " (Release)"
-    # Shields.io uses '--' to escape literal hyphens in path segments
-    badge_text = f"{tag}{suffix}".replace("-", "--")
+    # Shields.io uses '__' for literal underscores and '--' for literal hyphens in path segments
+    badge_text = f"{tag}{suffix}".replace("_", "__").replace("-", "--")
     encoded_text = quote(badge_text, safe="-_")
     color = "F59E0B" if is_prerelease else "10B981"
     return (
@@ -146,8 +155,11 @@ def build_overview_markdown(
     release_url = f"https://github.com/{repo_slug}/releases/tag/{tag}"
     apk_name = f"pyslate-{tag}-build{version_code}.apk"
     date_str = release_date or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-    kind_label = "Feature / Minor Release" if bump_type == "minor" else (
-        "Patch Release" if bump_type == "patch" else "Tagged Release"
+    kind_label = (
+        "Breaking Security / Structure Epoch" if bump_type == "epoch"
+        else "Feature / Minor Release" if bump_type == "minor"
+        else "Patch Release" if bump_type == "patch"
+        else "Tagged Release"
     )
 
     lines = [
@@ -230,6 +242,7 @@ def update_version_properties(prop_path: str, version_name: str, version_code: s
     content = (
         "# Canonical pre-1.0.0 version configuration for PySlate.\n"
         "# Increment VERSION_CODE monotonically so Android can upgrade in-place over older installs.\n"
+        "# Epoch suffix (_a, _b, ...) indicates breaking signing/security/structural boundaries requiring clean reinstall.\n"
         f"VERSION_NAME={clean_ver}\n"
         f"VERSION_CODE={version_code}\n"
         f"UPDATE_REPO={existing_repo}\n"
@@ -241,15 +254,16 @@ def update_version_properties(prop_path: str, version_name: str, version_code: s
 def main() -> None:
     parser = argparse.ArgumentParser(description="Update README.md and generate release notes overview")
     parser.add_argument("--readme", default="README.md", help="Path to README.md")
-    parser.add_argument("--version-name", required=True, help="Release version (e.g. 0.4.0)")
-    parser.add_argument("--version-code", required=True, help="Release versionCode (e.g. 400)")
+    parser.add_argument("--version-name", required=True, help="Release version (e.g. 0.6.0_a)")
+    parser.add_argument("--version-code", required=True, help="Release versionCode (e.g. 600)")
     parser.add_argument("--repo", required=True, help="GitHub repository owner/name")
     parser.add_argument("--prerelease", default="true", help="'true' or 'false'")
-    parser.add_argument("--bump-type", default="auto", help="minor / patch / explicit")
+    parser.add_argument("--bump-type", default="auto", help="epoch / minor / patch / explicit")
     parser.add_argument("--bump-reason", default="", help="Reason from resolve_version.py")
     parser.add_argument("--prev-tag", default="", help="Previous release tag for commit diff")
     parser.add_argument("--notes-out", default="", help="Optional path to write GitHub Release notes")
     parser.add_argument("--version-properties", default="", help="Optional version.properties path to sync")
+    parser.add_argument("--update-notice", default="UPDATE_NOTICE.md", help="Optional UPDATE_NOTICE.md path")
     args = parser.parse_args()
 
     clean_ver = args.version_name.lstrip("vV").strip()
@@ -270,7 +284,14 @@ def main() -> None:
     )
 
     if args.notes_out:
-        notes_content = f"Pre-1.0 development release ({tag}, versionCode: {args.version_code.strip()})\n\n{overview_md}\n"
+        notice_md = extract_update_notice(args.update_notice)
+        notes_parts = [
+            f"Pre-1.0 development release ({tag}, versionCode: {args.version_code.strip()})",
+            overview_md,
+        ]
+        if notice_md:
+            notes_parts.append(f"---\n\n{notice_md}")
+        notes_content = "\n\n".join(notes_parts).rstrip() + "\n"
         with open(args.notes_out, "w", encoding="utf-8") as f:
             f.write(notes_content)
 
