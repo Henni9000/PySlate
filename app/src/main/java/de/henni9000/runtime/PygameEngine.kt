@@ -401,6 +401,10 @@ class PygameSession {
         private set
 
     @Volatile
+    var keepWindowOpenAfterExit: Boolean = false
+        private set
+
+    @Volatile
     private var activeScreen: PySurfaceData? = null
 
     @Volatile
@@ -423,6 +427,7 @@ class PygameSession {
         mouseLeftDown = false
         quitRequested = false
         isWindowOpen = false
+        keepWindowOpenAfterExit = false
         activeScreen = null
         windowTitle = "Pygame Window"
         windowIcon = null
@@ -432,7 +437,17 @@ class PygameSession {
 
     fun closeWindow() {
         isWindowOpen = false
+        keepWindowOpenAfterExit = false
         _frameState.value = _frameState.value.copy(isOpen = false)
+    }
+
+    fun showStaticSurface(surface: PySurfaceData, title: String = "Figure 1") {
+        quitRequested = false
+        windowTitle = title
+        activeScreen = surface
+        isWindowOpen = true
+        keepWindowOpenAfterExit = true
+        publishFrame()
     }
 
     fun requestQuit() {
@@ -467,12 +482,7 @@ class PygameSession {
 
     fun getCurrentSurfaceSnapshot(): PySurfaceData? {
         val screen = activeScreen ?: return null
-        return PySurfaceData(
-            width = screen.width,
-            height = screen.height,
-            bgColorArgb = screen.bgColorArgb,
-            ops = screen.ops.toMutableList()
-        )
+        return screen.copySurface()
     }
 
     private fun makeEvent(type: Long, extra: Map<String, Any?> = emptyMap()): PyInstance {

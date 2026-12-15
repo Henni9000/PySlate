@@ -197,21 +197,48 @@ object PyLexer {
                     }
                     if (!isRaw && input[i] == '\\' && i + 1 < input.length) {
                         val next = input[i + 1]
-                        sb.append(
-                            when (next) {
-                                'n' -> '\n'
-                                't' -> '\t'
-                                'r' -> '\r'
-                                '0' -> '\u0000'
-                                '\\' -> '\\'
-                                '\'' -> '\''
-                                '"' -> '"'
-                                else -> "\\$next"
+                        when (next) {
+                            '\n' -> i += 2
+                            'a' -> { sb.append('\u0007'); i += 2 }
+                            'b' -> { sb.append('\b'); i += 2 }
+                            'f' -> { sb.append('\u000C'); i += 2 }
+                            'n' -> { sb.append('\n'); i += 2 }
+                            'r' -> { sb.append('\r'); i += 2 }
+                            't' -> { sb.append('\t'); i += 2 }
+                            'v' -> { sb.append('\u000B'); i += 2 }
+                            '0' -> { sb.append('\u0000'); i += 2 }
+                            '\\' -> { sb.append('\\'); i += 2 }
+                            '\'' -> { sb.append('\''); i += 2 }
+                            '"' -> { sb.append('"'); i += 2 }
+                            'x' -> {
+                                if (i + 3 < input.length) {
+                                    val hex = input.substring(i + 2, i + 4)
+                                    val cp = hex.toIntOrNull(16)
+                                    if (cp != null) { sb.append(cp.toChar()); i += 4 } else { sb.append("\\x"); i += 2 }
+                                } else { sb.append("\\x"); i += 2 }
                             }
-                        )
-                        i += 2
-                    } else if (isRaw && input[i] == '\\' && i + 1 < input.length && input[i + 1] == quoteChar) {
-                        sb.append('\\').append(quoteChar)
+                            'u' -> {
+                                if (i + 5 < input.length) {
+                                    val hex = input.substring(i + 2, i + 6)
+                                    val cp = hex.toIntOrNull(16)
+                                    if (cp != null) { sb.append(cp.toChar()); i += 6 } else { sb.append("\\u"); i += 2 }
+                                } else { sb.append("\\u"); i += 2 }
+                            }
+                            'U' -> {
+                                if (i + 9 < input.length) {
+                                    val hex = input.substring(i + 2, i + 10)
+                                    val cp = hex.toIntOrNull(16)
+                                    if (cp != null && Character.isValidCodePoint(cp)) {
+                                        sb.append(String(Character.toChars(cp))); i += 10
+                                    } else {
+                                        sb.append("\\U"); i += 2
+                                    }
+                                } else { sb.append("\\U"); i += 2 }
+                            }
+                            else -> { sb.append('\\').append(next); i += 2 }
+                        }
+                    } else if (isRaw && input[i] == '\\' && i + 1 < input.length) {
+                        sb.append('\\').append(input[i + 1])
                         i += 2
                     } else {
                         sb.append(input[i])

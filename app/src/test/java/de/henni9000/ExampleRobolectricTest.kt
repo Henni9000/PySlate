@@ -1501,7 +1501,7 @@ class ExampleRobolectricTest {
                 assertFalse("sibling secret leaked into hook output", out.contains("SIBLING_LEAK"))
                 assertTrue("inside workspace read should work: $out", out.contains("ws:inside-ok"))
                 assertTrue("allowlisted re should work: $out", out.contains("allow_re:True"))
-                assertTrue("allowlisted json should work: $out", out.contains("allow_json:{\"ok\":1}"))
+                assertTrue("allowlisted json should work: $out", out.contains("allow_json:{\"ok\": 1}"))
                 assertFalse("outside secret leaked into hook output", out.contains("TOP_SECRET_VALUE"))
             } finally {
                 File(workspaceDir.parentFile, workspaceDir.name + "_evil").deleteRecursively()

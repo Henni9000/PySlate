@@ -67,6 +67,7 @@ object PythonExtendedStdlib {
             "logging" -> createLoggingModule(interp)
             "textwrap" -> createTextwrapModule()
             "unittest" -> createUnittestModule(interp)
+            "asyncio" -> createAsyncioModule(interp)
             "android" -> {
                 if (interp.sandboxedExtensionMode) {
                     throw PyInterpreterException("PermissionError: module 'android' is disabled in sandboxed extension hooks", 0, "PermissionError")
@@ -75,6 +76,24 @@ object PythonExtendedStdlib {
             }
             else -> null
         }
+    }
+
+    private fun createAsyncioModule(interp: PythonInterpreter): PyModule {
+        return PyModule("asyncio", linkedMapOf(
+            "run" to PyBuiltin("run") { args, _ -> args.firstOrNull() },
+            "sleep" to PyBuiltin("sleep") { args, _ ->
+                val ms = (PythonStdlib.toDouble(args.firstOrNull()) * 1000).toLong().coerceIn(0, 5000)
+                val remaining = interp.remainingTimeBudgetMs()
+                if (remaining != null && ms > remaining) {
+                    throw PyInterpreterException("TimeoutError: asyncio.sleep(${ms}ms) exceeds remaining execution time budget", 0, "TimeoutError")
+                }
+                kotlinx.coroutines.delay(ms)
+                interp.checkExecutionLimits(0)
+                null
+            },
+            "gather" to PyBuiltin("gather") { args, _ -> args.toMutableList() },
+            "create_task" to PyBuiltin("create_task") { args, _ -> args.firstOrNull() }
+        ))
     }
 
     fun createCollectionsModule(interp: PythonInterpreter): PyModule {
@@ -138,7 +157,10 @@ object PythonExtendedStdlib {
                     "keys" to PyBuiltin("keys") { _, _ -> map.keys.toMutableList() },
                     "values" to PyBuiltin("values") { _, _ -> map.values.toMutableList() },
                     "items" to PyBuiltin("items") { _, _ -> map.entries.map { PyTuple(listOf(it.key, it.value)) }.toMutableList() },
-                    "get" to PyBuiltin("get") { args, _ -> map[args.firstOrNull()] ?: args.getOrNull(1) },
+                    "get" to PyBuiltin("get") { args, _ ->
+                        val k = args.firstOrNull()
+                        if (map.containsKey(k)) map[k] else args.getOrNull(1)
+                    },
                     "clear" to PyBuiltin("clear") { _, _ -> map.clear(); null },
                     "copy" to PyBuiltin("copy") { _, _ -> makeCounter(map) }
                 )
@@ -248,7 +270,10 @@ object PythonExtendedStdlib {
                         null
                     },
                     "__len__" to PyBuiltin("__len__") { _, _ -> map.size.toLong() },
-                    "get" to PyBuiltin("get") { args, _ -> map[args.firstOrNull()] ?: args.getOrNull(1) },
+                    "get" to PyBuiltin("get") { args, _ ->
+                        val k = args.firstOrNull()
+                        if (map.containsKey(k)) map[k] else args.getOrNull(1)
+                    },
                     "keys" to PyBuiltin("keys") { _, _ -> map.keys.toMutableList() },
                     "values" to PyBuiltin("values") { _, _ -> map.values.toMutableList() },
                     "items" to PyBuiltin("items") { _, _ -> map.entries.map { PyTuple(listOf(it.key, it.value)) }.toMutableList() },

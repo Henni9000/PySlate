@@ -92,6 +92,7 @@ object PyParser {
         var sawArrow = false
         for (i in tokens.indices) {
             val t = tokens[i]
+            if (t.type != PyTokenType.SYMBOL) continue
             when (t.text) {
                 "(", "[", "{" -> depth++
                 ")", "]", "}" -> depth = (depth - 1).coerceAtLeast(0)
@@ -602,12 +603,14 @@ object PyParser {
         var start = 0
         for (i in tokens.indices) {
             val t = tokens[i]
-            when (t.text) {
-                "(", "[", "{" -> depth++
-                ")", "]", "}" -> depth = (depth - 1).coerceAtLeast(0)
-                symbol -> if (depth == 0) {
-                    parts.add(tokens.subList(start, i))
-                    start = i + 1
+            if (t.type == PyTokenType.SYMBOL) {
+                when (t.text) {
+                    "(", "[", "{" -> depth++
+                    ")", "]", "}" -> depth = (depth - 1).coerceAtLeast(0)
+                    symbol -> if (depth == 0) {
+                        parts.add(tokens.subList(start, i))
+                        start = i + 1
+                    }
                 }
             }
         }
@@ -619,17 +622,19 @@ object PyParser {
         var depth = 0
         for (i in tokens.indices) {
             val t = tokens[i]
-            when (t.text) {
-                "(", "[", "{" -> depth++
-                ")", "]", "}" -> depth = (depth - 1).coerceAtLeast(0)
-                else -> if (depth == 0 && pred(t)) return i
+            if (t.type == PyTokenType.SYMBOL && t.text in listOf("(", "[", "{")) {
+                depth++
+            } else if (t.type == PyTokenType.SYMBOL && t.text in listOf(")", "]", "}")) {
+                depth = (depth - 1).coerceAtLeast(0)
+            } else if (depth == 0 && pred(t)) {
+                return i
             }
         }
         return -1
     }
 
     private fun findTopLevelSymbol(tokens: List<PyToken>, symbol: String): Int =
-        findTopLevelMatching(tokens) { it.text == symbol }
+        findTopLevelMatching(tokens) { it.type == PyTokenType.SYMBOL && it.text == symbol }
 
     private fun findTopLevelIdent(tokens: List<PyToken>, ident: String): Int =
         findTopLevelMatching(tokens) { it.type == PyTokenType.IDENT && it.text == ident }
@@ -639,10 +644,12 @@ object PyParser {
         var depth = 0
         for (i in tokens.indices) {
             val t = tokens[i]
-            when (t.text) {
-                "(", "[", "{" -> depth++
-                ")", "]", "}" -> depth = (depth - 1).coerceAtLeast(0)
-                symbol -> if (depth == 0) out.add(i)
+            if (t.type == PyTokenType.SYMBOL) {
+                when (t.text) {
+                    "(", "[", "{" -> depth++
+                    ")", "]", "}" -> depth = (depth - 1).coerceAtLeast(0)
+                    symbol -> if (depth == 0) out.add(i)
+                }
             }
         }
         return out
@@ -652,10 +659,12 @@ object PyParser {
         var depth = 0
         for (i in tokens.lastIndex downTo 0) {
             val t = tokens[i]
-            when (t.text) {
-                ")", "]", "}" -> depth++
-                "(", "[", "{" -> depth = (depth - 1).coerceAtLeast(0)
-                symbol -> if (depth == 0) return i
+            if (t.type == PyTokenType.SYMBOL) {
+                when (t.text) {
+                    ")", "]", "}" -> depth++
+                    "(", "[", "{" -> depth = (depth - 1).coerceAtLeast(0)
+                    symbol -> if (depth == 0) return i
+                }
             }
         }
         return -1
@@ -664,11 +673,14 @@ object PyParser {
     private fun findMatchingDelimiter(tokens: List<PyToken>, openIdx: Int, open: String, close: String): Int {
         var depth = 0
         for (i in openIdx until tokens.size) {
-            when (tokens[i].text) {
-                open -> depth++
-                close -> {
-                    depth--
-                    if (depth == 0) return i
+            val t = tokens[i]
+            if (t.type == PyTokenType.SYMBOL) {
+                when (t.text) {
+                    open -> depth++
+                    close -> {
+                        depth--
+                        if (depth == 0) return i
+                    }
                 }
             }
         }
@@ -678,11 +690,14 @@ object PyParser {
     private fun findMatchingOpeningBefore(tokens: List<PyToken>, closeIdx: Int, open: String, close: String): Int {
         var depth = 0
         for (i in closeIdx downTo 0) {
-            when (tokens[i].text) {
-                close -> depth++
-                open -> {
-                    depth--
-                    if (depth == 0) return i
+            val t = tokens[i]
+            if (t.type == PyTokenType.SYMBOL) {
+                when (t.text) {
+                    close -> depth++
+                    open -> {
+                        depth--
+                        if (depth == 0) return i
+                    }
                 }
             }
         }
@@ -691,7 +706,9 @@ object PyParser {
 
     private fun stripOuterDelim(tokens: List<PyToken>, open: String, close: String): List<PyToken> {
         var cur = tokens
-        while (cur.size >= 2 && cur.first().text == open && findMatchingDelimiter(cur, 0, open, close) == cur.lastIndex) {
+        while (cur.size >= 2 && cur.first().type == PyTokenType.SYMBOL && cur.first().text == open &&
+            findMatchingDelimiter(cur, 0, open, close) == cur.lastIndex
+        ) {
             cur = cur.subList(1, cur.lastIndex)
         }
         return cur

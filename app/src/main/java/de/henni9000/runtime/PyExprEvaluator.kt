@@ -45,8 +45,14 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
 
         private fun peek(offset: Int = 0): PyToken? = tokens.getOrNull(pos + offset)
         private fun consume(): PyToken = tokens[pos++]
+        private fun isOpOrKw(tok: PyToken?, text: String): Boolean =
+            tok != null && (tok.type == PyTokenType.SYMBOL || tok.type == PyTokenType.IDENT) && tok.text == text
+        private fun isSym(tok: PyToken?, text: String): Boolean =
+            tok != null && tok.type == PyTokenType.SYMBOL && tok.text == text
+        private fun isKw(tok: PyToken?, text: String): Boolean =
+            tok != null && tok.type == PyTokenType.IDENT && tok.text == text
         private fun match(text: String): Boolean {
-            if (peek()?.text == text) {
+            if (isOpOrKw(peek(), text)) {
                 pos++
                 return true
             }
@@ -55,7 +61,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
 
         suspend fun parseExprOrTuple(): Any? {
             val first = parseLambda()
-            if (peek()?.text == ",") {
+            if (isSym(peek(), ",")) {
                 val items = mutableListOf(first)
                 while (match(",")) {
                     if (peek() == null) break
@@ -72,21 +78,27 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                 val paramTokens = collectUntilTopLevel(listOf(":"))
                 if (!match(":")) throw PyInterpreterException("SyntaxError: expected ':' in lambda", line, "SyntaxError")
                 val params = PyParser.parseParamDefs(paramTokens)
+                val evaluatedDefaults = linkedMapOf<String, Any?>()
+                for (p in params) {
+                    if (p.defaultTokens != null) {
+                        evaluatedDefaults[p.name] = evalExprTokens(p.defaultTokens, scope, line)
+                    }
+                }
                 val bodyTokens = mutableListOf<PyToken>()
                 var depth = 0
                 while (peek() != null) {
                     val t = peek()!!
-                    if (depth == 0 && t.text in listOf(",", ")", "]", "}")) break
-                    if (t.text in listOf("(", "[", "{")) depth++
-                    if (t.text in listOf(")", "]", "}")) {
+                    if (depth == 0 && t.type == PyTokenType.SYMBOL && t.text in listOf(",", ")", "]", "}")) break
+                    if (t.type == PyTokenType.SYMBOL && t.text in listOf("(", "[", "{")) depth++
+                    if (t.type == PyTokenType.SYMBOL && t.text in listOf(")", "]", "}")) {
                         if (depth == 0) break
                         depth--
                     }
                     bodyTokens.add(consume())
                 }
-                return PyFunction("<lambda>", params, emptyList(), scope, exprBodyTokens = bodyTokens)
+                return PyFunction("<lambda>", params, emptyList(), scope, exprBodyTokens = bodyTokens, evaluatedDefaults = evaluatedDefaults)
             }
-            if (peek()?.type == PyTokenType.IDENT && peek(1)?.text == ":=") {
+            if (peek()?.type == PyTokenType.IDENT && isSym(peek(1), ":=")) {
                 val targetName = consume().text
                 consume() // :=
                 val assigned = parseLambda()
@@ -101,10 +113,10 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
             var inLambdaParams = false
             while (peek() != null) {
                 val t = peek()!!
-                if (depth == 0) {
-                    if (t.text == "lambda") {
+                if (depth == 0 && (t.type == PyTokenType.SYMBOL || t.type == PyTokenType.IDENT)) {
+                    if (t.type == PyTokenType.IDENT && t.text == "lambda") {
                         inLambdaParams = true
-                    } else if (t.text == ":" && inLambdaParams) {
+                    } else if (t.type == PyTokenType.SYMBOL && t.text == ":" && inLambdaParams) {
                         inLambdaParams = false
                         consume()
                         continue
@@ -112,8 +124,8 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                         break
                     }
                 }
-                if (t.text in listOf("(", "[", "{")) depth++
-                else if (t.text in listOf(")", "]", "}")) {
+                if (t.type == PyTokenType.SYMBOL && t.text in listOf("(", "[", "{")) depth++
+                else if (t.type == PyTokenType.SYMBOL && t.text in listOf(")", "]", "}")) {
                     if (depth == 0) break
                     depth--
                 }
@@ -127,15 +139,15 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
             var hasTopLevelIf = false
             while (scanPos < tokens.size) {
                 val t = tokens[scanPos]
-                if (depth == 0) {
-                    if (t.text == "if") {
+                if (depth == 0 && (t.type == PyTokenType.SYMBOL || t.type == PyTokenType.IDENT)) {
+                    if (t.type == PyTokenType.IDENT && t.text == "if") {
                         hasTopLevelIf = true
                         break
                     }
                     if (t.text in listOf(",", ")", "]", "}", "for", "else", ":", "=", ":=")) break
                 }
-                if (t.text in listOf("(", "[", "{")) depth++
-                else if (t.text in listOf(")", "]", "}")) {
+                if (t.type == PyTokenType.SYMBOL && t.text in listOf("(", "[", "{")) depth++
+                else if (t.type == PyTokenType.SYMBOL && t.text in listOf(")", "]", "}")) {
                     if (depth == 0) break
                     depth--
                 }
@@ -189,7 +201,8 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
             var hasChain = false
             var chainResult = true
             while (true) {
-                val op = peek()?.text
+                val tok = peek()
+                val op = if (tok != null && (tok.type == PyTokenType.SYMBOL || tok.type == PyTokenType.IDENT)) tok.text else null
                 if (op in compOps) {
                     consume()
                     val negated = op == "is" && match("not")
@@ -213,7 +226,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                     hasChain = true
                     chainResult = chainResult && stepRes
                     left = right
-                } else if (op == "not" && peek(1)?.text == "in") {
+                } else if (op == "not" && isKw(peek(1), "in")) {
                     consume(); consume()
                     val right = parseBitOr()
                     hasChain = true
@@ -228,8 +241,14 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
             var left = parseBitXor()
             while (match("|")) {
                 val right = parseBitXor()
-                left = if (left is PySet && right is PySet) PySet(LinkedHashSet(left.items + right.items))
-                else PythonStdlib.toLong(left) or PythonStdlib.toLong(right)
+                left = when {
+                    left is PySet && right is PySet -> PySet(LinkedHashSet(left.items + right.items))
+                    left is Map<*, *> && right is Map<*, *> -> linkedMapOf<Any?, Any?>().apply {
+                        left.forEach { (k, v) -> put(k, v) }
+                        right.forEach { (k, v) -> put(k, v) }
+                    }
+                    else -> PythonStdlib.toLong(left) or PythonStdlib.toLong(right)
+                }
             }
             return left
         }
@@ -255,7 +274,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
 
         suspend fun parseShift(): Any? {
             var left = parseAddSub()
-            while (peek()?.text == "<<" || peek()?.text == ">>") {
+            while (isSym(peek(), "<<") || isSym(peek(), ">>")) {
                 val op = consume().text
                 val right = PythonStdlib.toLong(parseAddSub()).toInt()
                 left = if (op == "<<") PythonStdlib.toLong(left) shl right else PythonStdlib.toLong(left) shr right
@@ -265,7 +284,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
 
         suspend fun parseAddSub(): Any? {
             var left = parseMulDiv()
-            while (peek()?.text == "+" || peek()?.text == "-") {
+            while (isSym(peek(), "+") || isSym(peek(), "-")) {
                 val op = consume().text
                 val right = parseMulDiv()
                 left = applyBinary(op, left, right, line)
@@ -275,7 +294,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
 
         suspend fun parseMulDiv(): Any? {
             var left = parseUnary()
-            while (peek()?.text in listOf("*", "/", "//", "%")) {
+            while (peek()?.let { it.type == PyTokenType.SYMBOL && it.text in listOf("*", "/", "//", "%") } == true) {
                 val op = consume().text
                 val right = parseUnary()
                 left = applyBinary(op, left, right, line)
@@ -305,16 +324,21 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                 }
                 match("+") -> {
                     val v = parseUnary()
-                    if (v is PyInstance) {
-                        val posFn = v.fields["__pos__"] ?: interp.lookupClassMember(v.pyClass, "__pos__")
-                        when (posFn) {
-                            is PyFunction -> interp.callCallable(PyBoundMethod(v, posFn), emptyList(), emptyMap(), line)
-                            is PyBuiltin -> posFn.invoke(if (posFn.isStatic) emptyList() else listOf(v), emptyMap())
-                            else -> v
+                    when (v) {
+                        is Boolean -> if (v) 1L else 0L
+                        is PyInstance -> {
+                            val posFn = v.fields["__pos__"] ?: interp.lookupClassMember(v.pyClass, "__pos__")
+                            when (posFn) {
+                                is PyFunction -> interp.callCallable(PyBoundMethod(v, posFn), emptyList(), emptyMap(), line)
+                                is PyBuiltin -> posFn.invoke(if (posFn.isStatic) emptyList() else listOf(v), emptyMap())
+                                else -> v
+                            }
                         }
-                    } else v
+                        else -> v
+                    }
                 }
                 match("~") -> PythonStdlib.toLong(parseUnary()).inv()
+                match("await") -> parseUnary()
                 else -> parsePower()
             }
         }
@@ -340,13 +364,13 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                     match("(") -> {
                         val posArgs = mutableListOf<Any?>()
                         val kwArgs = linkedMapOf<String, Any?>()
-                        while (peek() != null && peek()?.text != ")") {
+                        while (peek() != null && !isSym(peek(), ")")) {
                             if (match("**")) {
                                 val mapVal = parseLambda()
                                 if (mapVal is Map<*, *>) mapVal.forEach { (k, v) -> kwArgs[k.toString()] = v }
                             } else if (match("*")) {
                                 posArgs.addAll(PythonStdlib.toIterable(parseLambda(), line, interp))
-                            } else if (peek()?.type == PyTokenType.IDENT && peek(1)?.text == "=") {
+                            } else if (peek()?.type == PyTokenType.IDENT && isSym(peek(1), "=")) {
                                 val k = consume().text
                                 consume()
                                 kwArgs[k] = parseLambda()
@@ -354,7 +378,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                                 if (posArgs.isEmpty() && kwArgs.isEmpty()) {
                                     val saveArgPos = pos
                                     val genExprTokens = collectUntilTopLevel(listOf("for", ",", ")"))
-                                    if (peek()?.text == "for") {
+                                    if (isKw(peek(), "for")) {
                                         val genItems = evalComprehension(listOf(genExprTokens), scope, line, closing = ")")
                                         posArgs.add(PyGenerator(genItems.toList()))
                                         break
@@ -369,11 +393,11 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                         cur = interp.callCallable(cur, posArgs, kwArgs, line)
                     }
                     match("[") -> {
-                        val firstExpr = if (peek()?.text == ":") null else parseLambda()
+                        val firstExpr = if (isSym(peek(), ":")) null else parseLambda()
                         if (match(":")) {
-                            val secondExpr = if (peek()?.text == "]" || peek()?.text == ":") null else parseLambda()
+                            val secondExpr = if (isSym(peek(), "]") || isSym(peek(), ":")) null else parseLambda()
                             val stepExpr = if (match(":")) {
-                                if (peek()?.text == "]") null else parseLambda()
+                                if (isSym(peek(), "]")) null else parseLambda()
                             } else null
                             if (!match("]")) throw PyInterpreterException("SyntaxError: expected ']'", line, "SyntaxError")
                             cur = sliceValue(cur, firstExpr, secondExpr, stepExpr, line)
@@ -429,7 +453,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                         if (match(")")) return PyTuple(emptyList())
                         val savePos = pos
                         val firstTokens = collectUntilTopLevel(listOf("for", ",", ")"))
-                        if (peek()?.text == "for") {
+                        if (isKw(peek(), "for")) {
                             val out = evalComprehension(listOf(firstTokens), scope, line, closing = ")")
                             match(")")
                             return PyGenerator(out.toList())
@@ -438,7 +462,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                         val first = parseLambda()
                         if (match(",")) {
                             val tuple = mutableListOf(first)
-                            while (peek() != null && peek()?.text != ")") {
+                            while (peek() != null && !isSym(peek(), ")")) {
                                 tuple.add(parseLambda())
                                 if (!match(",")) break
                             }
@@ -454,14 +478,14 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                         if (match("]")) return mutableListOf<Any?>()
                         val savePos = pos
                         val firstExprTokens = collectUntilTopLevel(listOf("for", ",", "]"))
-                        if (peek()?.text == "for") {
+                        if (isKw(peek(), "for")) {
                             val out = evalComprehension(listOf(firstExprTokens), scope, line, closing = "]")
                             match("]")
                             return out
                         }
                         pos = savePos
                         val list = mutableListOf<Any?>()
-                        while (peek() != null && peek()?.text != "]") {
+                        while (peek() != null && !isSym(peek(), "]")) {
                             if (match("*")) list.addAll(PythonStdlib.toIterable(parseLambda(), line, interp))
                             else list.add(parseLambda())
                             if (!match(",")) break
@@ -474,11 +498,11 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                         if (match("}")) return linkedMapOf<Any?, Any?>()
                         val savePos = pos
                         val keyOrElemTokens = collectUntilTopLevel(listOf(":", "for", ",", "}"))
-                        when (peek()?.text) {
-                            ":" -> {
+                        when {
+                            isSym(peek(), ":") -> {
                                 consume()
                                 val valTokens = collectUntilTopLevel(listOf("for", ",", "}"))
-                                if (peek()?.text == "for") {
+                                if (isKw(peek(), "for")) {
                                     val pairs = evalComprehension(listOf(keyOrElemTokens, valTokens), scope, line, closing = "}")
                                     match("}")
                                     val map = linkedMapOf<Any?, Any?>()
@@ -491,7 +515,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                                 }
                                 pos = savePos
                                 val map = linkedMapOf<Any?, Any?>()
-                                while (peek() != null && peek()?.text != "}") {
+                                while (peek() != null && !isSym(peek(), "}")) {
                                     if (match("**")) {
                                         val merged = parseLambda()
                                         if (merged is Map<*, *>) merged.forEach { (k, v) -> map[k] = v }
@@ -505,7 +529,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                                 if (!match("}")) throw PyInterpreterException("SyntaxError: expected '}'", line, "SyntaxError")
                                 map
                             }
-                            "for" -> {
+                            isKw(peek(), "for") -> {
                                 val items = evalComprehension(listOf(keyOrElemTokens), scope, line, closing = "}")
                                 match("}")
                                 PySet(LinkedHashSet(items))
@@ -513,7 +537,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                             else -> {
                                 pos = savePos
                                 val set = PySet()
-                                while (peek() != null && peek()?.text != "}") {
+                                while (peek() != null && !isSym(peek(), "}")) {
                                     if (match("*")) set.items.addAll(PythonStdlib.toIterable(parseLambda(), line, interp))
                                     else set.items.add(parseLambda())
                                     if (!match(",")) break
@@ -575,9 +599,9 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
             var depth = 0
             while (peek() != null) {
                 val t = peek()!!
-                if (depth == 0 && t.text in stopWords) break
-                if (t.text in listOf("(", "[", "{")) depth++
-                if (t.text in listOf(")", "]", "}")) {
+                if (depth == 0 && (t.type == PyTokenType.SYMBOL || t.type == PyTokenType.IDENT) && t.text in stopWords) break
+                if (t.type == PyTokenType.SYMBOL && t.text in listOf("(", "[", "{")) depth++
+                if (t.type == PyTokenType.SYMBOL && t.text in listOf(")", "]", "}")) {
                     if (depth == 0) break
                     depth--
                 }
@@ -672,18 +696,39 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
 
     suspend fun deleteTarget(target: PyTarget, scope: PyScope, line: Int) {
         when (target) {
-            is PyTarget.Name -> scope.remove(target.name)
+            is PyTarget.Name -> {
+                if (!scope.contains(target.name)) {
+                    throw PyInterpreterException("NameError: name '${target.name}' is not defined", line, "NameError")
+                }
+                scope.remove(target.name)
+            }
+            is PyTarget.Attr -> {
+                val obj = evalExprTokens(target.objTokens, scope, line)
+                if (obj is PyInstance) {
+                    if (!obj.fields.containsKey(target.attr)) {
+                        throw PyInterpreterException("AttributeError: '${obj.pyClass.name}' object has no attribute '${target.attr}'", line, "AttributeError")
+                    }
+                    obj.fields.remove(target.attr)
+                }
+            }
             is PyTarget.Subscript -> {
                 val container = evalExprTokens(target.objTokens, scope, line)
                 val key = evalExprTokens(target.keyTokens, scope, line)
-                if (container is MutableMap<*, *>) container.remove(key)
-                else if (container is MutableList<*>) {
-                    var idx = PythonStdlib.toLong(key).toInt()
-                    if (idx < 0) idx += container.size
-                    if (idx in container.indices) container.removeAt(idx)
+                when (container) {
+                    is MutableMap<*, *> -> {
+                        if (!container.containsKey(key)) throw PyInterpreterException("KeyError: $key", line, "KeyError")
+                        container.remove(key)
+                    }
+                    is MutableList<*> -> {
+                        var idx = PythonStdlib.toLong(key).toInt()
+                        if (idx < 0) idx += container.size
+                        if (idx !in container.indices) throw PyInterpreterException("IndexError: list assignment index out of range", line, "IndexError")
+                        container.removeAt(idx)
+                    }
                 }
             }
-            else -> Unit
+            is PyTarget.Tuple -> target.items.forEach { deleteTarget(it, scope, line) }
+            is PyTarget.Starred -> deleteTarget(target.inner, scope, line)
         }
     }
 
@@ -822,7 +867,10 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                 "*" -> a * b
                 "/" -> if (b == 0.0) throw PyInterpreterException("ZeroDivisionError: float division by zero", line, "ZeroDivisionError") else a / b
                 "//" -> if (b == 0.0) throw PyInterpreterException("ZeroDivisionError: float floor division by zero", line, "ZeroDivisionError") else floor(a / b)
-                "%" -> if (b == 0.0) throw PyInterpreterException("ZeroDivisionError: float modulo", line, "ZeroDivisionError") else ((a % b) + b) % b
+                "%" -> if (b == 0.0) throw PyInterpreterException("ZeroDivisionError: float modulo", line, "ZeroDivisionError") else {
+                    val r = a % b
+                    if (r != 0.0 && ((r < 0.0) != (b < 0.0))) r + b else r
+                }
                 "**" -> a.pow(b)
                 else -> 0.0
             }
@@ -835,7 +883,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                 "*" -> a * b
                 "//" -> if (b == 0L) throw PyInterpreterException("ZeroDivisionError: integer division or modulo by zero", line, "ZeroDivisionError") else Math.floorDiv(a, b)
                 "%" -> if (b == 0L) throw PyInterpreterException("ZeroDivisionError: integer division or modulo by zero", line, "ZeroDivisionError") else Math.floorMod(a, b)
-                "**" -> if (b < 0L) a.toDouble().pow(b.toDouble()) else a.toDouble().pow(b.toDouble()).toLong()
+                "**" -> if (b < 0L) a.toDouble().pow(b.toDouble()) else PythonStdlib.intPow(a, b)
                 else -> 0L
             }
         }
@@ -857,21 +905,51 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                 }
                 val inner = raw.substring(i + 1, end)
                 val colonIdx = if (inner.trimStart().startsWith("lambda ")) -1 else findTopLevelCharColon(inner)
-                val rawExprPart = if (colonIdx != -1) inner.substring(0, colonIdx) else inner
+                val lhs = if (colonIdx != -1) inner.substring(0, colonIdx) else inner
                 val specPart = if (colonIdx != -1) inner.substring(colonIdx + 1) else null
 
-                if (specPart == null && rawExprPart.endsWith("=") &&
-                    !rawExprPart.endsWith("==") && !rawExprPart.endsWith("!=") &&
-                    !rawExprPart.endsWith("<=") && !rawExprPart.endsWith(">=")
-                ) {
-                    val expr = rawExprPart.dropLast(1)
-                    val valResult = evalExpr(expr, scope, line)
-                    sb.append(expr).append('=').append(PythonStdlib.formatPyRepr(valResult))
-                } else {
-                    val valResult = evalExpr(rawExprPart, scope, line)
-                    val formatted = if (specPart != null) PythonStdlib.formatSpec(valResult, specPart) else interp.formatPyStrAsync(valResult, line)
-                    sb.append(formatted)
+                var work = lhs
+                var conv: Char? = null
+                val trimmedRight = work.trimEnd()
+                if (trimmedRight.length >= 2) {
+                    val tail2 = trimmedRight.takeLast(2)
+                    if (tail2 == "!r" || tail2 == "!s" || tail2 == "!a") {
+                        conv = tail2[1]
+                        work = trimmedRight.dropLast(2)
+                    }
                 }
+                val eqTrimmed = work.trimEnd()
+                val hasDebugEq = eqTrimmed.endsWith("=") &&
+                    !eqTrimmed.endsWith("==") && !eqTrimmed.endsWith("!=") &&
+                    !eqTrimmed.endsWith("<=") && !eqTrimmed.endsWith(">=") &&
+                    !eqTrimmed.endsWith(":=")
+                val debugPrefix: String?
+                val exprCode: String
+                if (hasDebugEq) {
+                    val eqPos = work.lastIndexOf('=')
+                    debugPrefix = lhs.substring(0, eqPos + 1) + lhs.substring(eqPos + 1).takeWhile { it == ' ' }
+                    exprCode = work.substring(0, eqPos)
+                } else {
+                    debugPrefix = null
+                    exprCode = work
+                }
+
+                val valResult = evalExpr(exprCode, scope, line)
+                val converted: Any? = when (conv) {
+                    'r' -> PythonStdlib.formatPyRepr(valResult)
+                    's' -> interp.formatPyStrAsync(valResult, line)
+                    'a' -> PythonStdlib.formatPyAscii(valResult)
+                    else -> if (hasDebugEq && specPart == null) PythonStdlib.formatPyRepr(valResult) else valResult
+                }
+                val formatted = if (specPart != null) {
+                    PythonStdlib.formatSpec(converted, specPart)
+                } else if (converted is String && (conv != null || hasDebugEq)) {
+                    converted
+                } else {
+                    interp.formatPyStrAsync(converted, line)
+                }
+                if (debugPrefix != null) sb.append(debugPrefix)
+                sb.append(formatted)
                 i = end + 1
             } else if (ch == '}' && i + 1 < raw.length && raw[i + 1] == '}') {
                 sb.append('}'); i += 2
@@ -981,35 +1059,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         return out
     }
 
-    private fun pyEquals(left: Any?, right: Any?): Boolean {
-        if (left == right) return true
-        if (left is PyInstance) {
-            val instEq = left.fields["__eq__"]
-            val clsEq = interp.lookupClassMember(left.pyClass, "__eq__")
-            when {
-                instEq is PyFunction -> return PythonStdlib.isTruthy(runBlocking { interp.callCallable(PyBoundMethod(left, instEq), listOf(right), emptyMap(), 0) })
-                instEq is PyBuiltin -> return PythonStdlib.isTruthy(runBlocking { instEq.invoke(listOf(right), emptyMap()) })
-                clsEq is PyFunction -> return PythonStdlib.isTruthy(runBlocking { interp.callCallable(PyBoundMethod(left, clsEq), listOf(right), emptyMap(), 0) })
-                clsEq is PyBuiltin -> return PythonStdlib.isTruthy(runBlocking { clsEq.invoke(if (clsEq.isStatic) listOf(right) else listOf(left, right), emptyMap()) })
-            }
-        }
-        if (right is PyInstance) {
-            val instEq = right.fields["__eq__"]
-            val clsEq = interp.lookupClassMember(right.pyClass, "__eq__")
-            when {
-                instEq is PyFunction -> return PythonStdlib.isTruthy(runBlocking { interp.callCallable(PyBoundMethod(right, instEq), listOf(left), emptyMap(), 0) })
-                instEq is PyBuiltin -> return PythonStdlib.isTruthy(runBlocking { instEq.invoke(listOf(left), emptyMap()) })
-                clsEq is PyFunction -> return PythonStdlib.isTruthy(runBlocking { interp.callCallable(PyBoundMethod(right, clsEq), listOf(left), emptyMap(), 0) })
-                clsEq is PyBuiltin -> return PythonStdlib.isTruthy(runBlocking { clsEq.invoke(if (clsEq.isStatic) listOf(left) else listOf(right, left), emptyMap()) })
-            }
-        }
-        if (left is Number && right is Number) return left.toDouble() == right.toDouble()
-        if (left is List<*> && right is List<*> && (left is PyTuple) == (right is PyTuple)) {
-            if (left.size != right.size) return false
-            return left.indices.all { pyEquals(left[it], right[it]) }
-        }
-        return false
-    }
+    private fun pyEquals(left: Any?, right: Any?): Boolean = PythonStdlib.pyEquals(left, right, interp)
 
     private fun parseNumberLiteral(text: String): Any {
         val clean = text.replace("_", "")

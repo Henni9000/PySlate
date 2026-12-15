@@ -36,6 +36,7 @@ class PythonInterpreter(
     private val callStack = mutableListOf<DebugFrame>()
     private val moduleCache = linkedMapOf<String, PyModule>()
     private val queuedInputs = ArrayDeque<String>()
+    private val activeExceptions = ArrayDeque<PyInterpreterException>()
     private var stepCounter = 0
     internal var activeScope: PyScope = globalScope
     private val evaluator = PyExprEvaluator(this)
@@ -194,11 +195,25 @@ class PythonInterpreter(
                     is DelStmt -> for (t in stmt.targets) evaluator.deleteTarget(t, scope, stmt.line)
                     is RaiseStmt -> {
                         if (stmt.exprTokens == null) {
-                            throw PyInterpreterException("RuntimeError: active exception re-raised", stmt.line, "RuntimeError")
+                            val active = activeExceptions.peekLast()
+                                ?: throw PyInterpreterException("RuntimeError: No active exception to reraise", stmt.line, "RuntimeError")
+                            throw active
                         }
                         val v = evaluator.evalExprTokens(stmt.exprTokens, scope, stmt.line)
-                        if (v is PyExceptionValue) throw PyInterpreterException(v.message, stmt.line, v.typeName)
-                        throw PyInterpreterException(v?.toString() ?: "Exception raised", stmt.line, "Exception")
+                        when (v) {
+                            is PyExceptionValue -> throw PyInterpreterException(v.message, stmt.line, v.typeName)
+                            is PyBuiltinType -> {
+                                val exObj = v.factory(emptyList(), emptyMap())
+                                if (exObj is PyExceptionValue) throw PyInterpreterException(exObj.message, stmt.line, exObj.typeName)
+                                throw PyInterpreterException(v.name, stmt.line, v.name)
+                            }
+                            is PyClass -> throw PyInterpreterException("", stmt.line, v.name)
+                            is PyInstance -> {
+                                val msg = (v.fields["args"] as? PyTuple)?.items?.firstOrNull()?.toString() ?: ""
+                                throw PyInterpreterException(msg, stmt.line, v.pyClass.name)
+                            }
+                            else -> throw PyInterpreterException(v?.toString() ?: "Exception raised", stmt.line, "Exception")
+                        }
                     }
                     is AssertStmt -> {
                         if (!PythonStdlib.isTruthy(evaluator.evalExprTokens(stmt.condTokens, scope, stmt.line))) {
@@ -312,6 +327,13 @@ class PythonInterpreter(
         val hasPropertyDec = "property" in decTexts
         val setterDec = decTexts.firstOrNull { it.endsWith(".setter") }
 
+        val evaluatedDefaults = linkedMapOf<String, Any?>()
+        for (p in stmt.params) {
+            if (p.defaultTokens != null) {
+                evaluatedDefaults[p.name] = evaluator.evalExprTokens(p.defaultTokens, scope, stmt.line)
+            }
+        }
+
         val rawFn = PyFunction(
             name = stmt.name,
             params = stmt.params,
@@ -321,7 +343,8 @@ class PythonInterpreter(
             isStatic = isStatic,
             isClassMethod = isClassMethod,
             isGenerator = stmt.isGenerator,
-            packageContext = currentPackage
+            packageContext = currentPackage,
+            evaluatedDefaults = evaluatedDefaults
         )
         var fnObj: Any? = when {
             hasPropertyDec -> PyProperty(getter = rawFn)
@@ -362,6 +385,9 @@ class PythonInterpreter(
 
     private suspend fun execWith(stmt: WithStmt, scope: PyScope, fileName: String, currentPackage: String): PySignal? {
         val managers = mutableListOf<Any?>()
+        var bodySig: PySignal? = null
+        var bodyEx: Throwable? = null
+        var suppressed = false
         try {
             for (item in stmt.items) {
                 val mgr = evaluator.evalExprTokens(item.contextExprTokens, scope, stmt.line)
@@ -372,15 +398,31 @@ class PythonInterpreter(
                 }.getOrElse { mgr }
                 if (item.asName != null) scope.set(item.asName, entered)
             }
-            return execBlock(stmt.body, scope, fileName, currentPackage)
+            bodySig = execBlock(stmt.body, scope, fileName, currentPackage)
+        } catch (t: Throwable) {
+            if (t is InterruptedException || t is kotlinx.coroutines.CancellationException) throw t
+            if (t is PyInterpreterException && (t.errorType == "TimeoutError" || t.errorType == "RecursionError")) throw t
+            bodyEx = t
         } finally {
+            val exArgs: List<Any?> = if (bodyEx != null) {
+                val errType = (bodyEx as? PyInterpreterException)?.errorType ?: "RuntimeError"
+                val errMsg = (bodyEx as? PyInterpreterException)?.rawMessage ?: (bodyEx.message ?: "Error")
+                listOf(errType, PyExceptionValue(errType, errMsg), null)
+            } else {
+                listOf(null, null, null)
+            }
             for (mgr in managers.asReversed()) {
-                runCatching {
+                val exitRes = runCatching {
                     val exitFn = resolveAttr(mgr, "__exit__", stmt.line)
-                    callCallable(exitFn, listOf(null, null, null), emptyMap(), stmt.line)
+                    callCallable(exitFn, exArgs, emptyMap(), stmt.line)
+                }.getOrNull()
+                if (bodyEx != null && PythonStdlib.isTruthy(exitRes)) {
+                    suppressed = true
                 }
             }
         }
+        if (bodyEx != null && !suppressed) throw bodyEx
+        return bodySig
     }
 
     private suspend fun execMatch(stmt: MatchStmt, scope: PyScope, fileName: String, currentPackage: String): PySignal? {
@@ -417,12 +459,18 @@ class PythonInterpreter(
                 caught = true
                 val errType = (e as? PyInterpreterException)?.errorType ?: "RuntimeError"
                 val errMsg = (e as? PyInterpreterException)?.rawMessage ?: (e.message ?: "Error")
+                val pyEx = (e as? PyInterpreterException) ?: PyInterpreterException(errMsg, stmt.line, errType)
                 var handled = false
                 for (exClause in stmt.exceptClauses) {
                     if (matchesExceptClause(exClause.typeNames, errType)) {
                         handled = true
                         if (exClause.alias != null) scope.set(exClause.alias, PyExceptionValue(errType, errMsg))
-                        sig = execBlock(exClause.body, scope, fileName, currentPackage)
+                        activeExceptions.addLast(pyEx)
+                        try {
+                            sig = execBlock(exClause.body, scope, fileName, currentPackage)
+                        } finally {
+                            activeExceptions.pollLast()
+                        }
                         break
                     }
                 }
@@ -462,12 +510,8 @@ class PythonInterpreter(
                 scope.set(aliasEntry.alias, loadModulePath(modName, stmt.line, currentPackage))
             } else {
                 val topName = modName.substringBefore(".")
-                val mod = loadModulePath(modName, stmt.line, currentPackage)
+                loadModulePath(modName, stmt.line, currentPackage)
                 val topMod = loadModule(topName, stmt.line)
-                if (modName.contains(".")) {
-                    val sub = modName.substringAfter(".")
-                    topMod.members[sub.substringBefore(".")] = mod
-                }
                 scope.set(topName, topMod)
             }
         }
@@ -522,6 +566,7 @@ class PythonInterpreter(
             prefix = "$prefix.$part"
             val existing = cur.members[part]
             cur = if (existing is PyModule) existing else loadModule(prefix, line).also { cur.members[part] = it }
+            moduleCache[prefix] = cur
         }
         return cur
     }
@@ -656,6 +701,9 @@ class PythonInterpreter(
                 val fullArgs = if (target.fn.isStatic) posArgs else listOf(target.instance) + posArgs
                 callCallable(target.fn, fullArgs, kwArgs, line)
             }
+            is PyBoundClassMethod -> {
+                callCallable(target.fn, listOf(target.cls) + posArgs, kwArgs, line)
+            }
             is PyBoundBuiltin -> {
                 val fullArgs = if (target.fn.isStatic) posArgs else listOf(target.instance) + posArgs
                 target.fn.invoke(fullArgs, kwArgs)
@@ -686,6 +734,7 @@ class PythonInterpreter(
                                     kwArgs[param.name]
                                 }
                                 !param.isKwOnly && posIdx < posArgs.size -> posArgs[posIdx++]
+                                target.evaluatedDefaults.containsKey(param.name) -> target.evaluatedDefaults[param.name]
                                 param.defaultTokens != null -> evaluator.evalExprTokens(param.defaultTokens, target.closure, line)
                                 else -> null
                             }
@@ -748,14 +797,15 @@ class PythonInterpreter(
                 ?: throw PyInterpreterException("AttributeError: module '${target.name}' has no attribute '$attr'", line, "AttributeError")
         }
         if (target is PyClass) {
-            return lookupClassMember(target, attr)
+            val member = lookupClassMember(target, attr)
                 ?: throw PyInterpreterException("AttributeError: type object '${target.name}' has no attribute '$attr'", line, "AttributeError")
+            return if (member is PyFunction && member.isClassMethod) PyBoundClassMethod(target, member) else member
         }
         if (target is PySuper) {
             val m = lookupClassMember(target.targetClass, attr)
                 ?: throw PyInterpreterException("AttributeError: 'super' object has no attribute '$attr'", line, "AttributeError")
             return when (m) {
-                is PyFunction -> PyBoundMethod(target.instance, m)
+                is PyFunction -> if (m.isClassMethod) PyBoundClassMethod(target.instance.pyClass, m) else PyBoundMethod(target.instance, m)
                 is PyBuiltin -> if (m.isStatic) m else PyBoundBuiltin(target.instance, m)
                 else -> m
             }
@@ -770,7 +820,7 @@ class PythonInterpreter(
             }
             if (clsMember != null) {
                 return when (clsMember) {
-                    is PyFunction -> PyBoundMethod(target, clsMember)
+                    is PyFunction -> if (clsMember.isClassMethod) PyBoundClassMethod(target.pyClass, clsMember) else PyBoundMethod(target, clsMember)
                     is PyBuiltin -> if (clsMember.isStatic) clsMember else PyBoundBuiltin(target, clsMember)
                     else -> clsMember
                 }

@@ -88,7 +88,7 @@ object PythonCompletionCatalog {
         "PIL", "android", "asyncio", "base64", "bisect", "cmath", "collections", "contextlib",
         "copy", "csv", "dataclasses", "datetime", "decimal", "enum", "fractions",
         "functools", "glob", "hashlib", "heapq", "http", "io", "itertools", "json",
-        "logging", "math", "os", "pathlib", "pprint", "pygame", "random", "re",
+        "logging", "math", "matplotlib", "os", "pathlib", "pprint", "pygame", "random", "re",
         "shutil", "socket", "sqlite3", "statistics", "struct", "subprocess", "sys",
         "time", "typing", "unittest", "urllib", "uuid"
     )
@@ -472,6 +472,27 @@ object PythonCompletionCatalog {
         ),
         "PIL.ImageDraw" to listOf(
             CompletionMemberSpec("Draw", "ImageDraw.Draw(im) -> ImageDraw")
+        ),
+        "matplotlib" to listOf(
+            CompletionMemberSpec("pyplot", "matplotlib.pyplot module", CompletionSuggestionKind.MODULE, "", "")
+        ),
+        "matplotlib.pyplot" to listOf(
+            CompletionMemberSpec("plot", "plt.plot(*args, color=..., label=...)"),
+            CompletionMemberSpec("scatter", "plt.scatter(x, y, s=..., c=...)"),
+            CompletionMemberSpec("bar", "plt.bar(x, height, width=0.8)"),
+            CompletionMemberSpec("barh", "plt.barh(y, width, height=0.8)"),
+            CompletionMemberSpec("hist", "plt.hist(x, bins=10)"),
+            CompletionMemberSpec("pie", "plt.pie(x, labels=None, autopct=None)"),
+            CompletionMemberSpec("subplots", "plt.subplots(nrows=1, ncols=1) -> (fig, ax)"),
+            CompletionMemberSpec("figure", "plt.figure(figsize=(8, 6), dpi=100)"),
+            CompletionMemberSpec("title", "plt.title(label)"),
+            CompletionMemberSpec("xlabel", "plt.xlabel(label)"),
+            CompletionMemberSpec("ylabel", "plt.ylabel(label)"),
+            CompletionMemberSpec("grid", "plt.grid(visible=True)"),
+            CompletionMemberSpec("legend", "plt.legend()"),
+            CompletionMemberSpec("tight_layout", "plt.tight_layout()"),
+            CompletionMemberSpec("savefig", "plt.savefig(fname)"),
+            CompletionMemberSpec("show", "plt.show()")
         ),
         "hashlib" to listOf(
             CompletionMemberSpec("sha256", "hashlib.sha256(data=b'')"),

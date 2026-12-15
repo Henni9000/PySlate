@@ -47,8 +47,8 @@ object ImportResolver {
         "venv", "warnings", "weakref", "xml", "zipfile", "zlib"
     )
 
-    // GUI, imaging & Android integration modules bundled directly into PySlate's runtime
-    val BUILTIN_RUNTIME_MODULES: Set<String> = setOf("pygame", "PIL", "android")
+    // GUI, imaging & plotting modules bundled directly into PySlate's runtime
+    val BUILTIN_RUNTIME_MODULES: Set<String> = setOf("pygame", "PIL", "matplotlib", "android")
 
     // Handles common import-to-PyPI package name mismatches
     val IMPORT_TO_PYPI_MAP: Map<String, String> = mapOf(

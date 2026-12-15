@@ -248,7 +248,8 @@ data class PyFunction(
     val isStatic: Boolean = false,
     val isClassMethod: Boolean = false,
     val isGenerator: Boolean = false,
-    val packageContext: String = ""
+    val packageContext: String = "",
+    val evaluatedDefaults: Map<String, Any?> = emptyMap()
 )
 
 data class PyProperty(
@@ -269,6 +270,11 @@ data class PyInstance(
 
 data class PyBoundMethod(
     val instance: PyInstance,
+    val fn: PyFunction
+)
+
+data class PyBoundClassMethod(
+    val cls: PyClass,
     val fn: PyFunction
 )
 

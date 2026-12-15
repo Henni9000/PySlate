@@ -329,7 +329,9 @@ internal class ExecutionCoordinator(
                 } catch (e: Exception) {
                     appendTerminal("Traceback: ${e.message ?: "Runtime error"}", isError = true)
                 } finally {
-                    pygameSession.closeWindow()
+                    if (!pygameSession.keepWindowOpenAfterExit) {
+                        pygameSession.closeWindow()
+                    }
                 }
             }
 
