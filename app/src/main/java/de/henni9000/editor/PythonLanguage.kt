@@ -147,12 +147,16 @@ class PythonLanguage(
         val BUILTIN_NAMES: Set<String> = PYTHON_BUILTINS.map { it.first }.toSet()
 
         val PYTHON_STDLIB_MODULES = listOf(
-            "PIL", "android", "asyncio", "bisect", "cmath", "collections", "contextlib",
-            "copy", "csv", "dataclasses", "datetime", "decimal", "enum", "fractions",
-            "functools", "glob", "hashlib", "heapq", "http", "io", "itertools", "json",
-            "logging", "math", "os", "pathlib", "pprint", "pygame", "random", "re",
-            "shutil", "socket", "sqlite3", "statistics", "struct", "subprocess", "sys",
-            "time", "typing", "unittest", "urllib", "uuid"
+            "PIL", "android", "argparse", "asyncio", "base64", "bisect", "cmath", "codecs",
+            "collections", "collections.abc", "contextlib", "copy", "csv", "dataclasses",
+            "datetime", "decimal", "difflib", "email", "enum", "errno", "fnmatch", "fractions",
+            "functools", "gc", "glob", "gzip", "hashlib", "heapq", "hmac", "html", "http",
+            "importlib", "inspect", "io", "ipaddress", "itertools", "json", "keyword", "linecache",
+            "locale", "logging", "math", "matplotlib", "mimetypes", "numbers", "numpy", "operator",
+            "os", "pathlib", "pickle", "platform", "pprint", "pygame", "queue", "random", "re",
+            "requests", "secrets", "shutil", "socket", "sqlite3", "statistics", "struct", "subprocess",
+            "sys", "tempfile", "threading", "time", "traceback", "types", "typing", "unicodedata",
+            "unittest", "urllib", "uuid", "warnings", "weakref", "xml", "yaml", "zipfile", "zlib"
         )
     }
 }

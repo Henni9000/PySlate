@@ -179,16 +179,18 @@ fun PygameWindowDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            IconButton(
-                                onClick = { showGamepad = !showGamepad },
-                                modifier = Modifier.size(38.dp).testTag("pygame_gamepad_toggle")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Gamepad,
-                                    contentDescription = "Toggle virtual controls",
-                                    tint = if (showGamepad) accent else SlateMutedGray,
-                                    modifier = Modifier.size(19.dp)
-                                )
+                            if (!frameState.isStaticPlot) {
+                                IconButton(
+                                    onClick = { showGamepad = !showGamepad },
+                                    modifier = Modifier.size(38.dp).testTag("pygame_gamepad_toggle")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Gamepad,
+                                        contentDescription = "Toggle virtual controls",
+                                        tint = if (showGamepad) accent else SlateMutedGray,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = onSaveSnapshot,
@@ -273,7 +275,7 @@ fun PygameWindowDialog(
                         }
                     }
 
-                if (showGamepad) {
+                if (showGamepad && !frameState.isStaticPlot) {
                     HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
                     Row(
                         modifier = Modifier
@@ -323,12 +325,16 @@ fun PygameWindowDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${frameState.width}×${frameState.height} · Touch canvas or toggle gamepad",
+                            text = if (frameState.isStaticPlot) {
+                                "${frameState.width}×${frameState.height} · Matplotlib Figure"
+                            } else {
+                                "${frameState.width}×${frameState.height} · Touch canvas or toggle gamepad"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = SlateMutedGray
                         )
                         Text(
-                            text = "Stop",
+                            text = if (frameState.isStaticPlot) "Close" else "Stop",
                             style = MaterialTheme.typography.labelMedium,
                             color = accent,
                             modifier = Modifier

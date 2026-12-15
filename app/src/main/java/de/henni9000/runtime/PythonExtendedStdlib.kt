@@ -331,6 +331,21 @@ object PythonExtendedStdlib {
                     fieldNames.zip(values).forEach { (k, v) -> fields[k] = v }
                     PyInstance(ntCls, fields)
                 }
+            },
+            "ChainMap" to run {
+                val cmCls = PyClass("ChainMap", emptyList(), linkedMapOf())
+                PyBuiltin("ChainMap") { args, _ ->
+                    val maps = args.filterIsInstance<Map<*, *>>().toMutableList()
+                    val combined = linkedMapOf<Any?, Any?>()
+                    maps.reversed().forEach { m -> m.forEach { (k, v) -> combined[k] = v } }
+                    PyInstance(cmCls, linkedMapOf(
+                        "_backing_map" to combined,
+                        "maps" to maps,
+                        "get" to PyBuiltin("get") { gArgs, _ -> combined[gArgs.firstOrNull()] ?: gArgs.getOrNull(1) },
+                        "keys" to PyBuiltin("keys") { _, _ -> combined.keys.toMutableList() },
+                        "values" to PyBuiltin("values") { _, _ -> combined.values.toMutableList() }
+                    ))
+                }
             }
         ))
     }
@@ -672,7 +687,26 @@ object PythonExtendedStdlib {
             "astuple" to PyBuiltin("astuple") { args, _ ->
                 val inst = args.firstOrNull() as? PyInstance
                 PyTuple(inst?.fields?.entries?.filter { !it.key.startsWith("__") }?.map { it.value } ?: emptyList())
-            }
+            },
+            "is_dataclass" to PyBuiltin("is_dataclass") { args, _ ->
+                val o = args.firstOrNull()
+                o is PyInstance || o is PyClass
+            },
+            "fields" to PyBuiltin("fields") { args, _ ->
+                val o = args.firstOrNull()
+                val fieldsMap = (o as? PyInstance)?.fields ?: (o as? PyClass)?.members ?: emptyMap<String, Any?>()
+                fieldsMap.keys.filter { !it.startsWith("__") }.map {
+                    PyInstance(PyClass("Field", emptyList(), linkedMapOf()), linkedMapOf("name" to it))
+                }.toMutableList()
+            },
+            "replace" to PyBuiltin("replace") { args, kwargs ->
+                val inst = args.firstOrNull() as? PyInstance ?: return@PyBuiltin null
+                val newFields = linkedMapOf<String, Any?>()
+                newFields.putAll(inst.fields)
+                newFields.putAll(kwargs)
+                PyInstance(inst.pyClass, newFields)
+            },
+            "MISSING" to PyClass("MISSING", emptyList(), linkedMapOf())
         ))
     }
 
@@ -1296,7 +1330,8 @@ object PythonExtendedStdlib {
             "Any", "Optional", "List", "Dict", "Tuple", "Set", "FrozenSet",
             "Union", "Callable", "Iterable", "Iterator", "Generator",
             "Sequence", "Mapping", "MutableMapping", "Literal", "Final",
-            "ClassVar", "Annotated", "Type"
+            "ClassVar", "Annotated", "Type", "Self", "Never", "NoReturn",
+            "Concatenate", "ParamSpec"
         )
         val members = linkedMapOf<String, Any?>()
         names.forEach { n -> members[n] = makeTypeHint(n) }
@@ -1305,13 +1340,28 @@ object PythonExtendedStdlib {
             PyClass("Generic", emptyList(), linkedMapOf())
         }))
         members["Protocol"] = PyClass("Protocol", emptyList(), linkedMapOf())
+        members["overload"] = PyBuiltin("overload") { args, _ -> args.firstOrNull() }
+        members["cast"] = PyBuiltin("cast") { args, _ -> args.getOrNull(1) }
+        members["TYPE_CHECKING"] = false
+        members["TypedDict"] = PyBuiltin("TypedDict") { args, _ ->
+            val name = args.firstOrNull()?.toString() ?: "TypedDict"
+            PyClass(name, emptyList(), linkedMapOf())
+        }
+        members["NamedTuple"] = PyBuiltin("NamedTuple") { args, _ ->
+            val name = args.firstOrNull()?.toString() ?: "NamedTuple"
+            PyClass(name, emptyList(), linkedMapOf())
+        }
+        members["get_origin"] = PyBuiltin("get_origin") { _, _ -> null }
+        members["get_args"] = PyBuiltin("get_args") { _, _ -> PyTuple(emptyList()) }
         return PyModule("typing", members)
     }
 
     private fun createAbcModule(): PyModule {
         val abcCls = PyClass("ABC", emptyList(), linkedMapOf())
+        val abcMetaCls = PyClass("ABCMeta", emptyList(), linkedMapOf())
         return PyModule("abc", linkedMapOf(
             "ABC" to abcCls,
+            "ABCMeta" to abcMetaCls,
             "abstractmethod" to PyBuiltin("abstractmethod") { args, _ -> args.firstOrNull() }
         ))
     }

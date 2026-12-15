@@ -103,13 +103,25 @@ private sealed interface MplSeries {
     }
 }
 
+private data class MplRenderTheme(
+    val figureBgArgb: Int = Color.WHITE,
+    val axesBgArgb: Int = Color.WHITE,
+    val spineColorArgb: Int = Color.rgb(40, 44, 52),
+    val textColorArgb: Int = Color.rgb(17, 24, 39),
+    val defaultGridEnabled: Boolean = false,
+    val gridColorArgb: Int = Color.rgb(218, 224, 232),
+    val gridLineStyle: MplLineStyle = MplLineStyle.SOLID,
+    val autolayout: Boolean = false,
+    val defaultLineWidth: Float = 2.5f
+)
+
 private class MplAxesState {
     var title: String = ""
     var xlabel: String = ""
     var ylabel: String = ""
-    var gridEnabled: Boolean = false
-    var gridColorArgb: Int = Color.rgb(218, 224, 232)
-    var gridLineStyle: MplLineStyle = MplLineStyle.SOLID
+    var gridEnabledOverride: Boolean? = null
+    var gridColorOverride: Int? = null
+    var gridLineStyleOverride: MplLineStyle? = null
     var legendEnabled: Boolean = false
     var xlimOverride: Pair<Double, Double>? = null
     var ylimOverride: Pair<Double, Double>? = null
@@ -128,7 +140,9 @@ private class MplAxesState {
         title = ""
         xlabel = ""
         ylabel = ""
-        gridEnabled = false
+        gridEnabledOverride = null
+        gridColorOverride = null
+        gridLineStyleOverride = null
         legendEnabled = false
         xlimOverride = null
         ylimOverride = null
@@ -149,6 +163,7 @@ private class MplFigureState(
     var heightPx: Int = 600
 ) {
     var suptitle: String = ""
+    var tightLayoutRequested: Boolean = false
     var nRows: Int = 1
     var nCols: Int = 1
     val axesList = mutableListOf(MplAxesState())
@@ -177,27 +192,137 @@ private class MplFigureState(
         return axesList[activeAxesIndex]
     }
 
-    fun renderSurface(): PySurfaceData {
-        val surf = PySurfaceData(widthPx.coerceIn(240, 2048), heightPx.coerceIn(180, 2048), Color.WHITE)
-        val topTitleSpace = if (suptitle.isNotBlank()) 44f else 12f
+    fun renderSurface(theme: MplRenderTheme = MplRenderTheme()): PySurfaceData {
+        val surf = PySurfaceData(widthPx.coerceIn(240, 2048), heightPx.coerceIn(180, 2048), theme.figureBgArgb)
+        val useTight = theme.autolayout || tightLayoutRequested
+        val topTitleSpace = if (suptitle.isNotBlank()) (if (useTight) 46f else 44f) else (if (useTight) 16f else 12f)
+        val outerPadX = if (useTight) 10f else 0f
+        val outerPadBottom = if (useTight) 8f else 0f
         if (suptitle.isNotBlank()) {
             val sz = 22f
             val estW = suptitle.length * sz * 0.56f
             val tx = ((widthPx - estW) / 2f).coerceIn(8f, (widthPx - 40f).coerceAtLeast(8f))
-            surf.ops.add(PyDrawOp.Text(tx, 10f, suptitle, sz, Color.rgb(20, 24, 31), bold = true))
+            surf.ops.add(PyDrawOp.Text(tx, 10f, suptitle, sz, theme.textColorArgb, bold = true))
         }
 
-        val cellW = widthPx.toFloat() / nCols
-        val cellH = (heightPx.toFloat() - topTitleSpace) / nRows
+        val cellW = (widthPx.toFloat() - outerPadX * 2f) / nCols
+        val cellH = (heightPx.toFloat() - topTitleSpace - outerPadBottom) / nRows
         for (idx in axesList.indices) {
             val r = idx / nCols
             val c = idx % nCols
-            val cellLeft = c * cellW
+            val cellLeft = outerPadX + c * cellW
             val cellTop = topTitleSpace + r * cellH
-            renderAxesIntoCell(surf, axesList[idx], cellLeft, cellTop, cellW, cellH)
+            renderAxesIntoCell(surf, axesList[idx], cellLeft, cellTop, cellW, cellH, theme)
         }
         return surf
     }
+}
+
+private fun defaultRcParamsMap(): LinkedHashMap<Any?, Any?> = linkedMapOf(
+    "figure.autolayout" to false,
+    "figure.facecolor" to "white",
+    "axes.facecolor" to "white",
+    "axes.edgecolor" to "#282c34",
+    "axes.labelcolor" to "#282c34",
+    "text.color" to "#111827",
+    "axes.grid" to false,
+    "grid.color" to "#dae0e8",
+    "grid.linestyle" to "-",
+    "lines.linewidth" to 2.5,
+    "font.size" to 12.0
+)
+
+private fun applyMplStylePreset(styleName: String, rcParams: MutableMap<Any?, Any?>) {
+    when (styleName.trim().lowercase(Locale.US)) {
+        "default", "classic", "_mpl-gallery" -> {
+            rcParams["figure.facecolor"] = "white"
+            rcParams["axes.facecolor"] = "white"
+            rcParams["axes.edgecolor"] = "#282c34"
+            rcParams["axes.labelcolor"] = "#282c34"
+            rcParams["text.color"] = "#111827"
+            rcParams["axes.grid"] = false
+            rcParams["grid.color"] = "#dae0e8"
+            rcParams["grid.linestyle"] = "-"
+            if (styleName.trim().equals("_mpl-gallery", ignoreCase = true)) {
+                rcParams["lines.linewidth"] = 2.0
+            }
+        }
+        "ggplot" -> {
+            rcParams["figure.facecolor"] = "white"
+            rcParams["axes.facecolor"] = "#ebebeb"
+            rcParams["axes.edgecolor"] = "#cccccc"
+            rcParams["axes.labelcolor"] = "#333333"
+            rcParams["text.color"] = "#1f2937"
+            rcParams["axes.grid"] = true
+            rcParams["grid.color"] = "white"
+            rcParams["grid.linestyle"] = "-"
+        }
+        "bmh" -> {
+            rcParams["figure.facecolor"] = "white"
+            rcParams["axes.facecolor"] = "#eeeeee"
+            rcParams["axes.edgecolor"] = "#bcbcbc"
+            rcParams["axes.labelcolor"] = "#282c34"
+            rcParams["text.color"] = "#111827"
+            rcParams["axes.grid"] = true
+            rcParams["grid.color"] = "#bcbcbc"
+            rcParams["grid.linestyle"] = "--"
+        }
+        "dark_background" -> {
+            rcParams["figure.facecolor"] = "#0f172a"
+            rcParams["axes.facecolor"] = "#1e293b"
+            rcParams["axes.edgecolor"] = "#cbd5e1"
+            rcParams["axes.labelcolor"] = "#f8fafc"
+            rcParams["text.color"] = "#f8fafc"
+            rcParams["axes.grid"] = false
+            rcParams["grid.color"] = "#334155"
+            rcParams["grid.linestyle"] = "-"
+        }
+        "seaborn-v0_8", "seaborn", "seaborn-v0_8-darkgrid", "seaborn-darkgrid" -> {
+            rcParams["figure.facecolor"] = "white"
+            rcParams["axes.facecolor"] = "#eaeaf2"
+            rcParams["axes.edgecolor"] = "#cbd5e1"
+            rcParams["axes.labelcolor"] = "#282c34"
+            rcParams["text.color"] = "#111827"
+            rcParams["axes.grid"] = true
+            rcParams["grid.color"] = "white"
+            rcParams["grid.linestyle"] = "-"
+        }
+        "seaborn-v0_8-whitegrid", "seaborn-whitegrid" -> {
+            rcParams["figure.facecolor"] = "white"
+            rcParams["axes.facecolor"] = "white"
+            rcParams["axes.edgecolor"] = "#cbd5e1"
+            rcParams["axes.labelcolor"] = "#282c34"
+            rcParams["text.color"] = "#111827"
+            rcParams["axes.grid"] = true
+            rcParams["grid.color"] = "#e2e8f0"
+            rcParams["grid.linestyle"] = "-"
+        }
+        "fivethirtyeight" -> {
+            rcParams["figure.facecolor"] = "#f0f0f0"
+            rcParams["axes.facecolor"] = "#f0f0f0"
+            rcParams["axes.edgecolor"] = "#cbcbcb"
+            rcParams["axes.labelcolor"] = "#333333"
+            rcParams["text.color"] = "#111827"
+            rcParams["axes.grid"] = true
+            rcParams["grid.color"] = "#cbcbcb"
+            rcParams["grid.linestyle"] = "-"
+            rcParams["lines.linewidth"] = 3.0
+        }
+    }
+}
+
+private fun themeFromRcParams(rcParams: Map<Any?, Any?>): MplRenderTheme {
+    return MplRenderTheme(
+        figureBgArgb = parseMplColor(rcParams["figure.facecolor"] ?: "white"),
+        axesBgArgb = parseMplColor(rcParams["axes.facecolor"] ?: "white"),
+        spineColorArgb = parseMplColor(rcParams["axes.edgecolor"] ?: "#282c34"),
+        textColorArgb = parseMplColor(rcParams["text.color"] ?: "#111827"),
+        defaultGridEnabled = PythonStdlib.isTruthy(rcParams["axes.grid"]),
+        gridColorArgb = parseMplColor(rcParams["grid.color"] ?: "#dae0e8"),
+        gridLineStyle = parseLineStyle(rcParams["grid.linestyle"] ?: "-"),
+        autolayout = PythonStdlib.isTruthy(rcParams["figure.autolayout"]),
+        defaultLineWidth = PythonStdlib.toDouble(rcParams["lines.linewidth"] ?: 2.5).toFloat().coerceIn(0.8f, 10f)
+    )
 }
 
 internal fun PygameSession.buildMatplotlibModule(
@@ -208,6 +333,32 @@ internal fun PygameSession.buildMatplotlibModule(
     var figureCounter = 1
     var currentFigure = MplFigureState(figureCounter)
     val figures = linkedMapOf(1 to currentFigure)
+    val rcParams = defaultRcParamsMap()
+
+    val styleMod = PyModule("matplotlib.style", linkedMapOf(
+        "available" to mutableListOf(
+            "_mpl-gallery",
+            "default",
+            "classic",
+            "ggplot",
+            "bmh",
+            "dark_background",
+            "seaborn-v0_8",
+            "seaborn-v0_8-whitegrid",
+            "seaborn-v0_8-darkgrid",
+            "fivethirtyeight"
+        ),
+        "use" to PyBuiltin("use") { args, _ ->
+            val arg = args.firstOrNull()
+            when (arg) {
+                is Iterable<*> -> arg.forEach { entry ->
+                    if (entry != null) applyMplStylePreset(entry.toString(), rcParams)
+                }
+                else -> if (arg != null) applyMplStylePreset(arg.toString(), rcParams)
+            }
+            null
+        }
+    ))
 
     val axesCls = PyClass("Axes", emptyList(), linkedMapOf())
     val figureCls = PyClass("Figure", emptyList(), linkedMapOf())
@@ -282,18 +433,18 @@ internal fun PygameSession.buildMatplotlibModule(
                 val (r, c, idx) = parseSubplotSpec(args)
                 wrapAxes(fig.ensureGrid(r, c, idx))
             },
-            "tight_layout" to PyBuiltin("tight_layout") { _, _ -> null },
+            "tight_layout" to PyBuiltin("tight_layout") { _, _ -> fig.tightLayoutRequested = true; null },
             "subplots_adjust" to PyBuiltin("subplots_adjust") { _, _ -> null },
             "clf" to PyBuiltin("clf") { _, _ -> fig.resetGrid(1, 1); null },
             "savefig" to PyBuiltin("savefig") { args, _ ->
                 val rawPath = args.firstOrNull()?.toString() ?: "figure.png"
                 val outFile = resolveWorkspaceFile(workspaceDir, rawPath, interp?.sandboxedExtensionMode == true)
-                fig.renderSurface().saveToFile(outFile)
+                fig.renderSurface(themeFromRcParams(rcParams)).saveToFile(outFile)
                 null
             },
             "show" to PyBuiltin("show") { _, _ ->
                 val title = fig.suptitle.ifBlank { fig.axesList.firstOrNull()?.title?.ifBlank { "Figure ${fig.number}" } ?: "Figure ${fig.number}" }
-                session.showStaticSurface(fig.renderSurface(), title)
+                session.showStaticSurface(fig.renderSurface(themeFromRcParams(rcParams)), title)
                 null
             }
         ))
@@ -362,7 +513,7 @@ internal fun PygameSession.buildMatplotlibModule(
         },
         "grid" to PyBuiltin("grid") { args, kwargs -> applyGridCall(currentFigure.currentAxes(), args, kwargs); null },
         "legend" to PyBuiltin("legend") { _, _ -> currentFigure.currentAxes().legendEnabled = true; null },
-        "tight_layout" to PyBuiltin("tight_layout") { _, _ -> null },
+        "tight_layout" to PyBuiltin("tight_layout") { _, _ -> currentFigure.tightLayoutRequested = true; null },
         "cla" to PyBuiltin("cla") { _, _ -> currentFigure.currentAxes().clear(); null },
         "clf" to PyBuiltin("clf") { _, _ -> currentFigure.resetGrid(1, 1); null },
         "close" to PyBuiltin("close") { args, _ ->
@@ -374,12 +525,15 @@ internal fun PygameSession.buildMatplotlibModule(
                 figures.remove(currentFigure.number)
                 currentFigure = figures.values.lastOrNull() ?: newFigure()
             }
+            if (session.keepWindowOpenAfterExit) {
+                session.closeWindow()
+            }
             null
         },
         "savefig" to PyBuiltin("savefig") { args, _ ->
             val rawPath = args.firstOrNull()?.toString() ?: "figure.png"
             val outFile = resolveWorkspaceFile(workspaceDir, rawPath, interp?.sandboxedExtensionMode == true)
-            currentFigure.renderSurface().saveToFile(outFile)
+            currentFigure.renderSurface(themeFromRcParams(rcParams)).saveToFile(outFile)
             null
         },
         "show" to PyBuiltin("show") { _, _ ->
@@ -387,14 +541,18 @@ internal fun PygameSession.buildMatplotlibModule(
             val figTitle = fig.suptitle.ifBlank {
                 fig.axesList.firstOrNull()?.title?.ifBlank { "Figure ${fig.number}" } ?: "Figure ${fig.number}"
             }
-            session.showStaticSurface(fig.renderSurface(), figTitle)
+            session.showStaticSurface(fig.renderSurface(themeFromRcParams(rcParams)), figTitle)
             null
-        }
+        },
+        "style" to styleMod,
+        "rcParams" to rcParams
     ))
 
     return PyModule("matplotlib", linkedMapOf(
         "__version__" to "3.8.0-pyslate",
-        "pyplot" to pyplotMod
+        "pyplot" to pyplotMod,
+        "style" to styleMod,
+        "rcParams" to rcParams
     ))
 }
 
@@ -767,9 +925,9 @@ private fun applyTextCall(ax: MplAxesState, args: List<Any?>, kwargs: Map<String
 
 private fun applyGridCall(ax: MplAxesState, args: List<Any?>, kwargs: Map<String, Any?>) {
     val vis = args.firstOrNull() ?: kwargs["visible"]
-    ax.gridEnabled = if (vis == null) true else PythonStdlib.isTruthy(vis)
-    kwargs["color"]?.let { ax.gridColorArgb = parseMplColor(it) }
-    kwargs["linestyle"]?.let { ax.gridLineStyle = parseLineStyle(it) }
+    ax.gridEnabledOverride = if (vis == null) true else PythonStdlib.isTruthy(vis)
+    kwargs["color"]?.let { ax.gridColorOverride = parseMplColor(it) }
+    kwargs["linestyle"]?.let { ax.gridLineStyleOverride = parseLineStyle(it) }
 }
 
 private fun renderAxesIntoCell(
@@ -778,7 +936,8 @@ private fun renderAxesIntoCell(
     cellLeft: Float,
     cellTop: Float,
     cellWidth: Float,
-    cellHeight: Float
+    cellHeight: Float,
+    theme: MplRenderTheme
 ) {
     val pieSeries = ax.series.filterIsInstance<MplSeries.PieSeries>().lastOrNull()
     if (pieSeries != null && ax.series.size == ax.series.count { it is MplSeries.PieSeries }) {
@@ -790,7 +949,7 @@ private fun renderAxesIntoCell(
     val labelSize = 15f
     val tickSize = 13f
 
-    val marginLeft = if (ax.ylabel.isNotBlank()) 82f else 62f
+    val marginLeft = if (ax.ylabel.isNotBlank()) 86f else 62f
     val marginRight = 24f
     val marginTop = if (ax.title.isNotBlank()) 40f else 18f
     val marginBottom = if (ax.xlabel.isNotBlank()) 62f else 42f
@@ -801,6 +960,10 @@ private fun renderAxesIntoCell(
     val plotHeight = (cellHeight - marginTop - marginBottom).coerceAtLeast(50f)
     val plotRight = plotLeft + plotWidth
     val plotBottom = plotTop + plotHeight
+
+    if (theme.axesBgArgb != theme.figureBgArgb) {
+        surf.ops.add(PyDrawOp.FillRect(plotLeft, plotTop, plotWidth, plotHeight, theme.axesBgArgb, strokeWidth = 0f))
+    }
 
     // Compute data bounds
     var minX = Double.POSITIVE_INFINITY
@@ -889,17 +1052,20 @@ private fun renderAxesIntoCell(
     }
 
     // Gridlines
-    if (ax.gridEnabled) {
+    val showGrid = ax.gridEnabledOverride ?: theme.defaultGridEnabled
+    if (showGrid) {
+        val gColor = ax.gridColorOverride ?: theme.gridColorArgb
+        val gStyle = ax.gridLineStyleOverride ?: theme.gridLineStyle
         for (xt in xTicks) {
             val px = toPxX(xt)
             if (px in plotLeft..plotRight) {
-                addStyledLine(surf, px, plotTop, px, plotBottom, ax.gridColorArgb, ax.gridLineStyle, 1.1f)
+                addStyledLine(surf, px, plotTop, px, plotBottom, gColor, gStyle, 1.1f)
             }
         }
         for (yt in yTicks) {
             val py = toPxY(yt)
             if (py in plotTop..plotBottom) {
-                addStyledLine(surf, plotLeft, py, plotRight, py, ax.gridColorArgb, ax.gridLineStyle, 1.1f)
+                addStyledLine(surf, plotLeft, py, plotRight, py, gColor, gStyle, 1.1f)
             }
         }
     }
@@ -994,7 +1160,7 @@ private fun renderAxesIntoCell(
     }
 
     // Axes box spines
-    val spineColor = Color.rgb(40, 44, 52)
+    val spineColor = theme.spineColorArgb
     surf.ops.add(PyDrawOp.FillRect(plotLeft, plotTop, plotWidth, plotHeight, spineColor, strokeWidth = 1.6f))
 
     // X ticks & labels
@@ -1006,7 +1172,7 @@ private fun renderAxesIntoCell(
                 ?: ax.categoricalXLabels?.getOrNull(xt.roundToInt())
                 ?: formatTickNumber(xt)
             val estW = lbl.length * tickSize * 0.56f
-            surf.ops.add(PyDrawOp.Text((px - estW / 2f).coerceIn(cellLeft + 4f, cellLeft + cellWidth - estW - 4f), plotBottom + 7f, lbl, tickSize, spineColor))
+            surf.ops.add(PyDrawOp.Text((px - estW / 2f).coerceIn(cellLeft + 4f, cellLeft + cellWidth - estW - 4f), plotBottom + 7f, lbl, tickSize, theme.textColorArgb))
         }
     }
 
@@ -1019,7 +1185,7 @@ private fun renderAxesIntoCell(
                 ?: ax.categoricalYLabels?.getOrNull(yt.roundToInt())
                 ?: formatTickNumber(yt)
             val estW = lbl.length * tickSize * 0.56f
-            surf.ops.add(PyDrawOp.Text((plotLeft - 8f - estW).coerceAtLeast(cellLeft + 4f), py - tickSize * 0.6f, lbl, tickSize, spineColor))
+            surf.ops.add(PyDrawOp.Text((plotLeft - 8f - estW).coerceAtLeast(cellLeft + 24f), py - tickSize * 0.6f, lbl, tickSize, theme.textColorArgb))
         }
     }
 
@@ -1027,19 +1193,21 @@ private fun renderAxesIntoCell(
     if (ax.title.isNotBlank()) {
         val estW = ax.title.length * titleSize * 0.56f
         val tx = (plotLeft + (plotWidth - estW) / 2f).coerceIn(cellLeft + 8f, cellLeft + cellWidth - 20f)
-        surf.ops.add(PyDrawOp.Text(tx, cellTop + 8f, ax.title, titleSize, Color.rgb(17, 24, 39), bold = true))
+        surf.ops.add(PyDrawOp.Text(tx, cellTop + 8f, ax.title, titleSize, theme.textColorArgb, bold = true))
     }
 
     // X label
     if (ax.xlabel.isNotBlank()) {
         val estW = ax.xlabel.length * labelSize * 0.56f
         val tx = (plotLeft + (plotWidth - estW) / 2f).coerceIn(cellLeft + 8f, cellLeft + cellWidth - 20f)
-        surf.ops.add(PyDrawOp.Text(tx, plotBottom + 28f, ax.xlabel, labelSize, spineColor))
+        surf.ops.add(PyDrawOp.Text(tx, plotBottom + 28f, ax.xlabel, labelSize, theme.textColorArgb))
     }
 
-    // Y label (rendered cleanly near top-left of axes)
+    // Y label (rotated vertically along the left margin so it never collides with subplot title)
     if (ax.ylabel.isNotBlank()) {
-        surf.ops.add(PyDrawOp.Text(cellLeft + 6f, (plotTop - 22f).coerceAtLeast(cellTop + 4f), ax.ylabel, labelSize, spineColor))
+        val estW = ax.ylabel.length * labelSize * 0.54f
+        val yPos = (plotTop + (plotHeight + estW) / 2f).coerceIn(plotTop + 20f, plotBottom + 12f)
+        surf.ops.add(PyDrawOp.Text(cellLeft + 8f, yPos, ax.ylabel, labelSize, theme.textColorArgb, rotationDeg = -90f))
     }
 
     // Legend box

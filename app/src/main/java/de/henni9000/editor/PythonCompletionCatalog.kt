@@ -85,12 +85,18 @@ object PythonCompletionCatalog {
     )
 
     val STDLIB_MODULES: List<String> = listOf(
-        "PIL", "android", "asyncio", "base64", "bisect", "cmath", "collections", "contextlib",
-        "copy", "csv", "dataclasses", "datetime", "decimal", "enum", "fractions",
-        "functools", "glob", "hashlib", "heapq", "http", "io", "itertools", "json",
-        "logging", "math", "matplotlib", "os", "pathlib", "pprint", "pygame", "random", "re",
-        "shutil", "socket", "sqlite3", "statistics", "struct", "subprocess", "sys",
-        "time", "typing", "unittest", "urllib", "uuid"
+        "PIL", "android", "argparse", "asyncio", "base64", "bisect", "cmath", "codecs",
+        "collections", "collections.abc", "contextlib", "copy", "csv", "dataclasses",
+        "datetime", "decimal", "difflib", "email", "email.utils", "enum", "errno",
+        "fnmatch", "fractions", "functools", "gc", "glob", "gzip", "hashlib", "heapq",
+        "hmac", "html", "html.parser", "http", "http.client", "importlib", "importlib.metadata",
+        "importlib.util", "inspect", "io", "ipaddress", "itertools", "json", "keyword",
+        "linecache", "locale", "logging", "math", "matplotlib", "matplotlib.pyplot", "mimetypes",
+        "numbers", "numpy", "numpy.linalg", "numpy.random", "operator", "os", "pathlib", "pickle",
+        "platform", "pprint", "pygame", "queue", "random", "re", "requests", "secrets",
+        "shutil", "socket", "sqlite3", "statistics", "struct", "subprocess", "sys", "tempfile",
+        "threading", "time", "traceback", "types", "typing", "unicodedata", "unittest", "urllib",
+        "uuid", "warnings", "weakref", "xml", "xml.etree", "xml.etree.ElementTree", "yaml", "zipfile", "zlib"
     )
 
     val TYPE_MEMBERS: Map<String, List<CompletionMemberSpec>> = mapOf(
@@ -267,10 +273,84 @@ object PythonCompletionCatalog {
             CompletionMemberSpec("close", "file.close()", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("seek", "file.seek(offset, whence=0) -> int", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("flush", "file.flush()", CompletionSuggestionKind.METHOD)
+        ),
+        "bytes" to listOf(
+            CompletionMemberSpec("decode", "bytes.decode(encoding='utf-8') -> str", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("hex", "bytes.hex() -> str", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("startswith", "bytes.startswith(prefix) -> bool", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("endswith", "bytes.endswith(suffix) -> bool", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("strip", "bytes.strip() -> bytes", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("lstrip", "bytes.lstrip() -> bytes", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("rstrip", "bytes.rstrip() -> bytes", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("split", "bytes.split(sep=None) -> list[bytes]", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("replace", "bytes.replace(old, new) -> bytes", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("find", "bytes.find(sub) -> int", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("count", "bytes.count(sub) -> int", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("join", "bytes.join(iterable) -> bytes", CompletionSuggestionKind.METHOD)
+        ),
+        "numpy.ndarray" to listOf(
+            CompletionMemberSpec("shape", "ndarray.shape: tuple", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("ndim", "ndarray.ndim: int", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("size", "ndarray.size: int", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("dtype", "ndarray.dtype: str", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("T", "ndarray.T: ndarray", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("tolist", "ndarray.tolist() -> list", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("copy", "ndarray.copy() -> ndarray", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("reshape", "ndarray.reshape(*shape) -> ndarray", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("flatten", "ndarray.flatten() -> ndarray", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("mean", "ndarray.mean() -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("std", "ndarray.std() -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("var", "ndarray.var() -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("sum", "ndarray.sum() -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("min", "ndarray.min() -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("max", "ndarray.max() -> float", CompletionSuggestionKind.METHOD)
         )
     )
 
     val MODULE_MEMBERS: Map<String, List<CompletionMemberSpec>> = mapOf(
+        "numpy" to listOf(
+            CompletionMemberSpec("array", "numpy.array(object, dtype=None) -> ndarray"),
+            CompletionMemberSpec("asarray", "numpy.asarray(a, dtype=None) -> ndarray"),
+            CompletionMemberSpec("zeros", "numpy.zeros(shape, dtype=float) -> ndarray"),
+            CompletionMemberSpec("ones", "numpy.ones(shape, dtype=float) -> ndarray"),
+            CompletionMemberSpec("full", "numpy.full(shape, fill_value) -> ndarray"),
+            CompletionMemberSpec("empty", "numpy.empty(shape) -> ndarray"),
+            CompletionMemberSpec("arange", "numpy.arange([start,] stop[, step]) -> ndarray"),
+            CompletionMemberSpec("linspace", "numpy.linspace(start, stop, num=50) -> ndarray"),
+            CompletionMemberSpec("eye", "numpy.eye(N) -> ndarray"),
+            CompletionMemberSpec("dot", "numpy.dot(a, b) -> Any"),
+            CompletionMemberSpec("matmul", "numpy.matmul(a, b) -> Any"),
+            CompletionMemberSpec("reshape", "numpy.reshape(a, newshape) -> ndarray"),
+            CompletionMemberSpec("transpose", "numpy.transpose(a) -> ndarray"),
+            CompletionMemberSpec("mean", "numpy.mean(a) -> float"),
+            CompletionMemberSpec("std", "numpy.std(a) -> float"),
+            CompletionMemberSpec("var", "numpy.var(a) -> float"),
+            CompletionMemberSpec("sum", "numpy.sum(a) -> float"),
+            CompletionMemberSpec("min", "numpy.min(a) -> float"),
+            CompletionMemberSpec("max", "numpy.max(a) -> float"),
+            CompletionMemberSpec("sin", "numpy.sin(x) -> ndarray"),
+            CompletionMemberSpec("cos", "numpy.cos(x) -> ndarray"),
+            CompletionMemberSpec("tan", "numpy.tan(x) -> ndarray"),
+            CompletionMemberSpec("exp", "numpy.exp(x) -> ndarray"),
+            CompletionMemberSpec("log", "numpy.log(x) -> ndarray"),
+            CompletionMemberSpec("sqrt", "numpy.sqrt(x) -> ndarray"),
+            CompletionMemberSpec("abs", "numpy.abs(x) -> ndarray"),
+            CompletionMemberSpec("pi", "numpy.pi", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("e", "numpy.e", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("random", "numpy.random submodule", CompletionSuggestionKind.MODULE, "", ""),
+            CompletionMemberSpec("linalg", "numpy.linalg submodule", CompletionSuggestionKind.MODULE, "", "")
+        ),
+        "numpy.random" to listOf(
+            CompletionMemberSpec("seed", "numpy.random.seed(seed)"),
+            CompletionMemberSpec("rand", "numpy.random.rand(*d) -> ndarray"),
+            CompletionMemberSpec("randn", "numpy.random.randn(*d) -> ndarray"),
+            CompletionMemberSpec("randint", "numpy.random.randint(low, high=None, size=None)")
+        ),
+        "numpy.linalg" to listOf(
+            CompletionMemberSpec("norm", "numpy.linalg.norm(x) -> float"),
+            CompletionMemberSpec("inv", "numpy.linalg.inv(a) -> ndarray"),
+            CompletionMemberSpec("det", "numpy.linalg.det(a) -> float")
+        ),
         "math" to listOf(
             CompletionMemberSpec("sqrt", "math.sqrt(x) -> float"),
             CompletionMemberSpec("sin", "math.sin(x) -> float"),
@@ -474,7 +554,13 @@ object PythonCompletionCatalog {
             CompletionMemberSpec("Draw", "ImageDraw.Draw(im) -> ImageDraw")
         ),
         "matplotlib" to listOf(
-            CompletionMemberSpec("pyplot", "matplotlib.pyplot module", CompletionSuggestionKind.MODULE, "", "")
+            CompletionMemberSpec("pyplot", "matplotlib.pyplot module", CompletionSuggestionKind.MODULE, "", ""),
+            CompletionMemberSpec("style", "matplotlib.style module", CompletionSuggestionKind.MODULE, "", ""),
+            CompletionMemberSpec("rcParams", "matplotlib.rcParams configuration dict", CompletionSuggestionKind.FIELD, "", "")
+        ),
+        "matplotlib.style" to listOf(
+            CompletionMemberSpec("use", "style.use(style_name)"),
+            CompletionMemberSpec("available", "style.available -> list[str]", CompletionSuggestionKind.FIELD, "", "")
         ),
         "matplotlib.pyplot" to listOf(
             CompletionMemberSpec("plot", "plt.plot(*args, color=..., label=...)"),
@@ -483,16 +569,21 @@ object PythonCompletionCatalog {
             CompletionMemberSpec("barh", "plt.barh(y, width, height=0.8)"),
             CompletionMemberSpec("hist", "plt.hist(x, bins=10)"),
             CompletionMemberSpec("pie", "plt.pie(x, labels=None, autopct=None)"),
+            CompletionMemberSpec("subplot", "plt.subplot(nrows, ncols, index)"),
             CompletionMemberSpec("subplots", "plt.subplots(nrows=1, ncols=1) -> (fig, ax)"),
             CompletionMemberSpec("figure", "plt.figure(figsize=(8, 6), dpi=100)"),
             CompletionMemberSpec("title", "plt.title(label)"),
+            CompletionMemberSpec("suptitle", "plt.suptitle(t)"),
             CompletionMemberSpec("xlabel", "plt.xlabel(label)"),
             CompletionMemberSpec("ylabel", "plt.ylabel(label)"),
             CompletionMemberSpec("grid", "plt.grid(visible=True)"),
             CompletionMemberSpec("legend", "plt.legend()"),
+            CompletionMemberSpec("style", "plt.style.use(style_name)", CompletionSuggestionKind.MODULE, "", ""),
+            CompletionMemberSpec("rcParams", "plt.rcParams.update({...})", CompletionSuggestionKind.FIELD, "", ""),
             CompletionMemberSpec("tight_layout", "plt.tight_layout()"),
             CompletionMemberSpec("savefig", "plt.savefig(fname)"),
-            CompletionMemberSpec("show", "plt.show()")
+            CompletionMemberSpec("show", "plt.show()"),
+            CompletionMemberSpec("close", "plt.close(fig=None)")
         ),
         "hashlib" to listOf(
             CompletionMemberSpec("sha256", "hashlib.sha256(data=b'')"),

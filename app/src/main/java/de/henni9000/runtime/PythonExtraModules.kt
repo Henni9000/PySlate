@@ -1,0 +1,365 @@
+package de.henni9000.runtime
+
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+
+object PythonExtraModules {
+
+    fun createModule(name: String, workspaceDir: File?, interp: PythonInterpreter): PyModule? {
+        val lower = name.lowercase()
+        val direct = when (lower) {
+            "collections.abc" -> createCollectionsAbcModule()
+            "warnings" -> createWarningsModule()
+            "types" -> createTypesModule()
+            "operator" -> createOperatorModule(interp)
+            "inspect" -> createInspectModule(interp)
+            "importlib" -> createImportlibModule(workspaceDir, interp)
+            "importlib.metadata" -> createImportlibMetadataModule(interp)
+            "importlib.util" -> createImportlibUtilModule(workspaceDir, interp)
+            "weakref" -> createWeakrefModule()
+            "platform" -> createPlatformModule()
+            "errno" -> createErrnoModule()
+            "threading" -> createThreadingModule()
+            "queue" -> createQueueModule()
+            "traceback" -> createTracebackModule()
+            "tempfile" -> createTempfileModule(workspaceDir, interp.sandboxedExtensionMode)
+            "gc" -> createGcModule()
+            else -> null
+        }
+        return direct ?: PythonExtraModules2.createModule(name, workspaceDir, interp)
+    }
+
+    private fun createCollectionsAbcModule(): PyModule {
+        val abcNames = listOf(
+            "Iterable", "Iterator", "Callable", "Container", "Sequence", "MutableSequence",
+            "Mapping", "MutableMapping", "Set", "MutableSet", "Hashable", "Sized",
+            "Collection", "ByteString", "MappingView", "ItemsView", "KeysView", "ValuesView"
+        )
+        val members = linkedMapOf<String, Any?>("__name__" to "collections.abc")
+        for (n in abcNames) {
+            members[n] = PyClass(n, emptyList(), linkedMapOf())
+        }
+        return PyModule("collections.abc", members)
+    }
+
+    private fun createWarningsModule(): PyModule {
+        val warningCls = PyClass("Warning", emptyList(), linkedMapOf())
+        val userWarningCls = PyClass("UserWarning", listOf(warningCls), linkedMapOf())
+        val deprecationWarningCls = PyClass("DeprecationWarning", listOf(warningCls), linkedMapOf())
+        return PyModule("warnings", linkedMapOf(
+            "Warning" to warningCls,
+            "UserWarning" to userWarningCls,
+            "DeprecationWarning" to deprecationWarningCls,
+            "warn" to PyBuiltin("warn") { _, _ -> null },
+            "filterwarnings" to PyBuiltin("filterwarnings") { _, _ -> null },
+            "simplefilter" to PyBuiltin("simplefilter") { _, _ -> null }
+        ))
+    }
+
+    private fun createTypesModule(): PyModule {
+        val snCls = PyClass("SimpleNamespace", emptyList(), linkedMapOf())
+        snCls.members["__call_override__"] = PyBuiltin("SimpleNamespace") { _, kwargs ->
+            val fields = linkedMapOf<String, Any?>()
+            fields.putAll(kwargs)
+            PyInstance(snCls, fields)
+        }
+        return PyModule("types", linkedMapOf(
+            "SimpleNamespace" to snCls,
+            "ModuleType" to PyClass("ModuleType", emptyList(), linkedMapOf()),
+            "MethodType" to PyClass("MethodType", emptyList(), linkedMapOf()),
+            "FunctionType" to PyClass("FunctionType", emptyList(), linkedMapOf()),
+            "MappingProxyType" to PyClass("MappingProxyType", emptyList(), linkedMapOf()),
+            "GenericAlias" to PyClass("GenericAlias", emptyList(), linkedMapOf()),
+            "UnionType" to PyClass("UnionType", emptyList(), linkedMapOf())
+        ))
+    }
+
+    private fun createOperatorModule(interp: PythonInterpreter): PyModule {
+        return PyModule("operator", linkedMapOf(
+            "add" to PyBuiltin("add") { args, _ -> PythonStdlib.toDouble(args[0]) + PythonStdlib.toDouble(args[1]) },
+            "sub" to PyBuiltin("sub") { args, _ -> PythonStdlib.toDouble(args[0]) - PythonStdlib.toDouble(args[1]) },
+            "mul" to PyBuiltin("mul") { args, _ -> PythonStdlib.toDouble(args[0]) * PythonStdlib.toDouble(args[1]) },
+            "truediv" to PyBuiltin("truediv") { args, _ -> PythonStdlib.toDouble(args[0]) / PythonStdlib.toDouble(args[1]) },
+            "floordiv" to PyBuiltin("floordiv") { args, _ -> kotlin.math.floor(PythonStdlib.toDouble(args[0]) / PythonStdlib.toDouble(args[1])) },
+            "mod" to PyBuiltin("mod") { args, _ -> PythonStdlib.toDouble(args[0]) % PythonStdlib.toDouble(args[1]) },
+            "pow" to PyBuiltin("pow") { args, _ -> Math.pow(PythonStdlib.toDouble(args[0]), PythonStdlib.toDouble(args[1])) },
+            "eq" to PyBuiltin("eq") { args, _ -> PythonStdlib.pyEquals(args[0], args[1], interp) },
+            "ne" to PyBuiltin("ne") { args, _ -> !PythonStdlib.pyEquals(args[0], args[1], interp) },
+            "lt" to PyBuiltin("lt") { args, _ -> PythonStdlib.compareValues(args[0], args[1]) < 0 },
+            "le" to PyBuiltin("le") { args, _ -> PythonStdlib.compareValues(args[0], args[1]) <= 0 },
+            "gt" to PyBuiltin("gt") { args, _ -> PythonStdlib.compareValues(args[0], args[1]) > 0 },
+            "ge" to PyBuiltin("ge") { args, _ -> PythonStdlib.compareValues(args[0], args[1]) >= 0 },
+            "not_" to PyBuiltin("not_") { args, _ -> !PythonStdlib.isTruthy(args[0]) },
+            "contains" to PyBuiltin("contains") { args, _ -> PythonStdlib.containsValue(args[0], args[1], interp) },
+            "getitem" to PyBuiltin("getitem") { args, _ ->
+                val container = args[0]
+                val key = args[1]
+                when (container) {
+                    is List<*> -> container[PythonStdlib.toLong(key).toInt()]
+                    is Map<*, *> -> container[key]
+                    is PyInstance -> container.fields["_backing_map"]?.let { (it as? Map<*, *>)?.get(key) }
+                        ?: container.fields["_backing_list"]?.let { (it as? List<*>)?.get(PythonStdlib.toLong(key).toInt()) }
+                    else -> null
+                }
+            },
+            "itemgetter" to PyBuiltin("itemgetter") { igArgs, _ ->
+                val key = igArgs.firstOrNull()
+                PyBuiltin("itemgetter_impl") { callArgs, _ ->
+                    val obj = callArgs.firstOrNull()
+                    when (obj) {
+                        is List<*> -> obj[PythonStdlib.toLong(key).toInt()]
+                        is Map<*, *> -> obj[key]
+                        else -> null
+                    }
+                }
+            },
+            "attrgetter" to PyBuiltin("attrgetter") { agArgs, _ ->
+                val attr = agArgs.firstOrNull()?.toString() ?: ""
+                PyBuiltin("attrgetter_impl") { callArgs, _ ->
+                    val obj = callArgs.firstOrNull()
+                    if (obj is PyInstance) obj.fields[attr] else null
+                }
+            }
+        ))
+    }
+
+    private fun createInspectModule(interp: PythonInterpreter): PyModule {
+        val paramCls = PyClass("Parameter", emptyList(), linkedMapOf(
+            "POSITIONAL_ONLY" to 0L, "POSITIONAL_OR_KEYWORD" to 1L,
+            "VAR_POSITIONAL" to 2L, "KEYWORD_ONLY" to 3L, "VAR_KEYWORD" to 4L
+        ))
+        val sigCls = PyClass("Signature", emptyList(), linkedMapOf())
+        return PyModule("inspect", linkedMapOf(
+            "Parameter" to paramCls,
+            "Signature" to sigCls,
+            "signature" to PyBuiltin("signature") { args, _ ->
+                val fn = args.firstOrNull()
+                val paramMap = linkedMapOf<String, Any?>()
+                if (fn is PyFunction) {
+                    for (p in fn.params) {
+                        paramMap[p.name] = PyInstance(paramCls, linkedMapOf(
+                            "name" to p.name,
+                            "default" to (fn.evaluatedDefaults[p.name] ?: "empty"),
+                            "kind" to 1L
+                        ))
+                    }
+                }
+                PyInstance(sigCls, linkedMapOf("parameters" to paramMap))
+            },
+            "isfunction" to PyBuiltin("isfunction") { args, _ ->
+                val obj = args.firstOrNull()
+                obj is PyFunction || obj is PyBoundMethod
+            },
+            "isclass" to PyBuiltin("isclass") { args, _ ->
+                val obj = args.firstOrNull()
+                obj is PyClass || obj is PyBuiltinType
+            },
+            "ismethod" to PyBuiltin("ismethod") { args, _ ->
+                args.firstOrNull() is PyBoundMethod
+            },
+            "ismodule" to PyBuiltin("ismodule") { args, _ ->
+                args.firstOrNull() is PyModule
+            },
+            "isbuiltin" to PyBuiltin("isbuiltin") { args, _ ->
+                args.firstOrNull() is PyBuiltin
+            },
+            "getdoc" to PyBuiltin("getdoc") { args, _ ->
+                when (val obj = args.firstOrNull()) {
+                    is PyFunction -> obj.doc ?: ""
+                    is PyClass -> obj.doc ?: ""
+                    else -> ""
+                }
+            },
+            "getmembers" to PyBuiltin("getmembers") { args, _ ->
+                val obj = args.firstOrNull()
+                val list = mutableListOf<Any?>()
+                if (obj is PyModule) {
+                    obj.members.forEach { (k, v) -> list.add(PyTuple(listOf(k, v))) }
+                } else if (obj is PyClass) {
+                    obj.members.forEach { (k, v) -> list.add(PyTuple(listOf(k, v))) }
+                } else if (obj is PyInstance) {
+                    obj.fields.forEach { (k, v) -> list.add(PyTuple(listOf(k, v))) }
+                }
+                list
+            }
+        ))
+    }
+
+    private fun createImportlibModule(workspaceDir: File?, interp: PythonInterpreter): PyModule {
+        val utilMod = createImportlibUtilModule(workspaceDir, interp)
+        val metaMod = createImportlibMetadataModule(interp)
+        return PyModule("importlib", linkedMapOf(
+            "import_module" to PyBuiltin("import_module") { args, _ ->
+                val modName = args.firstOrNull()?.toString() ?: ""
+                interp.runImport(modName)
+            },
+            "reload" to PyBuiltin("reload") { args, _ ->
+                val mod = args.firstOrNull() as? PyModule
+                mod?.name?.let { interp.runImport(it) } ?: mod
+            },
+            "util" to utilMod,
+            "metadata" to metaMod
+        ))
+    }
+
+    private fun createImportlibMetadataModule(interp: PythonInterpreter): PyModule {
+        val notFoundCls = PyClass("PackageNotFoundError", listOf(PyClass("Exception", emptyList(), linkedMapOf())), linkedMapOf())
+        return PyModule("importlib.metadata", linkedMapOf(
+            "PackageNotFoundError" to notFoundCls,
+            "version" to PyBuiltin("version") { args, _ ->
+                val dist = args.firstOrNull()?.toString() ?: ""
+                val dists = ImportResolver.scanInstalledDistMetadata(interp.sitePackagesDir)
+                val target = ImportResolver.normalizeDistName(dist)
+                val entry = dists.firstOrNull { ImportResolver.normalizeDistName(it.name) == target }
+                entry?.version ?: throw PyInterpreterException("PackageNotFoundError: No package metadata was found for $dist", 0, "PackageNotFoundError")
+            },
+            "metadata" to PyBuiltin("metadata") { args, _ ->
+                val dist = args.firstOrNull()?.toString() ?: ""
+                val dists = ImportResolver.scanInstalledDistMetadata(interp.sitePackagesDir)
+                val target = ImportResolver.normalizeDistName(dist)
+                val entry = dists.firstOrNull { ImportResolver.normalizeDistName(it.name) == target }
+                linkedMapOf<String, Any?>("Name" to (entry?.name ?: dist), "Version" to (entry?.version ?: "0.0.0"))
+            },
+            "distributions" to PyBuiltin("distributions") { _, _ ->
+                val dists = ImportResolver.scanInstalledDistMetadata(interp.sitePackagesDir)
+                dists.map { d ->
+                    PyInstance(PyClass("Distribution", emptyList(), linkedMapOf()), linkedMapOf(
+                        "name" to d.name,
+                        "version" to d.version
+                    ))
+                }.toMutableList()
+            }
+        ))
+    }
+
+    private fun createImportlibUtilModule(workspaceDir: File?, interp: PythonInterpreter): PyModule {
+        val specCls = PyClass("ModuleSpec", emptyList(), linkedMapOf())
+        return PyModule("importlib.util", linkedMapOf(
+            "find_spec" to PyBuiltin("find_spec") { args, _ ->
+                val name = args.firstOrNull()?.toString() ?: ""
+                PyInstance(specCls, linkedMapOf("name" to name))
+            },
+            "spec_from_file_location" to PyBuiltin("spec_from_file_location") { args, _ ->
+                val name = args.getOrNull(0)?.toString() ?: ""
+                val loc = args.getOrNull(1)?.toString() ?: ""
+                PyInstance(specCls, linkedMapOf("name" to name, "origin" to loc))
+            },
+            "module_from_spec" to PyBuiltin("module_from_spec") { args, _ ->
+                val spec = args.firstOrNull() as? PyInstance
+                val name = spec?.fields?.get("name")?.toString() ?: "module"
+                PyModule(name, linkedMapOf())
+            }
+        ))
+    }
+
+    private fun createWeakrefModule(): PyModule {
+        val refCls = PyClass("ref", emptyList(), linkedMapOf())
+        refCls.members["__call_override__"] = PyBuiltin("ref") { args, _ ->
+            val target = args.firstOrNull()
+            PyInstance(refCls, linkedMapOf(
+                "__call_override__" to PyBuiltin("deref") { _, _ -> target }
+            ))
+        }
+        val weakValDictCls = PyClass("WeakValueDictionary", emptyList(), linkedMapOf())
+        weakValDictCls.members["__call_override__"] = PyBuiltin("WeakValueDictionary") { _, _ ->
+            val map = ConcurrentHashMap<Any?, Any?>()
+            PyInstance(weakValDictCls, linkedMapOf(
+                "_backing_map" to map,
+                "get" to PyBuiltin("get") { args, _ -> map[args[0]] }
+            ))
+        }
+        return PyModule("weakref", linkedMapOf(
+            "ref" to refCls,
+            "WeakValueDictionary" to weakValDictCls,
+            "finalize" to PyBuiltin("finalize") { _, _ -> null }
+        ))
+    }
+
+    private fun createPlatformModule(): PyModule = PyModule("platform", linkedMapOf(
+        "system" to PyBuiltin("system") { _, _ -> "Linux" },
+        "machine" to PyBuiltin("machine") { _, _ -> "aarch64" },
+        "python_version" to PyBuiltin("python_version") { _, _ -> "3.11.0" },
+        "platform" to PyBuiltin("platform") { _, _ -> "Linux-Android-aarch64" },
+        "processor" to PyBuiltin("processor") { _, _ -> "aarch64" }
+    ))
+
+    private fun createErrnoModule(): PyModule = PyModule("errno", linkedMapOf(
+        "ENOENT" to 2L, "EACCES" to 13L, "EEXIST" to 17L, "EINVAL" to 22L,
+        "errorcode" to linkedMapOf<Any?, Any?>(2L to "ENOENT", 13L to "EACCES", 17L to "EEXIST", 22L to "EINVAL")
+    ))
+
+    private fun createThreadingModule(): PyModule {
+        val lockCls = PyClass("Lock", emptyList(), linkedMapOf(
+            "acquire" to PyBuiltin("acquire") { _, _ -> true },
+            "release" to PyBuiltin("release") { _, _ -> null },
+            "__enter__" to PyBuiltin("__enter__") { _, _ -> true },
+            "__exit__" to PyBuiltin("__exit__") { _, _ -> null }
+        ))
+        val threadCls = PyClass("Thread", emptyList(), linkedMapOf(
+            "start" to PyBuiltin("start") { _, _ -> null },
+            "join" to PyBuiltin("join") { _, _ -> null },
+            "is_alive" to PyBuiltin("is_alive") { _, _ -> false }
+        ))
+        val eventCls = PyClass("Event", emptyList(), linkedMapOf(
+            "is_set" to PyBuiltin("is_set") { _, _ -> true },
+            "set" to PyBuiltin("set") { _, _ -> null },
+            "clear" to PyBuiltin("clear") { _, _ -> null },
+            "wait" to PyBuiltin("wait") { _, _ -> true }
+        ))
+        return PyModule("threading", linkedMapOf(
+            "Lock" to lockCls,
+            "RLock" to lockCls,
+            "Thread" to threadCls,
+            "Event" to eventCls,
+            "local" to PyClass("local", emptyList(), linkedMapOf()),
+            "current_thread" to PyBuiltin("current_thread") { _, _ ->
+                PyInstance(threadCls, linkedMapOf("name" to "MainThread"))
+            }
+        ))
+    }
+
+    private fun createQueueModule(): PyModule {
+        val queueCls = PyClass("Queue", emptyList(), linkedMapOf())
+        queueCls.members["__call_override__"] = PyBuiltin("Queue") { _, _ ->
+            val q = LinkedBlockingQueue<Any?>()
+            PyInstance(queueCls, linkedMapOf(
+                "put" to PyBuiltin("put") { args, _ -> q.put(args[0]); null },
+                "get" to PyBuiltin("get") { _, _ -> q.poll() ?: throw PyInterpreterException("queue.Empty", 0, "Empty") },
+                "empty" to PyBuiltin("empty") { _, _ -> q.isEmpty() },
+                "qsize" to PyBuiltin("qsize") { _, _ -> q.size.toLong() }
+            ))
+        }
+        return PyModule("queue", linkedMapOf(
+            "Queue" to queueCls,
+            "Empty" to PyClass("Empty", listOf(PyClass("Exception", emptyList(), linkedMapOf())), linkedMapOf()),
+            "Full" to PyClass("Full", listOf(PyClass("Exception", emptyList(), linkedMapOf())), linkedMapOf())
+        ))
+    }
+
+    private fun createTracebackModule(): PyModule = PyModule("traceback", linkedMapOf(
+        "format_exc" to PyBuiltin("format_exc") { _, _ -> "" },
+        "print_exc" to PyBuiltin("print_exc") { _, _ -> null },
+        "format_stack" to PyBuiltin("format_stack") { _, _ -> mutableListOf<String>() }
+    ))
+
+    private fun createTempfileModule(workspaceDir: File?, sandboxed: Boolean): PyModule = PyModule("tempfile", linkedMapOf(
+        "gettempdir" to PyBuiltin("gettempdir") { _, _ ->
+            val base = if (sandboxed) workspaceDir ?: File("/tmp") else File(System.getProperty("java.io.tmpdir") ?: "/tmp")
+            base.path
+        },
+        "mkdtemp" to PyBuiltin("mkdtemp") { _, _ ->
+            val base = if (sandboxed) workspaceDir ?: File("/tmp") else File(System.getProperty("java.io.tmpdir") ?: "/tmp")
+            val dir = File(base, "tmp_${System.currentTimeMillis()}_${(1000..9999).random()}")
+            dir.mkdirs()
+            dir.path
+        }
+    ))
+
+    private fun createGcModule(): PyModule = PyModule("gc", linkedMapOf(
+        "collect" to PyBuiltin("collect") { _, _ -> 0L },
+        "enable" to PyBuiltin("enable") { _, _ -> null },
+        "disable" to PyBuiltin("disable") { _, _ -> null },
+        "isenabled" to PyBuiltin("isenabled") { _, _ -> true }
+    ))
+}

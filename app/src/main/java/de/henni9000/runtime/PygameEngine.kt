@@ -84,7 +84,8 @@ sealed interface PyDrawOp {
         val colorArgb: Int,
         val bgArgb: Int? = null,
         val bold: Boolean = false,
-        val italic: Boolean = false
+        val italic: Boolean = false,
+        val rotationDeg: Float = 0f
     ) : PyDrawOp
 
     data class DrawBitmap(
@@ -316,6 +317,10 @@ fun renderSurfaceOpsOnCanvas(canvas: Canvas, bgColorArgb: Int, ops: List<PyDrawO
                 }
                 val fm = paint.fontMetrics
                 val baselineY = op.y - fm.ascent
+                if (op.rotationDeg != 0f) {
+                    canvas.save()
+                    canvas.rotate(op.rotationDeg, op.x, op.y)
+                }
                 if (op.bgArgb != null) {
                     val tw = paint.measureText(op.text)
                     val th = fm.descent - fm.ascent
@@ -326,6 +331,9 @@ fun renderSurfaceOpsOnCanvas(canvas: Canvas, bgColorArgb: Int, ops: List<PyDrawO
                 paint.color = op.colorArgb
                 paint.style = Paint.Style.FILL
                 canvas.drawText(op.text, op.x, baselineY, paint)
+                if (op.rotationDeg != 0f) {
+                    canvas.restore()
+                }
             }
             is PyDrawOp.DrawBitmap -> {
                 if (!op.bitmap.isRecycled) {
@@ -351,7 +359,8 @@ data class PygameFrameState(
     val ops: List<PyDrawOp> = emptyList(),
     val fps: Float = 0f,
     val frameCount: Long = 0L,
-    val iconBitmap: Bitmap? = null
+    val iconBitmap: Bitmap? = null,
+    val isStaticPlot: Boolean = false
 )
 
 class PygameSession {
@@ -438,21 +447,58 @@ class PygameSession {
     fun closeWindow() {
         isWindowOpen = false
         keepWindowOpenAfterExit = false
-        _frameState.value = _frameState.value.copy(isOpen = false)
+        _frameState.value = _frameState.value.copy(isOpen = false, isStaticPlot = false)
+    }
+
+    fun closePygameWindow() {
+        quitRequested = true
+        pressedKeys.clear()
+        mouseLeftDown = false
+        if (!keepWindowOpenAfterExit) {
+            isWindowOpen = false
+            _frameState.value = _frameState.value.copy(isOpen = false, isStaticPlot = false)
+        }
     }
 
     fun showStaticSurface(surface: PySurfaceData, title: String = "Figure 1") {
         quitRequested = false
         windowTitle = title
+        windowIcon = null
         activeScreen = surface
         isWindowOpen = true
         keepWindowOpenAfterExit = true
-        publishFrame()
+        _frameState.value = PygameFrameState(
+            isOpen = true,
+            title = title,
+            width = surface.width,
+            height = surface.height,
+            bgColorArgb = surface.bgColorArgb,
+            ops = surface.ops.toList(),
+            fps = 0f,
+            frameCount = _frameState.value.frameCount + 1L,
+            iconBitmap = null,
+            isStaticPlot = true
+        )
     }
 
     fun requestQuit() {
         quitRequested = true
         eventQueue.offer(makeEvent(QUIT))
+    }
+
+    fun enqueueResizeEvent(width: Int, height: Int) {
+        val w = width.toLong().coerceAtLeast(1L)
+        val h = height.toLong().coerceAtLeast(1L)
+        eventQueue.offer(
+            makeEvent(
+                type = VIDEORESIZE,
+                extra = mapOf(
+                    "w" to w,
+                    "h" to h,
+                    "size" to PyTuple(listOf(w, h))
+                )
+            )
+        )
     }
 
     fun enqueueTouchEvent(type: Long, x: Float, y: Float) {
@@ -578,7 +624,7 @@ class PygameSession {
             PyTuple(listOf(6L, 0L))
         }
         members["quit"] = PyBuiltin("quit") { _, _ ->
-            closeWindow()
+            closePygameWindow()
             null
         }
         members["Rect"] = PyBuiltin("Rect") { args, _ ->
@@ -601,6 +647,7 @@ class PygameSession {
                 val screen = PySurfaceData(w.coerceIn(64, 1920), h.coerceIn(64, 1920), Color.BLACK)
                 activeScreen = screen
                 isWindowOpen = true
+                keepWindowOpenAfterExit = false
                 _frameState.value = PygameFrameState(
                     isOpen = true,
                     title = windowTitle,
@@ -610,7 +657,8 @@ class PygameSession {
                     ops = emptyList(),
                     fps = _frameState.value.fps,
                     frameCount = _frameState.value.frameCount,
-                    iconBitmap = windowIcon
+                    iconBitmap = windowIcon,
+                    isStaticPlot = false
                 )
                 screen
             },

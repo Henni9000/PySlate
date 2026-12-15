@@ -261,12 +261,20 @@ data class PyClass(
     val name: String,
     val bases: List<PyClass>,
     val members: MutableMap<String, Any?>
-)
+) {
+    override fun equals(other: Any?): Boolean = this === other
+    override fun hashCode(): Int = System.identityHashCode(this)
+    override fun toString(): String = "<class '$name'>"
+}
 
 data class PyInstance(
     val pyClass: PyClass,
     val fields: MutableMap<String, Any?> = linkedMapOf()
-)
+) {
+    override fun equals(other: Any?): Boolean = this === other
+    override fun hashCode(): Int = System.identityHashCode(this)
+    override fun toString(): String = "<${pyClass.name} object at 0x${System.identityHashCode(this).toString(16)}>"
+}
 
 data class PyBoundMethod(
     val instance: PyInstance,
