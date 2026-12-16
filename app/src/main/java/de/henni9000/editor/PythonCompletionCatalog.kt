@@ -92,8 +92,10 @@ object PythonCompletionCatalog {
         "hmac", "html", "html.parser", "http", "http.client", "importlib", "importlib.metadata",
         "importlib.util", "inspect", "io", "ipaddress", "itertools", "json", "keyword",
         "linecache", "locale", "logging", "math", "matplotlib", "matplotlib.pyplot", "mimetypes",
-        "numbers", "numpy", "numpy.linalg", "numpy.random", "operator", "os", "pathlib", "pickle",
-        "platform", "pprint", "pygame", "queue", "random", "re", "requests", "secrets",
+        "numpy", "numpy.linalg", "numpy.random", "operator", "os", "os.path", "pathlib", "pickle",
+        "platform", "pprint", "pygame", "pygame.display", "pygame.draw", "pygame.event",
+        "pygame.font", "pygame.gfxdraw", "pygame.image", "pygame.math", "pygame.mouse",
+        "pygame.sprite", "pygame.time", "pygame.transform", "queue", "random", "re", "requests", "secrets",
         "shutil", "socket", "sqlite3", "statistics", "struct", "subprocess", "sys", "tempfile",
         "threading", "time", "traceback", "types", "typing", "unicodedata", "unittest", "urllib",
         "uuid", "warnings", "weakref", "xml", "xml.etree", "xml.etree.ElementTree", "yaml", "zipfile", "zlib"
@@ -213,10 +215,39 @@ object PythonCompletionCatalog {
         "pygame.Surface" to listOf(
             CompletionMemberSpec("fill", "Surface.fill(color)", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("blit", "Surface.blit(source, dest)", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("convert_alpha", "Surface.convert_alpha() -> Surface", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("get_size", "Surface.get_size() -> (w, h)", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("get_width", "Surface.get_width() -> int", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("get_height", "Surface.get_height() -> int", CompletionSuggestionKind.METHOD),
-            CompletionMemberSpec("get_rect", "Surface.get_rect(**kwargs) -> Rect", CompletionSuggestionKind.METHOD)
+            CompletionMemberSpec("get_rect", "Surface.get_rect(**kwargs) -> Rect", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("get_frect", "Surface.get_frect(**kwargs) -> FRect", CompletionSuggestionKind.METHOD)
+        ),
+        "pygame.math.Vector2" to listOf(
+            CompletionMemberSpec("distance_to", "Vector2.distance_to(other) -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("clamp_magnitude", "Vector2.clamp_magnitude(max_length) -> Vector2", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("clamp_magnitude_ip", "Vector2.clamp_magnitude_ip(max_length)", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("normalize", "Vector2.normalize() -> Vector2", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("length", "Vector2.length() -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("length_squared", "Vector2.length_squared() -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("dot", "Vector2.dot(other) -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("x", "Vector2.x -> float", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("y", "Vector2.y -> float", CompletionSuggestionKind.FIELD, "", "")
+        ),
+        "numpy.ndarray" to listOf(
+            CompletionMemberSpec("shape", "ndarray.shape -> tuple[int, ...]", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("ndim", "ndarray.ndim -> int", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("size", "ndarray.size -> int", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("dtype", "ndarray.dtype -> str", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("T", "ndarray.T -> ndarray", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("tolist", "ndarray.tolist() -> list", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("reshape", "ndarray.reshape(*shape) -> ndarray", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("flatten", "ndarray.flatten() -> ndarray", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("copy", "ndarray.copy() -> ndarray", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("mean", "ndarray.mean() -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("std", "ndarray.std() -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("sum", "ndarray.sum() -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("min", "ndarray.min() -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("max", "ndarray.max() -> float", CompletionSuggestionKind.METHOD)
         ),
         "PIL.Image.Image" to listOf(
             CompletionMemberSpec("save", "Image.save(fp, format=None)", CompletionSuggestionKind.METHOD),
@@ -509,18 +540,31 @@ object PythonCompletionCatalog {
             CompletionMemberSpec("quit", "pygame.quit()"),
             CompletionMemberSpec("display", "pygame.display module", CompletionSuggestionKind.MODULE, "", ""),
             CompletionMemberSpec("draw", "pygame.draw module", CompletionSuggestionKind.MODULE, "", ""),
+            CompletionMemberSpec("gfxdraw", "pygame.gfxdraw module", CompletionSuggestionKind.MODULE, "", ""),
             CompletionMemberSpec("event", "pygame.event module", CompletionSuggestionKind.MODULE, "", ""),
             CompletionMemberSpec("time", "pygame.time module", CompletionSuggestionKind.MODULE, "", ""),
             CompletionMemberSpec("image", "pygame.image module", CompletionSuggestionKind.MODULE, "", ""),
+            CompletionMemberSpec("math", "pygame.math module", CompletionSuggestionKind.MODULE, "", ""),
+            CompletionMemberSpec("sprite", "pygame.sprite module", CompletionSuggestionKind.MODULE, "", ""),
+            CompletionMemberSpec("transform", "pygame.transform module", CompletionSuggestionKind.MODULE, "", ""),
+            CompletionMemberSpec("font", "pygame.font module", CompletionSuggestionKind.MODULE, "", ""),
+            CompletionMemberSpec("mouse", "pygame.mouse module", CompletionSuggestionKind.MODULE, "", ""),
             CompletionMemberSpec("Rect", "pygame.Rect(x, y, w, h)", CompletionSuggestionKind.CLASS),
             CompletionMemberSpec("Surface", "pygame.Surface((w, h))", CompletionSuggestionKind.CLASS),
+            CompletionMemberSpec("Color", "pygame.Color(r, g, b[, a])", CompletionSuggestionKind.CLASS),
+            CompletionMemberSpec("RESIZABLE", "pygame.RESIZABLE display flag", CompletionSuggestionKind.FIELD, "", ""),
             CompletionMemberSpec("QUIT", "pygame.QUIT event type", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("VIDEORESIZE", "pygame.VIDEORESIZE event type", CompletionSuggestionKind.FIELD, "", ""),
             CompletionMemberSpec("KEYDOWN", "pygame.KEYDOWN event type", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("K_SPACE", "pygame.K_SPACE key constant", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("K_ESCAPE", "pygame.K_ESCAPE key constant", CompletionSuggestionKind.FIELD, "", ""),
             CompletionMemberSpec("MOUSEBUTTONDOWN", "pygame.MOUSEBUTTONDOWN event type", CompletionSuggestionKind.FIELD, "", "")
         ),
         "pygame.display" to listOf(
-            CompletionMemberSpec("set_mode", "pygame.display.set_mode((w, h)) -> Surface"),
+            CompletionMemberSpec("set_mode", "pygame.display.set_mode((w, h), flags=0) -> Surface"),
             CompletionMemberSpec("set_caption", "pygame.display.set_caption(title)"),
+            CompletionMemberSpec("set_icon", "pygame.display.set_icon(surface)"),
+            CompletionMemberSpec("get_current_refresh_rate", "pygame.display.get_current_refresh_rate() -> int"),
             CompletionMemberSpec("flip", "pygame.display.flip()"),
             CompletionMemberSpec("update", "pygame.display.update()")
         ),
@@ -531,6 +575,44 @@ object PythonCompletionCatalog {
             CompletionMemberSpec("polygon", "pygame.draw.polygon(surface, color, points, width=0)"),
             CompletionMemberSpec("ellipse", "pygame.draw.ellipse(surface, color, rect, width=0)")
         ),
+        "pygame.gfxdraw" to listOf(
+            CompletionMemberSpec("circle", "pygame.gfxdraw.circle(surface, x, y, r, color)"),
+            CompletionMemberSpec("aacircle", "pygame.gfxdraw.aacircle(surface, x, y, r, color)"),
+            CompletionMemberSpec("filled_circle", "pygame.gfxdraw.filled_circle(surface, x, y, r, color)"),
+            CompletionMemberSpec("pixel", "pygame.gfxdraw.pixel(surface, x, y, color)"),
+            CompletionMemberSpec("line", "pygame.gfxdraw.line(surface, x1, y1, x2, y2, color)"),
+            CompletionMemberSpec("rectangle", "pygame.gfxdraw.rectangle(surface, rect, color)")
+        ),
+        "pygame.math" to listOf(
+            CompletionMemberSpec("Vector2", "pygame.math.Vector2(x=0, y=0)", CompletionSuggestionKind.CLASS)
+        ),
+        "pygame.math.Vector2" to listOf(
+            CompletionMemberSpec("distance_to", "Vector2.distance_to(other) -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("clamp_magnitude", "Vector2.clamp_magnitude(max_length) -> Vector2", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("clamp_magnitude_ip", "Vector2.clamp_magnitude_ip(max_length)", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("normalize", "Vector2.normalize() -> Vector2", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("length", "Vector2.length() -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("x", "Vector2.x -> float", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("y", "Vector2.y -> float", CompletionSuggestionKind.FIELD, "", "")
+        ),
+        "pygame.sprite" to listOf(
+            CompletionMemberSpec("Sprite", "pygame.sprite.Sprite(*groups)", CompletionSuggestionKind.CLASS),
+            CompletionMemberSpec("Group", "pygame.sprite.Group(*sprites)", CompletionSuggestionKind.CLASS)
+        ),
+        "pygame.transform" to listOf(
+            CompletionMemberSpec("rotozoom", "pygame.transform.rotozoom(surface, angle, scale) -> Surface"),
+            CompletionMemberSpec("rotate", "pygame.transform.rotate(surface, angle) -> Surface"),
+            CompletionMemberSpec("scale", "pygame.transform.scale(surface, size) -> Surface"),
+            CompletionMemberSpec("flip", "pygame.transform.flip(surface, flip_x, flip_y) -> Surface")
+        ),
+        "pygame.font" to listOf(
+            CompletionMemberSpec("Font", "pygame.font.Font(filename, size)", CompletionSuggestionKind.CLASS),
+            CompletionMemberSpec("SysFont", "pygame.font.SysFont(name, size) -> Font")
+        ),
+        "pygame.mouse" to listOf(
+            CompletionMemberSpec("get_pos", "pygame.mouse.get_pos() -> (x, y)"),
+            CompletionMemberSpec("get_pressed", "pygame.mouse.get_pressed() -> (left, middle, right)")
+        ),
         "pygame.event" to listOf(
             CompletionMemberSpec("get", "pygame.event.get() -> list[Event]")
         ),
@@ -540,6 +622,7 @@ object PythonCompletionCatalog {
             CompletionMemberSpec("get_ticks", "pygame.time.get_ticks() -> int")
         ),
         "pygame.image" to listOf(
+            CompletionMemberSpec("load", "pygame.image.load(filename) -> Surface"),
             CompletionMemberSpec("save", "pygame.image.save(surface, filename)")
         ),
         "PIL" to listOf(

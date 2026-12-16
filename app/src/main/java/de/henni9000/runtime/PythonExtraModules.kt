@@ -91,7 +91,7 @@ object PythonExtraModules {
             "gt" to PyBuiltin("gt") { args, _ -> PythonStdlib.compareValues(args[0], args[1]) > 0 },
             "ge" to PyBuiltin("ge") { args, _ -> PythonStdlib.compareValues(args[0], args[1]) >= 0 },
             "not_" to PyBuiltin("not_") { args, _ -> !PythonStdlib.isTruthy(args[0]) },
-            "contains" to PyBuiltin("contains") { args, _ -> PythonStdlib.containsValue(args[0], args[1], interp) },
+            "contains" to PyBuiltin("contains") { args, _ -> PythonStdlib.containsValue(args[0], args[1]) },
             "getitem" to PyBuiltin("getitem") { args, _ ->
                 val container = args[0]
                 val key = args[1]
@@ -192,11 +192,11 @@ object PythonExtraModules {
         return PyModule("importlib", linkedMapOf(
             "import_module" to PyBuiltin("import_module") { args, _ ->
                 val modName = args.firstOrNull()?.toString() ?: ""
-                interp.runImport(modName)
+                interp.loadModulePath(modName, 0)
             },
             "reload" to PyBuiltin("reload") { args, _ ->
                 val mod = args.firstOrNull() as? PyModule
-                mod?.name?.let { interp.runImport(it) } ?: mod
+                mod?.name?.let { interp.loadModulePath(it, 0) } ?: mod
             },
             "util" to utilMod,
             "metadata" to metaMod

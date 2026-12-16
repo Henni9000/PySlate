@@ -194,6 +194,18 @@ data class PyTuple(val items: List<Any?>) : List<Any?> by items
 
 data class PySet(val items: LinkedHashSet<Any?> = LinkedHashSet()) : MutableSet<Any?> by items
 
+data class PyBytes(val bytes: ByteArray) {
+    override fun equals(other: Any?): Boolean = other is PyBytes && bytes.contentEquals(other.bytes)
+    override fun hashCode(): Int = bytes.contentHashCode()
+    override fun toString(): String = "b'" + bytes.joinToString("") { "\\x%02x".format(it) } + "'"
+}
+
+data class PySlice(val start: Any?, val stop: Any?, val step: Any?)
+
+object PyEllipsis {
+    override fun toString(): String = "..."
+}
+
 class PyGenerator(private val items: List<Any?>) : Iterable<Any?> {
     private var cursor = 0
 
@@ -249,7 +261,8 @@ data class PyFunction(
     val isClassMethod: Boolean = false,
     val isGenerator: Boolean = false,
     val packageContext: String = "",
-    val evaluatedDefaults: Map<String, Any?> = emptyMap()
+    val evaluatedDefaults: Map<String, Any?> = emptyMap(),
+    val doc: String? = null
 )
 
 data class PyProperty(
@@ -260,7 +273,8 @@ data class PyProperty(
 data class PyClass(
     val name: String,
     val bases: List<PyClass>,
-    val members: MutableMap<String, Any?>
+    val members: MutableMap<String, Any?>,
+    val doc: String? = null
 ) {
     override fun equals(other: Any?): Boolean = this === other
     override fun hashCode(): Int = System.identityHashCode(this)
@@ -305,7 +319,9 @@ data class PyBuiltin(
 data class PyBuiltinType(
     val name: String,
     val factory: suspend (List<Any?>, Map<String, Any?>) -> Any?
-)
+) {
+    override fun toString(): String = "<class '$name'>"
+}
 
 class PyLazyProperty(
     val getter: () -> Any?

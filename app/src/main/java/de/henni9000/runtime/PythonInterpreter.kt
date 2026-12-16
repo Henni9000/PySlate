@@ -551,7 +551,7 @@ class PythonInterpreter(
         }
     }
 
-    private suspend fun loadModulePath(
+    internal suspend fun loadModulePath(
         modPath: String,
         line: Int,
         @Suppress("UNUSED_PARAMETER") currentPackage: String = ""
@@ -596,11 +596,9 @@ class PythonInterpreter(
                 "PermissionError"
             )
         }
-        if (!modName.contains(".")) {
-            PythonStdlib.createStdlibModule(top, workspaceDir, this)?.let {
-                moduleCache[top] = it
-                return it
-            }
+        PythonStdlib.createStdlibModule(modName, workspaceDir, this)?.let {
+            moduleCache[modName] = it
+            return it
         }
 
         val relPathParts = modName.split(".")
@@ -793,13 +791,41 @@ class PythonInterpreter(
 
     internal fun resolveAttr(target: Any?, attr: String, line: Int): Any? {
         if (target is PyModule) {
-            return target.members[attr]
-                ?: throw PyInterpreterException("AttributeError: module '${target.name}' has no attribute '$attr'", line, "AttributeError")
+            target.members[attr]?.let { return it }
+            if (attr == "__name__") return target.name
+            throw PyInterpreterException("AttributeError: module '${target.name}' has no attribute '$attr'", line, "AttributeError")
         }
         if (target is PyClass) {
             val member = lookupClassMember(target, attr)
-                ?: throw PyInterpreterException("AttributeError: type object '${target.name}' has no attribute '$attr'", line, "AttributeError")
-            return if (member is PyFunction && member.isClassMethod) PyBoundClassMethod(target, member) else member
+            if (member != null) {
+                return if (member is PyFunction && member.isClassMethod) PyBoundClassMethod(target, member) else member
+            }
+            return when (attr) {
+                "__name__" -> target.name
+                "__bases__" -> PyTuple(target.bases)
+                "__doc__" -> target.doc
+                "__dict__" -> target.members
+                else -> throw PyInterpreterException("AttributeError: type object '${target.name}' has no attribute '$attr'", line, "AttributeError")
+            }
+        }
+        if (target is PyBuiltinType) {
+            return when (attr) {
+                "__name__" -> target.name
+                else -> throw PyInterpreterException("AttributeError: type object '${target.name}' has no attribute '$attr'", line, "AttributeError")
+            }
+        }
+        if (target is PyBuiltin) {
+            return when (attr) {
+                "__name__" -> target.name
+                else -> throw PyInterpreterException("AttributeError: 'builtin_function_or_method' object has no attribute '$attr'", line, "AttributeError")
+            }
+        }
+        if (target is PyFunction) {
+            return when (attr) {
+                "__name__" -> target.name
+                "__doc__" -> target.doc
+                else -> throw PyInterpreterException("AttributeError: 'function' object has no attribute '$attr'", line, "AttributeError")
+            }
         }
         if (target is PySuper) {
             val m = lookupClassMember(target.targetClass, attr)
@@ -825,12 +851,81 @@ class PythonInterpreter(
                     else -> clsMember
                 }
             }
+            if (attr == "__class__") return target.pyClass
+            if (attr == "__dict__") return target.fields
             throw PyInterpreterException("AttributeError: '${target.pyClass.name}' object has no attribute '$attr'", line, "AttributeError")
         }
         if (target is PyExceptionValue) {
             return when (attr) {
                 "args" -> PyTuple(listOf(target.message))
+                "__class__" -> PyBuiltinType(target.typeName) { exArgs, _ ->
+                    PyExceptionValue(target.typeName, exArgs.joinToString(", ") { PythonStdlib.formatPyStr(it) })
+                }
                 else -> throw PyInterpreterException("AttributeError: '${target.typeName}' object has no attribute '$attr'", line, "AttributeError")
+            }
+        }
+        if (target is PyNdArray) {
+            return PythonNumpyModule.resolveAttr(target, attr, line)
+        }
+        if (target is PyBytes) {
+            return when (attr) {
+                "decode" -> PyBuiltin("decode") { args, _ ->
+                    val enc = args.firstOrNull()?.toString() ?: "utf-8"
+                    String(target.bytes, charset(enc))
+                }
+                "hex" -> PyBuiltin("hex") { _, _ ->
+                    target.bytes.joinToString("") { "%02x".format(it) }
+                }
+                "startswith" -> PyBuiltin("startswith") { args, _ ->
+                    val prefix = when (val p = args.firstOrNull()) {
+                        is PyBytes -> p.bytes
+                        is String -> p.toByteArray(Charsets.UTF_8)
+                        else -> ByteArray(0)
+                    }
+                    target.bytes.size >= prefix.size && target.bytes.copyOfRange(0, prefix.size).contentEquals(prefix)
+                }
+                "endswith" -> PyBuiltin("endswith") { args, _ ->
+                    val suffix = when (val p = args.firstOrNull()) {
+                        is PyBytes -> p.bytes
+                        is String -> p.toByteArray(Charsets.UTF_8)
+                        else -> ByteArray(0)
+                    }
+                    target.bytes.size >= suffix.size && target.bytes.copyOfRange(target.bytes.size - suffix.size, target.bytes.size).contentEquals(suffix)
+                }
+                "split" -> PyBuiltin("split") { args, _ ->
+                    val sepArg = args.firstOrNull()
+                    if (sepArg == null) {
+                        val s = String(target.bytes, Charsets.ISO_8859_1)
+                        s.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.map { PyBytes(it.toByteArray(Charsets.ISO_8859_1)) }.toMutableList<Any?>()
+                    } else {
+                        val sepBytes = (sepArg as? PyBytes)?.bytes ?: sepArg.toString().toByteArray(Charsets.ISO_8859_1)
+                        val s = String(target.bytes, Charsets.ISO_8859_1)
+                        val sepStr = String(sepBytes, Charsets.ISO_8859_1)
+                        s.split(sepStr).map { PyBytes(it.toByteArray(Charsets.ISO_8859_1)) }.toMutableList<Any?>()
+                    }
+                }
+                "strip" -> PyBuiltin("strip") { _, _ ->
+                    PyBytes(String(target.bytes, Charsets.ISO_8859_1).trim().toByteArray(Charsets.ISO_8859_1))
+                }
+                "replace" -> PyBuiltin("replace") { args, _ ->
+                    val oldB = (args.getOrNull(0) as? PyBytes)?.bytes ?: ByteArray(0)
+                    val newB = (args.getOrNull(1) as? PyBytes)?.bytes ?: ByteArray(0)
+                    val s = String(target.bytes, Charsets.ISO_8859_1).replace(String(oldB, Charsets.ISO_8859_1), String(newB, Charsets.ISO_8859_1))
+                    PyBytes(s.toByteArray(Charsets.ISO_8859_1))
+                }
+                "join" -> PyBuiltin("join") { args, _ ->
+                    val items = PythonStdlib.toIterable(args.firstOrNull(), line, this)
+                    val out = java.io.ByteArrayOutputStream()
+                    var first = true
+                    for (item in items) {
+                        if (!first) out.write(target.bytes)
+                        first = false
+                        val part = (item as? PyBytes)?.bytes ?: item?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+                        out.write(part)
+                    }
+                    PyBytes(out.toByteArray())
+                }
+                else -> throw PyInterpreterException("AttributeError: 'bytes' object has no attribute '$attr'", line, "AttributeError")
             }
         }
         return PythonStdlib.getBuiltinMethod(target, attr, this, line)

@@ -31,6 +31,7 @@ class UniversalLibrarySupportTest {
         val interp = PythonInterpreter(
             workspaceDir = workspace,
             sitePackagesDir = sitePackages,
+            installedPackages = emptySet(),
             sandboxedExtensionMode = sandboxed,
             onPrint = { msg, _ -> lines.add(msg) }
         )
@@ -50,6 +51,7 @@ class UniversalLibrarySupportTest {
         assertEquals("requests", installed[0].name)
         assertEquals("2.31.0", installed[0].version)
 
+        File(spDir, "requests").mkdirs()
         val topLevels = ImportResolver.scanSitePackagesTopLevelModules(spDir)
         assertTrue(topLevels.contains("requests"))
 
@@ -339,5 +341,65 @@ class UniversalLibrarySupportTest {
         } catch (e: PyInterpreterException) {
             assertEquals("PermissionError", e.errorType)
         }
+    }
+
+    @Test
+    fun testZipfileContextManagerArgparseAndNumpyMultiDimIndexing() {
+        val wsDir = tempFolder.newFolder("ws_regressions")
+        val output = runScript(
+            """
+            import zipfile
+            import argparse
+            import numpy as np
+
+            with zipfile.ZipFile("archive.zip", "w") as zf:
+                zf.writestr("hello.txt", "world!")
+
+            with zipfile.ZipFile("archive.zip", "r") as zf_read:
+                print(zf_read.namelist())
+                print(zf_read.read("hello.txt").decode())
+
+            parser = argparse.ArgumentParser()
+            parser.add_argument("--count", type=int, default=1)
+            parser.add_argument("--verbose", action="store_true")
+            args = parser.parse_args(["--count", "7", "--verbose"])
+            print(args.count + 3, args.verbose)
+
+            m = np.array([[10, 20, 30], [40, 50, 60]])
+            print(m[0, 1], m[-1, -1])
+            print(m[1, :2].tolist())
+            print(m[:, 0].tolist())
+            a = np.array([1, 2, 3, 4])
+            print(a[::-1].tolist())
+            """,
+            workspace = wsDir
+        )
+        val lines = output.lines()
+        assertEquals("['hello.txt']", lines[0])
+        assertEquals("world!", lines[1])
+        assertEquals("10 True", lines[2])
+        assertEquals("20.0 60.0", lines[3])
+        assertEquals("[40.0, 50.0]", lines[4])
+        assertEquals("[10.0, 40.0]", lines[5])
+        assertEquals("[4.0, 3.0, 2.0, 1.0]", lines[6])
+    }
+
+    @Test
+    fun testMatplotlibAndPygameAutocompleteSuggestions() {
+        // Verify completion suggestions for matplotlib.pyplot alias, pygame.gfxdraw, and Vector2
+        val plotCode = "import matplotlib.pyplot as graph\ngraph."
+        val plotLabels = PythonCompletionEngine.computeCompletions(plotCode, 1, 6).map { it.label }
+        assertTrue(plotLabels.contains("plot"))
+        assertTrue(plotLabels.contains("show"))
+        assertTrue(plotLabels.contains("title"))
+
+        val gfxCode = "import pygame.gfxdraw\npygame.gfxdraw."
+        val gfxLabels = PythonCompletionEngine.computeCompletions(gfxCode, 1, 15).map { it.label }
+        assertTrue(gfxLabels.contains("circle"))
+
+        val vecCode = "import pygame\nv = pygame.math.Vector2(1, 2)\nv."
+        val vecLabels = PythonCompletionEngine.computeCompletions(vecCode, 2, 2).map { it.label }
+        assertTrue(vecLabels.contains("distance_to"))
+        assertTrue(vecLabels.contains("clamp_magnitude_ip"))
     }
 }

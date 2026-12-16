@@ -6,17 +6,21 @@ import android.graphics.Typeface
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -574,38 +578,47 @@ fun SoraEditorView(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp)
+                .heightIn(min = 48.dp)
                 .background(SlateBg)
-                .padding(horizontal = 10.dp),
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 val isBp = tab.cursorLine in tab.breakpoints
-                Row(
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (isBp) accent.copy(alpha = 0.16f) else SlateBg)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable { onToggleBreakpoint(tab.cursorLine) }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
                         .testTag("toggle_breakpoint_chip"),
-                    verticalAlignment = Alignment.CenterVertically
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(if (isBp) accent else SlateDimGray)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (isBp) "BP ${tab.cursorLine}" else "Ln ${tab.cursorLine}:${tab.cursorColumn}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isBp) accent else SlateMutedGray
-                    )
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isBp) accent.copy(alpha = 0.16f) else SlateBg)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (isBp) accent else SlateDimGray)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (isBp) "BP ${tab.cursorLine}" else "Ln ${tab.cursorLine}:${tab.cursorColumn}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isBp) accent else SlateMutedGray,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
 
                 if (pausedLine != null) {
@@ -628,28 +641,35 @@ fun SoraEditorView(
             }
 
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 if (missingAutoImports.isNotEmpty()) {
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(accent.copy(alpha = 0.16f))
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onAutoAddImports)
-                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                            .padding(horizontal = 2.dp)
                             .testTag("auto_import_chip"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Outlined.AutoFixHigh, contentDescription = "Add missing imports", tint = accent, modifier = Modifier.size(13.dp))
-                        Text(
-                            text = "+import (${missingAutoImports.size})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accent
-                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(accent.copy(alpha = 0.16f))
+                                .padding(horizontal = 7.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Outlined.AutoFixHigh, contentDescription = "Add missing imports", tint = accent, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = "+import (${missingAutoImports.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accent
+                            )
+                        }
                     }
-                    Spacer(Modifier.width(4.dp))
                 }
                 EditorActionIcon(
                     icon = Icons.AutoMirrored.Outlined.Undo,
@@ -904,7 +924,7 @@ private fun EditorActionIcon(
     IconButton(
         onClick = onClick,
         modifier = Modifier
-            .size(34.dp)
+            .size(48.dp)
             .testTag(testTag)
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
@@ -912,7 +932,7 @@ private fun EditorActionIcon(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = if (highlighted) accent else SlateMutedGray,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(18.dp)
             )
             if (highlighted) {
                 Box(

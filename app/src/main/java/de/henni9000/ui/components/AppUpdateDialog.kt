@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -266,9 +267,11 @@ fun AppUpdateDialog(
                             containerColor = if (requiresManualReinstall && hasDirectApk) SlateWarning else accent,
                             contentColor = if (requiresManualReinstall && hasDirectApk) SlateBg else MaterialTheme.colorScheme.onPrimary
                         ),
-                        modifier = Modifier.testTag(
-                            if (requiresManualReinstall && hasDirectApk) "update_save_downloads_button" else "update_download_button"
-                        )
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag(
+                                if (requiresManualReinstall && hasDirectApk) "update_save_downloads_button" else "update_download_button"
+                            )
                     ) {
                         Icon(
                             imageVector = when {
@@ -296,7 +299,7 @@ fun AppUpdateDialog(
                             containerColor = SlateSurfaceContainer,
                             contentColor = SlateLightGray
                         ),
-                        modifier = Modifier.testTag("update_cancel_download_button")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("update_cancel_download_button")
                     ) {
                         Text("Cancel")
                     }
@@ -308,7 +311,8 @@ fun AppUpdateDialog(
                         colors = ButtonDefaults.buttonColors(
                             disabledContainerColor = accent.copy(alpha = 0.24f),
                             disabledContentColor = accent
-                        )
+                        ),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("Preparing...")
                     }
@@ -320,7 +324,7 @@ fun AppUpdateDialog(
                             containerColor = SlateWarning,
                             contentColor = SlateBg
                         ),
-                        modifier = Modifier.testTag("update_allow_install_button")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("update_allow_install_button")
                     ) {
                         Icon(Icons.Outlined.Security, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -334,7 +338,7 @@ fun AppUpdateDialog(
                             containerColor = SlateSuccess,
                             contentColor = SlateBg
                         ),
-                        modifier = Modifier.testTag("update_reopen_installer_button")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("update_reopen_installer_button")
                     ) {
                         Icon(Icons.Outlined.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -348,7 +352,7 @@ fun AppUpdateDialog(
                             containerColor = SlateSuccess,
                             contentColor = SlateBg
                         ),
-                        modifier = Modifier.testTag("update_saved_done_button")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("update_saved_done_button")
                     ) {
                         Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -374,7 +378,7 @@ fun AppUpdateDialog(
                             containerColor = accent,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        modifier = Modifier.testTag("update_retry_button")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("update_retry_button")
                     ) {
                         Text("Retry")
                     }
@@ -390,7 +394,8 @@ fun AppUpdateDialog(
                         onClick = {
                             onOpenReleasePage(release.htmlUrl)
                             onDismiss()
-                        }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
@@ -398,7 +403,10 @@ fun AppUpdateDialog(
                     }
                 }
                 if (!isDownloadingOrVerifying && installState !is ApkInstallState.SavedToDownloads) {
-                    TextButton(onClick = onDismiss) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
                         Text(
                             if (installState is ApkInstallState.InstallerOpened) "Close" else "Later",
                             color = SlateMutedGray

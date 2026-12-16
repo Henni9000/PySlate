@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -199,22 +200,29 @@ fun SettingsScreen(
             )
             Box(
                 modifier = Modifier
-                    .padding(end = 8.dp)
+                    .padding(end = 6.dp)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(SlateSurfaceContainer)
                     .clickable { selectedTab = SettingsTab.UPDATES }
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                    .testTag("settings_version_badge")
+                    .testTag("settings_version_badge"),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = if (updateState is UpdateCheckResult.UpdateAvailable) {
-                        "${currentVersion.formattedTag} · Update"
-                    } else {
-                        currentVersion.formattedTag
-                    },
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                    color = if (updateState is UpdateCheckResult.UpdateAvailable) accent else SlateMutedGray
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SlateSurfaceContainer)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (updateState is UpdateCheckResult.UpdateAvailable) {
+                            "${currentVersion.formattedTag} · Update"
+                        } else {
+                            currentVersion.formattedTag
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = if (updateState is UpdateCheckResult.UpdateAvailable) accent else SlateMutedGray
+                    )
+                }
             }
         }
 
@@ -284,49 +292,63 @@ fun SettingsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     ACCENT_SWATCHES.forEach { swatch ->
                                         val selected = settings.accentColorHex.equals(swatch.hex, ignoreCase = true)
                                         val swatchColor = Color(parseHexColorInt(swatch.hex))
-                                        Row(
+                                        Box(
                                             modifier = Modifier
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                                 .clip(RoundedCornerShape(20.dp))
-                                                .background(if (selected) swatchColor.copy(alpha = 0.18f) else SlateSurfaceContainer)
                                                 .clickable {
                                                     onUpdateSettings { it.copy(accentColorHex = swatch.hex) }
                                                 }
-                                                .padding(horizontal = 12.dp, vertical = 8.dp)
                                                 .testTag("accent_swatch_${swatch.name.lowercase()}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(20.dp))
+                                                    .background(if (selected) swatchColor.copy(alpha = 0.18f) else SlateSurfaceContainer)
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(12.dp)
+                                                        .clip(CircleShape)
+                                                        .background(swatchColor)
+                                                )
+                                                Text(
+                                                    swatch.name,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (selected) SlateWhite else SlateLightGray
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .clickable { pickerTarget = ColorPickerTarget.ACCENT }
+                                            .testTag("custom_accent_picker_button"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(20.dp))
+                                                .background(accent.copy(alpha = 0.14f))
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(12.dp)
-                                                    .clip(CircleShape)
-                                                    .background(swatchColor)
-                                            )
-                                            Text(
-                                                swatch.name,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (selected) SlateWhite else SlateLightGray
-                                            )
+                                            Icon(Icons.Outlined.Colorize, contentDescription = "Custom accent color", tint = accent, modifier = Modifier.size(15.dp))
+                                            Text(settings.accentColorHex.uppercase(), style = MaterialTheme.typography.labelSmall, color = SlateWhite)
                                         }
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(20.dp))
-                                            .background(accent.copy(alpha = 0.14f))
-                                            .clickable { pickerTarget = ColorPickerTarget.ACCENT }
-                                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                                            .testTag("custom_accent_picker_button"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(Icons.Outlined.Colorize, contentDescription = "Custom accent color", tint = accent, modifier = Modifier.size(15.dp))
-                                        Text(settings.accentColorHex.uppercase(), style = MaterialTheme.typography.labelSmall, color = SlateWhite)
                                     }
                                 }
                             }
@@ -575,13 +597,13 @@ fun SettingsScreen(
                                                     }
                                                 },
                                                 enabled = idx > 0,
-                                                modifier = Modifier.size(34.dp)
+                                                modifier = Modifier.size(48.dp)
                                             ) {
                                                 Icon(
                                                     Icons.Outlined.ArrowUpward,
                                                     contentDescription = "Move ${key.label} up",
                                                     tint = if (idx > 0) SlateWhite else SlateDimGray,
-                                                    modifier = Modifier.size(16.dp)
+                                                    modifier = Modifier.size(18.dp)
                                                 )
                                             }
                                             IconButton(
@@ -594,13 +616,13 @@ fun SettingsScreen(
                                                     }
                                                 },
                                                 enabled = idx < activeIds.lastIndex,
-                                                modifier = Modifier.size(34.dp)
+                                                modifier = Modifier.size(48.dp)
                                             ) {
                                                 Icon(
                                                     Icons.Outlined.ArrowDownward,
                                                     contentDescription = "Move ${key.label} down",
                                                     tint = if (idx < activeIds.lastIndex) SlateWhite else SlateDimGray,
-                                                    modifier = Modifier.size(16.dp)
+                                                    modifier = Modifier.size(18.dp)
                                                 )
                                             }
                                         }
@@ -1187,23 +1209,30 @@ private fun TokenColorPill(
     hex: String,
     onClick: () -> Unit
 ) {
-    Row(
+    Box(
         modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(SlateSurfaceContainer)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(12.dp)
-                .clip(CircleShape)
-                .background(Color(parseHexColorInt(hex)))
-                .border(1.dp, SlateBorderStrong, CircleShape)
-        )
-        Text(label, style = MaterialTheme.typography.labelSmall, color = SlateWhite)
+                .clip(RoundedCornerShape(8.dp))
+                .background(SlateSurfaceContainer)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(12.dp)
+                    .clip(CircleShape)
+                    .background(Color(parseHexColorInt(hex)))
+                    .border(1.dp, SlateBorderStrong, CircleShape)
+            )
+            Text(label, style = MaterialTheme.typography.labelSmall, color = SlateWhite)
+        }
     }
 }
 

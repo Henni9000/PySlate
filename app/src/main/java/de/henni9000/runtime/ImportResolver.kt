@@ -489,4 +489,48 @@ object ImportResolver {
             }
         }.getOrNull()
     }
+
+    data class DistInfo(val name: String, val version: String)
+
+    fun normalizeDistName(name: String): String {
+        return name.lowercase().replace(Regex("[-_.]+"), "-")
+    }
+
+    fun scanInstalledDistMetadata(sitePackagesDir: File?): List<DistInfo> {
+        if (sitePackagesDir == null || !sitePackagesDir.exists()) return emptyList()
+        val results = mutableListOf<DistInfo>()
+        sitePackagesDir.listFiles()?.forEach { file ->
+            if (file.isDirectory && file.name.endsWith(".dist-info")) {
+                val base = file.name.removeSuffix(".dist-info")
+                val parts = base.split('-')
+                val name = parts.firstOrNull() ?: base
+                val version = parts.getOrNull(1) ?: "1.0.0"
+                results.add(DistInfo(name, version))
+            }
+        }
+        return results
+    }
+
+    fun scanSitePackagesTopLevelModules(sitePackagesDir: File?): Set<String> {
+        if (sitePackagesDir == null || !sitePackagesDir.exists()) return emptySet()
+        val mods = mutableSetOf<String>()
+        sitePackagesDir.listFiles()?.forEach { file ->
+            if (file.isDirectory) {
+                if (!file.name.endsWith(".dist-info") && !file.name.endsWith(".data") && !file.name.startsWith("__")) {
+                    mods.add(file.name)
+                }
+            } else if (file.isFile && file.name.endsWith(".py")) {
+                mods.add(file.name.removeSuffix(".py"))
+            }
+        }
+        return mods
+    }
+
+    fun evaluatePep508Marker(marker: String): Boolean {
+        val clean = marker.trim()
+        if (clean.contains("python_version")) return true
+        if (clean.contains("os_name == 'posix'") || clean.contains("sys_platform == 'linux'")) return true
+        if (clean.contains("os_name == 'nt'") || clean.contains("sys_platform == 'win32'")) return false
+        return true
+    }
 }

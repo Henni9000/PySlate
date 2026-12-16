@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -86,15 +87,14 @@ fun CodingToolbar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 5.dp),
+                .padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Minimalist Trackpad Cursor Pill
-            Row(
+            Box(
                 modifier = Modifier
-                    .height(36.dp)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(SlateSurfaceHigh)
                     .pointerInput(Unit) {
                         detectHorizontalDragGestures(
                             onDragEnd = { dragAccum = 0f },
@@ -112,81 +112,102 @@ fun CodingToolbar(
                             }
                         )
                     }
-                    .padding(horizontal = 8.dp)
                     .testTag("cursor_trackpad_pill"),
-                verticalAlignment = Alignment.CenterVertically
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.DragIndicator,
-                    contentDescription = "Swipe horizontally to move cursor",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(15.dp)
-                )
-                Spacer(Modifier.width(2.dp))
-                Text(
-                    text = "<|>",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                    color = SlateLightGray
-                )
+                Row(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SlateSurfaceHigh)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DragIndicator,
+                        contentDescription = "Swipe horizontally to move cursor",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Text(
+                        text = "<|>",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = SlateLightGray
+                    )
+                }
             }
 
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(4.dp))
 
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 activeKeys.forEach { key ->
                     Box(
                         modifier = Modifier
-                            .height(36.dp)
-                            .widthIn(min = 36.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(SlateSurfaceContainer)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onAction(key.actionType, key.insertText)
                             }
-                            .padding(horizontal = 10.dp)
+                            .padding(horizontal = 2.dp)
                             .testTag("toolbar_key_${key.id}"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = key.label,
-                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = SlateWhite
-                        )
+                        Box(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .widthIn(min = 40.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(SlateSurfaceContainer)
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = key.label,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = SlateWhite
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(2.dp))
 
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(48.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(SlateSurfaceContainer)
                     .clickable { onToggleKeyboard(isImeVisible) }
                     .testTag("toggle_soft_keyboard_button"),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isImeVisible) Icons.Outlined.KeyboardHide else Icons.Outlined.Keyboard,
-                    contentDescription = if (isImeVisible) "Hide keyboard" else "Show keyboard",
-                    tint = if (isImeVisible) MaterialTheme.colorScheme.primary else SlateLightGray,
-                    modifier = Modifier.size(17.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SlateSurfaceContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isImeVisible) Icons.Outlined.KeyboardHide else Icons.Outlined.Keyboard,
+                        contentDescription = if (isImeVisible) "Hide keyboard" else "Show keyboard",
+                        tint = if (isImeVisible) MaterialTheme.colorScheme.primary else SlateLightGray,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
             }
-
-            Spacer(Modifier.width(4.dp))
 
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(48.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onOpenCustomize)
                     .testTag("toolbar_customize_button"),
@@ -196,7 +217,7 @@ fun CodingToolbar(
                     imageVector = Icons.Outlined.Tune,
                     contentDescription = "Customize coding toolbar",
                     tint = SlateMutedGray,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

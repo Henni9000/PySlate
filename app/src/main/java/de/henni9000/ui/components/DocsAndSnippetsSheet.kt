@@ -10,10 +10,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -168,7 +170,7 @@ fun DocsAndSnippetsDialog(
                     },
                     trailingIcon = {
                         if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) {
+                            IconButton(onClick = { query = "" }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Outlined.Close, contentDescription = "Clear search", tint = SlateMutedGray)
                             }
                         }
@@ -194,25 +196,32 @@ fun DocsAndSnippetsDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     DocCategory.entries.forEach { category ->
                         val selected = selectedCategory == category
                         Box(
                             modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (selected) accent else SlateSurfaceContainer)
                                 .clickable { selectedCategory = category }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
-                                .testTag("docs_category_${category.name.lowercase()}")
+                                .testTag("docs_category_${category.name.lowercase()}"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = category.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) onAccent else SlateLightGray
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) accent else SlateSurfaceContainer)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = category.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) onAccent else SlateLightGray
+                                )
+                            }
                         }
                     }
                 }
@@ -354,7 +363,7 @@ private fun DocEntryCard(
                 onClick = onCopy,
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                modifier = Modifier.height(36.dp)
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Icon(
                     imageVector = if (isCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
@@ -381,7 +390,7 @@ private fun DocEntryCard(
                         contentColor = onAccent
                     ),
                     modifier = Modifier
-                        .height(36.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("insert_doc_snippet_${item.id}")
                 ) {
                     Icon(

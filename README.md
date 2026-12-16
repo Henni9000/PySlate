@@ -196,7 +196,7 @@ PySlate checks for new versions automatically (**Settings → Updates**):
 │   ├── scripts/                   # Smart SemVer resolver, README & release notes updater, keystore helpers
 │   └── workflows/                 # Automated CI unit/Robolectric tests, signed release APK build & README sync
 ├── community-extensions/          # Approved community extension registry & contributor guide
-├── app/src/main/java/com/example/
+├── app/src/main/java/de/henni9000/
 │   ├── auth/                      # Google Sign-In via Credential Manager
 │   ├── checkpoint/                # Optional automatic & manual Code Checkpoints + diff engine
 │   ├── editor/                    # Sora bindings, .pyi/chained autocomplete, missing-import detector, linter
@@ -213,7 +213,7 @@ PySlate checks for new versions automatically (**Settings → Updates**):
 │   ├── update/                    # Pre-1.0 GitHub Release checker & animated in-app APK installer
 │   ├── viewmodel/                 # IdeUiState + feature coordinators & IdeViewModel facade
 │   └── workspace/                 # Local project storage, SAF trees & device-wide file repository
-└── app/src/test/java/com/example/ # Interpreter, completion, checkpoint, extension & Robolectric UI/VM tests
+└── app/src/test/java/de/henni9000/  # Interpreter, completion, checkpoint, extension & Robolectric UI/VM tests
 ```
 
 </details>

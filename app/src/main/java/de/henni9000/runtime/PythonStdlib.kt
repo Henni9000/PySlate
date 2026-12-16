@@ -63,6 +63,8 @@ object PythonStdlib {
         scope.setLocal("len", PyBuiltin("len") { args, _ ->
             when (val x = args.firstOrNull()) {
                 is String -> x.length.toLong()
+                is PyBytes -> x.bytes.size.toLong()
+                is PyNdArray -> (x.shape.firstOrNull() ?: 0).toLong()
                 is Collection<*> -> x.size.toLong()
                 is Map<*, *> -> x.size.toLong()
                 is PyInstance -> {
@@ -384,6 +386,16 @@ object PythonStdlib {
             formatPyRepr(args.firstOrNull())
         })
 
+        scope.setLocal("ascii", PyBuiltin("ascii") { args, _ ->
+            formatPyAscii(args.firstOrNull())
+        })
+
+        scope.setLocal("format", PyBuiltin("format") { args, _ ->
+            val value = args.getOrNull(0)
+            val spec = args.getOrNull(1)?.toString() ?: ""
+            if (spec.isEmpty()) formatPyStr(value) else formatSpec(value, spec)
+        })
+
         scope.setLocal("bool", PyBuiltinType("bool") { args, _ ->
             isTruthy(args.firstOrNull())
         })
@@ -403,6 +415,18 @@ object PythonStdlib {
             else PySet(LinkedHashSet(toIterable(args[0], 0).toList()))
         })
 
+        scope.setLocal("object", PyClass("object", emptyList(), linkedMapOf()))
+
+        scope.setLocal("bytes", PyBuiltinType("bytes") { args, _ ->
+            val arg = args.firstOrNull()
+            when (arg) {
+                is PyBytes -> arg
+                is String -> PyBytes(arg.toByteArray(Charsets.UTF_8))
+                is Iterable<*> -> PyBytes(arg.map { (toLong(it).toInt() and 0xFF).toByte() }.toByteArray())
+                else -> PyBytes(ByteArray(0))
+            }
+        })
+
         scope.setLocal("dict", PyBuiltinType("dict") { args, kwargs ->
             val out = linkedMapOf<Any?, Any?>()
             val first = args.firstOrNull()
@@ -418,7 +442,29 @@ object PythonStdlib {
         })
 
         scope.setLocal("type", PyBuiltin("type") { args, _ ->
-            "<class '${pyTypeName(args.firstOrNull())}'>"
+            when (args.size) {
+                1 -> {
+                    when (val obj = args[0]) {
+                        is PyInstance -> obj.pyClass
+                        is PyExceptionValue -> PyBuiltinType(obj.typeName) { exArgs, _ ->
+                            PyExceptionValue(obj.typeName, exArgs.joinToString(", ") { formatPyStr(it) })
+                        }
+                        else -> {
+                            val tName = pyTypeName(obj)
+                            (interp.globals[tName] as? PyBuiltinType) ?: PyBuiltinType(tName) { _, _ -> null }
+                        }
+                    }
+                }
+                3 -> {
+                    val clsName = args[0]?.toString() ?: ""
+                    val bases = toIterable(args[1], 0, interp).filterIsInstance<PyClass>()
+                    val dictRaw = args[2] as? Map<*, *> ?: emptyMap<Any?, Any?>()
+                    val members = linkedMapOf<String, Any?>()
+                    dictRaw.forEach { (k, v) -> if (k != null) members[k.toString()] = v }
+                    PyClass(clsName, bases, members)
+                }
+                else -> throw PyInterpreterException("TypeError: type() takes 1 or 3 arguments", 0, "TypeError")
+            }
         })
 
         scope.setLocal("isinstance", PyBuiltin("isinstance") { args, _ ->
@@ -547,6 +593,20 @@ object PythonStdlib {
             interp.loadModule(modName, 0)
         })
 
+        scope.setLocal("eval", PyBuiltin("eval") { _, _ ->
+            if (interp.sandboxedExtensionMode) {
+                throw PyInterpreterException("PermissionError: eval() is disabled in sandbox mode", 0, "PermissionError")
+            }
+            throw PyInterpreterException("NotImplementedError: eval()", 0, "NotImplementedError")
+        })
+
+        scope.setLocal("exec", PyBuiltin("exec") { _, _ ->
+            if (interp.sandboxedExtensionMode) {
+                throw PyInterpreterException("PermissionError: exec() is disabled in sandbox mode", 0, "PermissionError")
+            }
+            throw PyInterpreterException("NotImplementedError: exec()", 0, "NotImplementedError")
+        })
+
         val exceptionNames = listOf(
             "Exception", "BaseException", "ValueError", "TypeError", "KeyError",
             "IndexError", "LookupError", "RuntimeError", "ArithmeticError",
@@ -581,6 +641,7 @@ object PythonStdlib {
 
     private fun matchesType(obj: Any?, targetType: Any?): Boolean {
         if (targetType is PyClass) {
+            if (targetType.name == "object") return true
             if (obj !is PyInstance) return false
             return isSubclassOf(obj.pyClass, targetType)
         }
@@ -589,12 +650,13 @@ object PythonStdlib {
                 "int" -> obj is Long || obj is Int || obj is Boolean
                 "float" -> obj is Double || obj is Float
                 "str" -> obj is String
+                "bytes" -> obj is PyBytes
                 "bool" -> obj is Boolean
                 "list" -> obj is MutableList<*>
                 "tuple" -> obj is PyTuple
                 "dict" -> obj is Map<*, *>
                 "set" -> obj is PySet
-                else -> false
+                else -> obj is PyExceptionValue && obj.typeName == targetType.name
             }
         }
         return false
@@ -827,19 +889,31 @@ object PythonStdlib {
 
             "base64" -> PyModule("base64", linkedMapOf(
                 "b64encode" to PyBuiltin("b64encode") { args, _ ->
-                    val raw = args.firstOrNull()?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+                    val raw = when (val arg = args.firstOrNull()) {
+                        is PyBytes -> arg.bytes
+                        else -> arg?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+                    }
                     Base64.getEncoder().encodeToString(raw)
                 },
                 "b64decode" to PyBuiltin("b64decode") { args, _ ->
-                    val raw = args.firstOrNull()?.toString() ?: ""
+                    val raw = when (val arg = args.firstOrNull()) {
+                        is PyBytes -> arg.bytes
+                        else -> arg?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+                    }
                     String(Base64.getDecoder().decode(raw), Charsets.UTF_8)
                 },
                 "urlsafe_b64encode" to PyBuiltin("urlsafe_b64encode") { args, _ ->
-                    val raw = args.firstOrNull()?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+                    val raw = when (val arg = args.firstOrNull()) {
+                        is PyBytes -> arg.bytes
+                        else -> arg?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+                    }
                     Base64.getUrlEncoder().encodeToString(raw)
                 },
                 "urlsafe_b64decode" to PyBuiltin("urlsafe_b64decode") { args, _ ->
-                    val raw = args.firstOrNull()?.toString() ?: ""
+                    val raw = when (val arg = args.firstOrNull()) {
+                        is PyBytes -> arg.bytes
+                        else -> arg?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+                    }
                     String(Base64.getUrlDecoder().decode(raw), Charsets.UTF_8)
                 }
             ))
@@ -1002,6 +1076,8 @@ object PythonStdlib {
             "matplotlib" -> (interp.pygameSession ?: PygameSession()).buildMatplotlibModule(workspaceDir, interp)
 
             else -> PythonExtendedStdlib.createModule(name, workspaceDir, interp)
+                ?: PythonExtraModules.createModule(name, workspaceDir, interp)
+                ?: PythonNumpyModule.createModule(name, interp)
         }
     }
 
@@ -1327,7 +1403,10 @@ object PythonStdlib {
     }
 
     private fun hashInstance(alg: String, input: Any?): PyInstance {
-        val bytes = input?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+        val bytes = when (input) {
+            is PyBytes -> input.bytes
+            else -> input?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+        }
         val digest = MessageDigest.getInstance(alg).digest(bytes)
         val hex = digest.joinToString("") { "%02x".format(it) }
         val cls = PyClass("Hash", emptyList(), linkedMapOf())
@@ -2448,6 +2527,8 @@ object PythonStdlib {
         is Boolean -> v
         is Number -> v.toDouble() != 0.0
         is String -> v.isNotEmpty()
+        is PyBytes -> v.bytes.isNotEmpty()
+        is PyNdArray -> v.size > 0
         is Collection<*> -> v.isNotEmpty()
         is Map<*, *> -> v.isNotEmpty()
         is PyGenerator -> true
@@ -2469,6 +2550,8 @@ object PythonStdlib {
         is PyFile -> v.readLines()
         is Iterable<*> -> v
         is String -> v.map { it.toString() }
+        is PyBytes -> v.bytes.map { (it.toInt() and 0xFF).toLong() }
+        is PyNdArray -> PythonNumpyModule.iterate(v)
         is Map<*, *> -> v.keys
         is PyInstance -> {
             val bList = v.fields["_backing_list"] as? Iterable<*>
@@ -2582,6 +2665,9 @@ object PythonStdlib {
                 matchEntry != null && pyEquals(v, matchEntry.value, interp)
             }
         }
+        if (left is PyNdArray && right is PyNdArray) {
+            return PythonNumpyModule.arraysEqual(left, right)
+        }
         return left == right
     }
 
@@ -2595,6 +2681,12 @@ object PythonStdlib {
         is Iterable<*> -> container.any { pyEquals(it, needle) }
         is Map<*, *> -> container.keys.any { pyEquals(it, needle) }
         is String -> container.contains(needle?.toString() ?: "")
+        is PyBytes -> when (needle) {
+            is Number -> needle.toLong() in 0..255 && container.bytes.contains((needle.toInt() and 0xFF).toByte())
+            is PyBytes -> String(container.bytes, Charsets.ISO_8859_1).contains(String(needle.bytes, Charsets.ISO_8859_1))
+            else -> false
+        }
+        is PyNdArray -> PythonNumpyModule.contains(container, needle)
         is PyInstance -> {
             val bList = container.fields["_backing_list"] as? Iterable<*>
             val bMap = container.fields["_backing_map"] as? Map<*, *>
@@ -2728,6 +2820,11 @@ object PythonStdlib {
         is Long, is Int -> "int"
         is Double, is Float -> "float"
         is String -> "str"
+        is PyBytes -> "bytes"
+        is PyNdArray -> "numpy.ndarray"
+        is PyEllipsis -> "ellipsis"
+        is PySlice -> "slice"
+        is PyExceptionValue -> v.typeName
         is PyTuple -> "tuple"
         is PySet -> "set"
         is PyGenerator -> "generator"

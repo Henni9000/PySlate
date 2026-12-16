@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -107,8 +108,8 @@ fun CheckpointDiffDialog(
                             )
                         }
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close diff", tint = SlateWhite, modifier = Modifier.size(16.dp))
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close diff", tint = SlateWhite, modifier = Modifier.size(18.dp))
                     }
                 }
 
@@ -154,7 +155,7 @@ fun CheckpointDiffDialog(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(7.dp), modifier = Modifier.height(36.dp)) {
+                    OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(7.dp), modifier = Modifier.heightIn(min = 48.dp)) {
                         Text("Close", style = MaterialTheme.typography.labelMedium, color = SlateLightGray)
                     }
                     Spacer(Modifier.width(8.dp))
@@ -162,7 +163,7 @@ fun CheckpointDiffDialog(
                         onClick = onRestore,
                         colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary),
                         shape = RoundedCornerShape(7.dp),
-                        modifier = Modifier.height(36.dp)
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("Restore Snapshot", style = MaterialTheme.typography.labelMedium)
                     }
@@ -204,8 +205,8 @@ fun PackageVersionPickerDialog(
                         Icon(Icons.Outlined.Inventory2, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
                         Text("Select $packageName Version", style = MaterialTheme.typography.titleSmall, color = SlateWhite)
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close version picker", tint = SlateWhite, modifier = Modifier.size(16.dp))
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close version picker", tint = SlateWhite, modifier = Modifier.size(18.dp))
                     }
                 }
 
@@ -339,8 +340,8 @@ fun SymbolOutlineDialog(
                         Icon(Icons.Outlined.AccountTree, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
                         Text("Outline · $fileName", style = MaterialTheme.typography.titleSmall, color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close outline", tint = SlateWhite, modifier = Modifier.size(16.dp))
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close outline", tint = SlateWhite, modifier = Modifier.size(18.dp))
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -440,8 +441,8 @@ fun RunConfigurationDialog(
                         Icon(Icons.Outlined.Tune, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
                         Text("Run Configuration", style = MaterialTheme.typography.titleSmall, color = SlateWhite)
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close run configuration", tint = SlateWhite, modifier = Modifier.size(16.dp))
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close run configuration", tint = SlateWhite, modifier = Modifier.size(18.dp))
                     }
                 }
 
@@ -467,7 +468,7 @@ fun RunConfigurationDialog(
                 )
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(7.dp), modifier = Modifier.height(36.dp)) {
+                    OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(7.dp), modifier = Modifier.heightIn(min = 48.dp)) {
                         Text("Cancel", style = MaterialTheme.typography.labelMedium, color = SlateLightGray)
                     }
                     Spacer(Modifier.width(8.dp))
@@ -475,7 +476,7 @@ fun RunConfigurationDialog(
                         onClick = { onSave(argsInput, envInput) },
                         colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary),
                         shape = RoundedCornerShape(7.dp),
-                        modifier = Modifier.height(36.dp)
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("Save Config", style = MaterialTheme.typography.labelMedium)
                     }

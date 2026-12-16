@@ -3,13 +3,16 @@ package de.henni9000.runtime
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.security.SecureRandom
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import java.util.zip.Inflater
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -20,18 +23,7 @@ object PythonExtraModules2 {
     fun createModule(name: String, workspaceDir: File?, interp: PythonInterpreter): PyModule? {
         val lower = name.lowercase()
         return when (lower) {
-            "html" -> PyModule("html", linkedMapOf(
-                "escape" to PyBuiltin("escape") { args, _ ->
-                    val s = args.firstOrNull()?.toString() ?: ""
-                    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
-                },
-                "unescape" to PyBuiltin("unescape") { args, _ ->
-                    val s = args.firstOrNull()?.toString() ?: ""
-                    s.replace("&quot;", "\"").replace("&gt;", ">").replace("&lt;", "<").replace("&amp;", "&")
-                }
-            ))
-
-            "html.parser" -> {
+            "html", "html.parser" -> {
                 val parserCls = PyClass("HTMLParser", emptyList(), linkedMapOf(
                     "feed" to PyBuiltin("feed") { args, _ ->
                         val html = args.firstOrNull()?.toString() ?: ""
@@ -41,37 +33,52 @@ object PythonExtraModules2 {
                     "close" to PyBuiltin("close") { _, _ -> null },
                     "reset" to PyBuiltin("reset") { _, _ -> null }
                 ))
-                PyModule("html.parser", linkedMapOf("HTMLParser" to parserCls))
+                val parserMod = PyModule("html.parser", linkedMapOf("HTMLParser" to parserCls))
+                val htmlMod = PyModule("html", linkedMapOf(
+                    "parser" to parserMod,
+                    "escape" to PyBuiltin("escape") { args, _ ->
+                        val s = args.firstOrNull()?.toString() ?: ""
+                        s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+                    },
+                    "unescape" to PyBuiltin("unescape") { args, _ ->
+                        val s = args.firstOrNull()?.toString() ?: ""
+                        s.replace("&quot;", "\"").replace("&gt;", ">").replace("&lt;", "<").replace("&amp;", "&")
+                    }
+                ))
+                if (lower == "html.parser") parserMod else htmlMod
             }
 
-            "http" -> {
+            "http", "http.client" -> {
+                val clientMod = PyModule("http.client", linkedMapOf(
+                    "responses" to linkedMapOf<Any?, Any?>(
+                        200L to "OK", 201L to "Created", 400L to "Bad Request",
+                        401L to "Unauthorized", 403L to "Forbidden", 404L to "Not Found",
+                        500L to "Internal Server Error"
+                    )
+                ))
                 val statusCls = PyClass("HTTPStatus", emptyList(), linkedMapOf(
                     "OK" to 200L, "CREATED" to 201L, "BAD_REQUEST" to 400L,
                     "UNAUTHORIZED" to 401L, "FORBIDDEN" to 403L, "NOT_FOUND" to 404L,
                     "INTERNAL_SERVER_ERROR" to 500L
                 ))
-                PyModule("http", linkedMapOf("HTTPStatus" to statusCls))
+                val httpMod = PyModule("http", linkedMapOf("HTTPStatus" to statusCls, "client" to clientMod))
+                if (lower == "http.client") clientMod else httpMod
             }
 
-            "http.client" -> PyModule("http.client", linkedMapOf(
-                "responses" to linkedMapOf<Any?, Any?>(
-                    200L to "OK", 201L to "Created", 400L to "Bad Request",
-                    401L to "Unauthorized", 403L to "Forbidden", 404L to "Not Found",
-                    500L to "Internal Server Error"
-                )
-            ))
-
-            "email", "email.utils" -> PyModule("email.utils", linkedMapOf(
-                "formatdate" to PyBuiltin("formatdate") { _, _ ->
-                    java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", java.util.Locale.US).apply {
-                        timeZone = java.util.TimeZone.getTimeZone("GMT")
-                    }.format(java.util.Date())
-                },
-                "parseaddr" to PyBuiltin("parseaddr") { args, _ ->
-                    val addr = args.firstOrNull()?.toString() ?: ""
-                    PyTuple(listOf("", addr))
-                }
-            ))
+            "email", "email.utils" -> {
+                val utilsMod = PyModule("email.utils", linkedMapOf(
+                    "formatdate" to PyBuiltin("formatdate") { _, _ ->
+                        java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", java.util.Locale.US).apply {
+                            timeZone = java.util.TimeZone.getTimeZone("GMT")
+                        }.format(java.util.Date())
+                    },
+                    "parseaddr" to PyBuiltin("parseaddr") { args, _ ->
+                        val addr = args.firstOrNull()?.toString() ?: ""
+                        PyTuple(listOf("", addr))
+                    }
+                ))
+                if (lower == "email.utils") utilsMod else PyModule("email", linkedMapOf("utils" to utilsMod))
+            }
 
             "mimetypes" -> PyModule("mimetypes", linkedMapOf(
                 "guess_type" to PyBuiltin("guess_type") { args, _ ->
@@ -167,36 +174,141 @@ object PythonExtraModules2 {
 
             "zipfile" -> {
                 val zipFileCls = PyClass("ZipFile", emptyList(), linkedMapOf())
-                zipFileCls.members["__call_override__"] = PyBuiltin("ZipFile") { args, _ ->
+                val zipExtCls = PyClass("ZipExtFile", emptyList(), linkedMapOf())
+                zipFileCls.members["__call_override__"] = PyBuiltin("ZipFile") { args, kwargs ->
                     val fileArg = args.firstOrNull()
-                    val rawBytes = when (fileArg) {
-                        is PyBytes -> fileArg.bytes
-                        is String -> PythonStdlib.resolveFile(workspaceDir, fileArg, interp.sandboxedExtensionMode).readBytes()
-                        else -> ByteArray(0)
+                    val mode = (args.getOrNull(1) ?: kwargs["mode"] ?: "r").toString().lowercase()
+                    val modeBase = mode.firstOrNull() ?: 'r'
+                    val resolvedFile: File? = when (fileArg) {
+                        is String -> PythonStdlib.resolveFile(workspaceDir, fileArg, interp.sandboxedExtensionMode)
+                        else -> null
                     }
-                    val entries = mutableMapOf<String, ByteArray>()
-                    ZipInputStream(ByteArrayInputStream(rawBytes)).use { zis ->
-                        var entry = zis.nextEntry
-                        while (entry != null) {
-                            if (!entry.isDirectory) {
-                                entries[entry.name] = zis.readBytes()
+                    val entries = linkedMapOf<String, ByteArray>()
+                    val initialBytes: ByteArray? = when {
+                        fileArg is PyBytes -> fileArg.bytes
+                        modeBase == 'r' -> {
+                            val rf = resolvedFile
+                                ?: throw PyInterpreterException("FileNotFoundError: No such file or directory: '$fileArg'", 0, "FileNotFoundError")
+                            if (!rf.exists()) {
+                                throw PyInterpreterException("FileNotFoundError: No such file or directory: '$fileArg'", 0, "FileNotFoundError")
                             }
-                            entry = zis.nextEntry
+                            rf.readBytes()
+                        }
+                        modeBase == 'x' -> {
+                            if (resolvedFile != null && resolvedFile.exists()) {
+                                throw PyInterpreterException("FileExistsError: File exists: '$fileArg'", 0, "FileExistsError")
+                            }
+                            null
+                        }
+                        modeBase == 'a' -> {
+                            if (resolvedFile != null && resolvedFile.exists()) resolvedFile.readBytes() else null
+                        }
+                        else -> null
+                    }
+                    if (initialBytes != null && initialBytes.isNotEmpty()) {
+                        ZipInputStream(ByteArrayInputStream(initialBytes)).use { zis ->
+                            var entry = zis.nextEntry
+                            while (entry != null) {
+                                if (!entry.isDirectory) {
+                                    entries[entry.name] = zis.readBytes()
+                                }
+                                entry = zis.nextEntry
+                            }
                         }
                     }
-                    PyInstance(zipFileCls, linkedMapOf(
+                    var dirty = modeBase == 'w' || modeBase == 'x'
+                    var closed = false
+                    fun flushZip() {
+                        if (!dirty || resolvedFile == null) return
+                        resolvedFile.parentFile?.mkdirs()
+                        ZipOutputStream(FileOutputStream(resolvedFile)).use { zos ->
+                            for ((entryName, entryBytes) in entries) {
+                                zos.putNextEntry(ZipEntry(entryName))
+                                zos.write(entryBytes)
+                                zos.closeEntry()
+                            }
+                        }
+                        dirty = false
+                    }
+                    val zipInst = PyInstance(zipFileCls, linkedMapOf(
                         "namelist" to PyBuiltin("namelist") { _, _ -> entries.keys.toMutableList() },
                         "read" to PyBuiltin("read") { rArgs, _ ->
                             val nameToRead = rArgs.firstOrNull()?.toString() ?: ""
-                            PyBytes(entries[nameToRead] ?: ByteArray(0))
+                            val bytes = entries[nameToRead]
+                                ?: throw PyInterpreterException("KeyError: There is no item named '$nameToRead' in the archive", 0, "KeyError")
+                            PyBytes(bytes)
                         },
-                        "close" to PyBuiltin("close") { _, _ -> null },
-                        "__enter__" to PyBuiltin("__enter__") { _, _ -> this },
-                        "__exit__" to PyBuiltin("__exit__") { _, _ -> null }
+                        "open" to PyBuiltin("open") { oArgs, _ ->
+                            val nameToOpen = oArgs.firstOrNull()?.toString() ?: ""
+                            val bytes = entries[nameToOpen]
+                                ?: throw PyInterpreterException("KeyError: There is no item named '$nameToOpen' in the archive", 0, "KeyError")
+                            val extInst = PyInstance(zipExtCls, linkedMapOf(
+                                "read" to PyBuiltin("read") { _, _ -> PyBytes(bytes) },
+                                "close" to PyBuiltin("close") { _, _ -> null },
+                                "__exit__" to PyBuiltin("__exit__") { _, _ -> null }
+                            ))
+                            extInst.fields["__enter__"] = PyBuiltin("__enter__") { _, _ -> extInst }
+                            extInst
+                        },
+                        "writestr" to PyBuiltin("writestr") { wArgs, wKwargs ->
+                            val arcname = (wArgs.getOrNull(0) ?: wKwargs["zinfo_or_arcname"])?.toString()
+                                ?: throw PyInterpreterException("TypeError: writestr() missing required argument 'zinfo_or_arcname'", 0, "TypeError")
+                            val dataArg = wArgs.getOrNull(1) ?: wKwargs["data"]
+                            val dataBytes = when (dataArg) {
+                                is PyBytes -> dataArg.bytes
+                                is String -> dataArg.toByteArray(Charsets.UTF_8)
+                                null -> ByteArray(0)
+                                else -> dataArg.toString().toByteArray(Charsets.UTF_8)
+                            }
+                            entries[arcname] = dataBytes
+                            dirty = true
+                            null
+                        },
+                        "write" to PyBuiltin("write") { wArgs, wKwargs ->
+                            val srcPath = (wArgs.getOrNull(0) ?: wKwargs["filename"])?.toString()
+                                ?: throw PyInterpreterException("TypeError: write() missing required argument 'filename'", 0, "TypeError")
+                            val resolvedSrc = PythonStdlib.resolveFile(workspaceDir, srcPath, interp.sandboxedExtensionMode)
+                            val arcname = (wArgs.getOrNull(1) ?: wKwargs["arcname"])?.toString() ?: resolvedSrc.name
+                            entries[arcname] = resolvedSrc.readBytes()
+                            dirty = true
+                            null
+                        },
+                        "extractall" to PyBuiltin("extractall") { eArgs, eKwargs ->
+                            val targetPath = (eArgs.getOrNull(0) ?: eKwargs["path"])?.toString() ?: "."
+                            val destRoot = PythonStdlib.resolveFile(workspaceDir, targetPath, interp.sandboxedExtensionMode)
+                            destRoot.mkdirs()
+                            val canonicalRoot = destRoot.canonicalPath
+                            for ((entryName, entryBytes) in entries) {
+                                val outFile = File(destRoot, entryName).canonicalFile
+                                if (outFile.path == canonicalRoot || outFile.path.startsWith(canonicalRoot + File.separator)) {
+                                    outFile.parentFile?.mkdirs()
+                                    outFile.writeBytes(entryBytes)
+                                }
+                            }
+                            null
+                        },
+                        "close" to PyBuiltin("close") { _, _ ->
+                            if (!closed) {
+                                flushZip()
+                                closed = true
+                            }
+                            null
+                        },
+                        "__exit__" to PyBuiltin("__exit__") { _, _ ->
+                            if (!closed) {
+                                flushZip()
+                                closed = true
+                            }
+                            null
+                        }
                     ))
+                    zipInst.fields["__enter__"] = PyBuiltin("__enter__") { _, _ -> zipInst }
+                    zipInst
                 }
                 PyModule("zipfile", linkedMapOf(
                     "ZipFile" to zipFileCls,
+                    "ZIP_STORED" to 0L,
+                    "ZIP_DEFLATED" to 8L,
                     "is_zipfile" to PyBuiltin("is_zipfile") { args, _ ->
                         val f = PythonStdlib.resolveFile(workspaceDir, args.firstOrNull()?.toString() ?: "", interp.sandboxedExtensionMode)
                         f.exists() && f.length() >= 4 && f.inputStream().use {
@@ -332,21 +444,89 @@ object PythonExtraModules2 {
                 val nsCls = PyClass("Namespace", emptyList(), linkedMapOf())
                 val parserCls = PyClass("ArgumentParser", emptyList(), linkedMapOf())
                 parserCls.members["__call_override__"] = PyBuiltin("ArgumentParser") { _, _ ->
-                    val argsList = mutableListOf<String>()
+                    val optionKeys = mutableListOf<String>()
+                    val positionalKeys = mutableListOf<String>()
                     val defaults = mutableMapOf<String, Any?>()
+                    val types = mutableMapOf<String, Any?>()
+                    val actions = mutableMapOf<String, String>()
                     PyInstance(parserCls, linkedMapOf(
                         "add_argument" to PyBuiltin("add_argument") { aArgs, kwargs ->
-                            val nameOpt = aArgs.firstOrNull()?.toString()?.removePrefix("--")?.removePrefix("-") ?: ""
-                            val defaultVal = kwargs["default"]
-                            if (nameOpt.isNotEmpty()) {
-                                argsList.add(nameOpt)
-                                defaults[nameOpt] = defaultVal
+                            val rawFlags = aArgs.mapNotNull { it?.toString() }
+                            val isOption = rawFlags.any { it.startsWith("-") }
+                            val dest = kwargs["dest"]?.toString()
+                                ?: rawFlags.lastOrNull { it.startsWith("--") }?.removePrefix("--")?.replace('-', '_')
+                                ?: rawFlags.lastOrNull()?.removePrefix("--")?.removePrefix("-")?.replace('-', '_')
+                                ?: ""
+                            if (dest.isNotEmpty()) {
+                                val action = kwargs["action"]?.toString() ?: ""
+                                if (action.isNotEmpty()) actions[dest] = action
+                                if (kwargs.containsKey("default")) {
+                                    defaults[dest] = kwargs["default"]
+                                } else if (action == "store_true") {
+                                    defaults[dest] = false
+                                } else if (action == "store_false") {
+                                    defaults[dest] = true
+                                } else {
+                                    defaults[dest] = null
+                                }
+                                kwargs["type"]?.let { types[dest] = it }
+                                if (isOption) {
+                                    for (flag in rawFlags) {
+                                        val clean = flag.removePrefix("--").removePrefix("-").replace('-', '_')
+                                        optionKeys.add("$clean->$dest")
+                                    }
+                                } else {
+                                    positionalKeys.add(dest)
+                                }
                             }
                             null
                         },
                         "parse_args" to PyBuiltin("parse_args") { pArgs, _ ->
                             val fields = linkedMapOf<String, Any?>()
                             fields.putAll(defaults)
+                            val aliasMap = optionKeys.associate { entry ->
+                                val parts = entry.split("->", limit = 2)
+                                parts[0] to parts[1]
+                            }
+                            val rawArgv = pArgs.firstOrNull()?.let { PythonStdlib.toIterable(it, 0).map { a -> a.toString() } } ?: emptyList()
+                            var idx = 0
+                            var posIdx = 0
+                            while (idx < rawArgv.size) {
+                                val tok = rawArgv[idx]
+                                if (tok.startsWith("-")) {
+                                    val eqPos = tok.indexOf('=')
+                                    val rawName = if (eqPos >= 0) tok.substring(0, eqPos) else tok
+                                    val cleanKey = rawName.removePrefix("--").removePrefix("-").replace('-', '_')
+                                    val dest = aliasMap[cleanKey] ?: cleanKey
+                                    val action = actions[dest]
+                                    if (action == "store_true") {
+                                        fields[dest] = true
+                                        idx++
+                                        continue
+                                    } else if (action == "store_false") {
+                                        fields[dest] = false
+                                        idx++
+                                        continue
+                                    }
+                                    val rawVal = when {
+                                        eqPos >= 0 -> tok.substring(eqPos + 1)
+                                        idx + 1 < rawArgv.size -> {
+                                            idx++
+                                            rawArgv[idx]
+                                        }
+                                        else -> null
+                                    }
+                                    if (rawVal != null) {
+                                        val conv = types[dest]
+                                        fields[dest] = if (conv != null) interp.callCallable(conv, listOf(rawVal), emptyMap(), 0) else rawVal
+                                    }
+                                } else if (posIdx < positionalKeys.size) {
+                                    val dest = positionalKeys[posIdx++]
+                                    val conv = types[dest]
+                                    fields[dest] = if (conv != null) interp.callCallable(conv, listOf(tok), emptyMap(), 0) else tok
+                                }
+                                idx++
+                            }
                             PyInstance(nsCls, fields)
                         }
                     ))
@@ -429,7 +609,7 @@ object PythonExtraModules2 {
                 elementCls.members["__call_override__"] = PyBuiltin("Element") { args, kwargs ->
                     makeElement(args.firstOrNull()?.toString() ?: "element", attrib = kwargs)
                 }
-                PyModule("xml.etree.ElementTree", linkedMapOf(
+                val etMod = PyModule("xml.etree.ElementTree", linkedMapOf(
                     "Element" to elementCls,
                     "SubElement" to PyBuiltin("SubElement") { args, kwargs ->
                         val parent = args.getOrNull(0) as? PyInstance
@@ -455,6 +635,13 @@ object PythonExtraModules2 {
                         "<$tag>$text</$tag>"
                     }
                 ))
+                val etreeMod = PyModule("xml.etree", linkedMapOf("ElementTree" to etMod))
+                val xmlMod = PyModule("xml", linkedMapOf("etree" to etreeMod))
+                when (lower) {
+                    "xml" -> xmlMod
+                    "xml.etree" -> etreeMod
+                    else -> etMod
+                }
             }
 
             else -> null

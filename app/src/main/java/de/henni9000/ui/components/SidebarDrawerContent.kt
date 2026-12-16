@@ -7,18 +7,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Add
@@ -324,7 +328,7 @@ private fun SidebarRailIcon(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(48.dp)
             .clickable(onClick = onClick)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically
@@ -535,16 +539,16 @@ private fun FilesPanel(
                 label = "File",
                 testTag = "new_file_button",
                 onClick = { onRequestNewFile("") },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(0.94f)
             )
             CompactIconAction(
                 icon = Icons.Outlined.CreateNewFolder,
                 label = "Dir",
                 testTag = "new_folder_button",
                 onClick = { onRequestNewFolder("") },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(0.84f)
             )
-            Box(modifier = Modifier.weight(1f)) {
+            Box(modifier = Modifier.weight(1.22f)) {
                 CompactIconAction(
                     icon = Icons.Outlined.Download,
                     label = "Import",
@@ -636,24 +640,30 @@ private fun FilesPanel(
             }
             Box(
                 modifier = Modifier
-                    .width(34.dp)
-                    .height(32.dp)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(SlateSurfaceContainer)
                     .clickable(onClick = onRefreshFiles)
                     .testTag("refresh_files_button"),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Refresh,
-                    contentDescription = "Refresh workspace files",
-                    tint = SlateLightGray,
-                    modifier = Modifier.size(15.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(width = 44.dp, height = 32.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(SlateSurfaceContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = "Refresh workspace files",
+                        tint = SlateLightGray,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
         Spacer(Modifier.height(6.dp))
 
@@ -676,6 +686,7 @@ private fun FilesPanel(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(7.dp))
                         .background(if (isSelected) SlateSurfaceHigh else SlateSurface)
                         .clickable {
@@ -685,7 +696,7 @@ private fun FilesPanel(
                                 onOpenFile(node)
                             }
                         }
-                        .padding(start = (6 + depth * 14).dp, end = 2.dp, top = 5.dp, bottom = 5.dp),
+                        .padding(start = (6 + depth * 14).dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (node.isDirectory) {
@@ -743,13 +754,13 @@ private fun FilesPanel(
                         Box {
                             IconButton(
                                 onClick = { nodeMenuOpen = true },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     Icons.Outlined.MoreVert,
                                     contentDescription = "File actions for ${node.name}",
                                     tint = SlateDimGray,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                             DropdownMenu(
@@ -866,7 +877,7 @@ fun ProjectManagerDialog(
                             color = SlateMutedGray
                         )
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.Close, contentDescription = "Close project manager", tint = SlateWhite)
                     }
                 }
@@ -929,25 +940,25 @@ fun ProjectManagerDialog(
                             }
                             IconButton(
                                 onClick = { onRenameProject(proj.name) },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     Icons.Outlined.DriveFileRenameOutline,
                                     contentDescription = "Rename ${proj.name}",
                                     tint = SlateLightGray,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                             if (state.projectSummaries.size > 1) {
                                 IconButton(
                                     onClick = { onDeleteProject(proj.name) },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         Icons.Outlined.DeleteOutline,
                                         contentDescription = "Delete ${proj.name}",
                                         tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
@@ -1045,28 +1056,36 @@ private fun CompactIconAction(
     accentHighlight: Boolean = false
 ) {
     val accent = MaterialTheme.colorScheme.primary
-    Row(
+    Box(
         modifier = modifier
-            .height(32.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(if (accentHighlight) accent.copy(alpha = 0.14f) else SlateSurfaceContainer)
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp)
             .testTag(testTag),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
+        contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = label, tint = if (accentHighlight) accent else SlateLightGray, modifier = Modifier.size(13.dp))
-        Spacer(Modifier.width(3.dp))
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-            color = if (accentHighlight) accent else SlateLightGray,
-            fontWeight = if (accentHighlight) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(if (accentHighlight) accent.copy(alpha = 0.14f) else SlateSurfaceContainer)
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, contentDescription = label, tint = if (accentHighlight) accent else SlateLightGray, modifier = Modifier.size(12.dp))
+            Spacer(Modifier.width(2.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = if (accentHighlight) accent else SlateLightGray,
+                fontWeight = if (accentHighlight) FontWeight.Medium else FontWeight.Normal,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -1099,7 +1118,7 @@ private fun EnvironmentsPanel(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(7.dp))
                         .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f))
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(start = 8.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -1110,13 +1129,21 @@ private fun EnvironmentsPanel(
                         color = SlateWhite,
                         modifier = Modifier.weight(1f)
                     )
-                    Text(
-                        "Retry",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accent,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable(onClick = onRefreshConnectivity).padding(horizontal = 4.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onRefreshConnectivity),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Retry",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1129,11 +1156,12 @@ private fun EnvironmentsPanel(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .padding(vertical = 2.dp)
                         .clip(RoundedCornerShape(7.dp))
                         .background(if (isSelected) accent.copy(alpha = 0.14f) else SlateSurfaceContainer)
                         .clickable { onSwitchEnvironment(env.id) }
-                        .padding(horizontal = 9.dp, vertical = 7.dp),
+                        .padding(horizontal = 9.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -1165,138 +1193,173 @@ private fun EnvironmentsPanel(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                BasicTextField(
+                    value = venvInput,
+                    onValueChange = { venvInput = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.labelSmall.copy(color = SlateWhite),
+                    cursorBrush = SolidColor(accent),
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(SlateSurfaceContainer)
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (venvInput.isEmpty()) {
+                                Text("New venv name...", style = MaterialTheme.typography.labelSmall, color = SlateDimGray)
+                            }
+                            innerTextField()
+                        }
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                )
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(32.dp)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(SlateSurfaceContainer)
-                        .padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    if (venvInput.isEmpty()) {
-                        Text("New venv name...", style = MaterialTheme.typography.labelSmall, color = SlateDimGray)
-                    }
-                    BasicTextField(
-                        value = venvInput,
-                        onValueChange = { venvInput = it },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.labelSmall.copy(color = SlateWhite),
-                        cursorBrush = SolidColor(accent),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .height(32.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (venvInput.isNotBlank()) accent else SlateSurfaceContainer)
                         .clickable(enabled = venvInput.isNotBlank()) {
                             onCreateVenv(venvInput)
                             venvInput = ""
-                        }
-                        .padding(horizontal = 10.dp),
+                        },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        "Create",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Medium,
-                        color = if (venvInput.isNotBlank()) MaterialTheme.colorScheme.onPrimary else SlateDimGray
-                    )
+                    Box(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (venvInput.isNotBlank()) accent else SlateSurfaceContainer)
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Create",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = if (venvInput.isNotBlank()) MaterialTheme.colorScheme.onPrimary else SlateDimGray
+                        )
+                    }
                 }
             }
         }
 
         item {
             HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
-            Spacer(Modifier.height(4.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("PyPI Packages", style = MaterialTheme.typography.labelLarge, color = SlateWhite)
-                Text(
-                    text = "Export reqs",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SlateLightGray,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(SlateSurfaceContainer)
-                        .clickable(onClick = onExportRequirements)
-                        .padding(horizontal = 7.dp, vertical = 4.dp)
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(36.dp)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(SlateSurfaceContainer)
-                        .padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    if (packageInput.isEmpty()) {
-                        Text(
-                            "PyPI pkg...",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SlateDimGray,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    BasicTextField(
-                        value = packageInput,
-                        onValueChange = { packageInput = it },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.labelSmall.copy(color = SlateWhite, fontFamily = JetBrainsMonoFontFamily),
-                        cursorBrush = SolidColor(accent),
-                        modifier = Modifier.fillMaxWidth().testTag("pip_package_input")
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(SlateSurfaceHigh)
-                        .clickable(enabled = packageInput.isNotBlank() && isOnline) {
-                            onInspectPackageVersions(packageInput.trim())
-                        }
-                        .padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center
+                        .clickable(onClick = onExportRequirements),
+                    contentAlignment = Alignment.CenterEnd
                 ) {
                     Text(
-                        "Ver",
+                        text = "Export reqs",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (packageInput.isNotBlank() && isOnline) SlateWhite else SlateDimGray
+                        color = SlateLightGray,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(SlateSurfaceContainer)
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
                     )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicTextField(
+                    value = packageInput,
+                    onValueChange = { packageInput = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.labelSmall.copy(color = SlateWhite, fontFamily = JetBrainsMonoFontFamily),
+                    cursorBrush = SolidColor(accent),
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(SlateSurfaceContainer)
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (packageInput.isEmpty()) {
+                                Text(
+                                    "PyPI pkg...",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateDimGray,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                        .testTag("pip_package_input")
+                )
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = packageInput.isNotBlank() && isOnline) {
+                            onInspectPackageVersions(packageInput.trim())
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(SlateSurfaceHigh)
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Ver",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (packageInput.isNotBlank() && isOnline) SlateWhite else SlateDimGray
+                        )
+                    }
                 }
                 Box(
                     modifier = Modifier
-                        .height(36.dp)
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (packageInput.isNotBlank() && isOnline) accent else SlateSurfaceContainer)
                         .clickable(enabled = packageInput.isNotBlank() && isOnline) {
                             onInstallPackage(packageInput)
                             packageInput = ""
                         }
-                        .padding(horizontal = 10.dp)
                         .testTag("pip_install_button"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        "Pip",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Medium,
-                        color = if (packageInput.isNotBlank() && isOnline) MaterialTheme.colorScheme.onPrimary else SlateDimGray
-                    )
+                    Box(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (packageInput.isNotBlank() && isOnline) accent else SlateSurfaceContainer)
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Pip",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = if (packageInput.isNotBlank() && isOnline) MaterialTheme.colorScheme.onPrimary else SlateDimGray
+                        )
+                    }
                 }
             }
         }
@@ -1307,7 +1370,7 @@ private fun EnvironmentsPanel(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(7.dp))
                     .background(SlateSurfaceContainer)
-                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                    .padding(start = 9.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -1328,20 +1391,26 @@ private fun EnvironmentsPanel(
                 }
                 if (pkg.name != "pip" && pkg.name != "setuptools") {
                     if (isOnline) {
-                        Text(
-                            "Ver",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SlateLightGray,
+                        Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(SlateSurfaceHigh)
-                                .clickable { onInspectPackageVersions(pkg.name) }
-                                .padding(horizontal = 6.dp, vertical = 3.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onInspectPackageVersions(pkg.name) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "Ver",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateLightGray,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(SlateSurfaceHigh)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
-                    IconButton(onClick = { onUninstallPackage(pkg.name) }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Uninstall ${pkg.name}", tint = SlateMutedGray, modifier = Modifier.size(15.dp))
+                    IconButton(onClick = { onUninstallPackage(pkg.name) }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Uninstall ${pkg.name}", tint = SlateMutedGray, modifier = Modifier.size(17.dp))
                     }
                 }
             }
@@ -1390,7 +1459,7 @@ private fun GitPanel(
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(42.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("git_init_button")
                 ) {
                     Text("git init")
@@ -1411,7 +1480,7 @@ private fun GitPanel(
                 Spacer(Modifier.height(6.dp))
                 OutlinedButton(
                     onClick = { if (cloneUrl.isNotBlank()) onCloneGit(cloneUrl, "") },
-                    modifier = Modifier.fillMaxWidth().height(42.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text("Clone Repository", color = SlateWhite)
@@ -1434,8 +1503,8 @@ private fun GitPanel(
                             Text(it, style = MaterialTheme.typography.bodySmall, color = SlateMutedGray)
                         }
                     }
-                    IconButton(onClick = onRefreshGit, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Git status", tint = SlateWhite, modifier = Modifier.size(18.dp))
+                    IconButton(onClick = onRefreshGit, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Git status", tint = SlateWhite, modifier = Modifier.size(19.dp))
                     }
                 }
             }
@@ -1466,7 +1535,7 @@ private fun GitPanel(
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(40.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("git_commit_button")
                 ) {
                     Text("Stage & Commit")
@@ -1484,7 +1553,7 @@ private fun GitPanel(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
                         onClick = onPullGit,
-                        modifier = Modifier.weight(1f).height(40.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Icon(Icons.Outlined.CloudDownload, contentDescription = null, tint = SlateWhite, modifier = Modifier.size(16.dp))
@@ -1493,7 +1562,7 @@ private fun GitPanel(
                     }
                     OutlinedButton(
                         onClick = { onPushGit(pushUrl) },
-                        modifier = Modifier.weight(1f).height(40.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Icon(Icons.Outlined.CloudUpload, contentDescription = null, tint = SlateWhite, modifier = Modifier.size(16.dp))
@@ -1512,10 +1581,12 @@ private fun GitPanel(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (selected) SlateSurfaceHigh else SlateSurfaceContainer)
                         .clickable { onSelectGitDiff(ch.path) }
-                        .padding(10.dp)
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.Center
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1600,17 +1671,24 @@ private fun HistoryPanel(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(7.dp))
                     .background(SlateSurfaceContainer)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text("Auto Checkpoints are disabled in Settings.", style = MaterialTheme.typography.labelMedium, color = SlateLightGray)
-                Text(
-                    "Enable in Settings",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = accent,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clickable(onClick = onOpenSettings)
-                )
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onOpenSettings),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        "Enable in Settings",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -1621,45 +1699,54 @@ private fun HistoryPanel(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            BasicTextField(
+                value = labelInput,
+                onValueChange = { labelInput = it },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.labelSmall.copy(color = SlateWhite),
+                cursorBrush = SolidColor(accent),
+                decorationBox = { innerTextField ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 38.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(SlateSurfaceContainer)
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (labelInput.isEmpty()) {
+                            Text(
+                                text = if (activeTabName != null) "Checkpoint label..." else "Open a file first",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateDimGray
+                            )
+                        }
+                        innerTextField()
+                    }
+                },
+                modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("checkpoint_label_input")
+            )
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(32.dp)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(SlateSurfaceContainer)
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (labelInput.isEmpty()) {
-                    Text(
-                        text = if (activeTabName != null) "Checkpoint label..." else "Open a file first",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SlateDimGray
-                    )
-                }
-                BasicTextField(
-                    value = labelInput,
-                    onValueChange = { labelInput = it },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.labelSmall.copy(color = SlateWhite),
-                    cursorBrush = SolidColor(accent),
-                    modifier = Modifier.fillMaxWidth().testTag("checkpoint_label_input")
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .height(32.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (activeTabName != null) accent else SlateSurfaceContainer)
                     .clickable(enabled = activeTabName != null) {
                         onCreateCheckpoint(labelInput.ifBlank { "Manual snapshot" })
                         labelInput = ""
                     }
-                    .padding(horizontal = 8.dp)
                     .testTag("create_checkpoint_button"),
                 contentAlignment = Alignment.Center
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (activeTabName != null) accent else SlateSurfaceContainer)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     Icon(
                         Icons.Outlined.BookmarkAdd,
                         contentDescription = null,
@@ -1676,7 +1763,7 @@ private fun HistoryPanel(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
         Spacer(Modifier.height(6.dp))
 
@@ -1695,11 +1782,11 @@ private fun HistoryPanel(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(7.dp))
                             .background(SlateSurfaceContainer)
-                            .padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            .padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().padding(end = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1731,36 +1818,50 @@ private fun HistoryPanel(
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                "Diff",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SlateLightGray,
+                            Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(SlateSurfaceHigh)
-                                    .clickable { onPreviewDiff(cp) }
-                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                            Text(
-                                "Restore",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = accent,
-                                fontWeight = FontWeight.Medium,
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onPreviewDiff(cp) },
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    "Diff",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateLightGray,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(SlateSurfaceHigh)
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                            Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(accent.copy(alpha = 0.14f))
-                                    .clickable { onRestoreCheckpoint(cp) }
-                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onRestoreCheckpoint(cp) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "Restore",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(accent.copy(alpha = 0.14f))
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
                             Spacer(Modifier.weight(1f))
                             IconButton(
                                 onClick = { onDeleteCheckpoint(cp) },
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete checkpoint", tint = SlateDimGray, modifier = Modifier.size(13.dp))
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete checkpoint", tint = SlateDimGray, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -1788,63 +1889,92 @@ private fun ExtensionsPanel(
     val installedIds = remember(extensions) { extensions.map { it.id }.toSet() }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Sub-tabs: Installed | Community | + ZIP
+        // Sub-tabs: Installed | Community | + ZIP (48dp touch wrappers with balanced horizontal sizing)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
+            Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(28.dp)
+                    .weight(1.52f)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(if (selectedTab == 0) accent else SlateSurfaceContainer)
                     .clickable { onSelectTab(0) },
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    "Installed (${extensions.size})",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (selectedTab == 0) MaterialTheme.colorScheme.onPrimary else SlateLightGray,
-                    maxLines = 1
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (selectedTab == 0) accent else SlateSurfaceContainer)
+                        .padding(horizontal = 3.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Installed (${extensions.size})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = if (selectedTab == 0) MaterialTheme.colorScheme.onPrimary else SlateLightGray,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            Row(
+            Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(28.dp)
+                    .weight(0.98f)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(if (selectedTab == 1) accent else SlateSurfaceContainer)
                     .clickable { onSelectTab(1) },
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    "Community",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (selectedTab == 1) MaterialTheme.colorScheme.onPrimary else SlateLightGray,
-                    maxLines = 1
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (selectedTab == 1) accent else SlateSurfaceContainer)
+                        .padding(horizontal = 3.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Community",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = if (selectedTab == 1) MaterialTheme.colorScheme.onPrimary else SlateLightGray,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
-            Row(
+            Box(
                 modifier = Modifier
-                    .height(28.dp)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(SlateSurfaceHigh)
-                    .clickable(onClick = onSideloadZip)
-                    .padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+                    .clickable(onClick = onSideloadZip),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Outlined.Archive, contentDescription = "Sideload ZIP extension", tint = SlateWhite, modifier = Modifier.size(13.dp))
-                Spacer(Modifier.width(3.dp))
-                Text("ZIP", style = MaterialTheme.typography.labelSmall, color = SlateWhite)
+                Row(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(SlateSurfaceHigh)
+                        .padding(horizontal = 6.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Archive, contentDescription = "Sideload ZIP extension", tint = SlateWhite, modifier = Modifier.size(12.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("ZIP", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = SlateWhite)
+                }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(4.dp))
 
         if (selectedTab == 0) {
             LazyColumn(
@@ -1861,63 +1991,85 @@ private fun ExtensionsPanel(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                            Text(
+                                ext.name,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SlateWhite,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                ext.description,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateMutedGray,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(4.dp))
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    ext.name,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = SlateWhite,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                Text(
                                     "v${ext.version}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SlateMutedGray,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.sp,
+                                        fontFamily = JetBrainsMonoFontFamily
+                                    ),
+                                    color = SlateLightGray,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(SlateSurfaceHigh)
+                                        .padding(horizontal = 4.dp, vertical = 1.dp),
                                     maxLines = 1,
                                     softWrap = false
                                 )
-                            }
-                            Text(ext.description, style = MaterialTheme.typography.labelSmall, color = SlateMutedGray, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            if (ext.capabilities.isNotEmpty()) {
-                                Spacer(Modifier.height(3.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    ext.capabilities.forEach { cap ->
-                                        Text(
-                                            cap.name.lowercase(),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                            color = accent,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(3.dp))
-                                                .background(accent.copy(alpha = 0.12f))
-                                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                                        )
-                                    }
+                                ext.capabilities.forEach { cap ->
+                                    Text(
+                                        cap.name.lowercase(),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                        color = accent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(accent.copy(alpha = 0.12f))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
                         }
                         if (ext.source != ExtensionSource.BUILTIN) {
                             IconButton(
                                 onClick = { onUninstallCustom(ext.id) },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Uninstall ${ext.name}", tint = SlateDimGray, modifier = Modifier.size(15.dp))
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Uninstall ${ext.name}", tint = SlateDimGray, modifier = Modifier.size(16.dp))
                             }
                         }
-                        Switch(
-                            checked = ext.enabled,
-                            onCheckedChange = { onToggleExtension(ext.id) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                checkedTrackColor = accent,
-                                uncheckedThumbColor = SlateMutedGray,
-                                uncheckedTrackColor = SlateSurfaceHigh
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .toggleable(
+                                    value = ext.enabled,
+                                    role = Role.Switch,
+                                    onValueChange = { onToggleExtension(ext.id) }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Switch(
+                                checked = ext.enabled,
+                                onCheckedChange = null,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                    checkedTrackColor = accent,
+                                    uncheckedThumbColor = SlateMutedGray,
+                                    uncheckedTrackColor = SlateSurfaceHigh
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
@@ -1932,8 +2084,8 @@ private fun ExtensionsPanel(
                     Icon(Icons.Outlined.Public, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
                     Text("GitHub Community Hub", style = MaterialTheme.typography.labelSmall, color = SlateLightGray)
                 }
-                IconButton(onClick = onFetchCommunity, modifier = Modifier.size(26.dp)) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh community extensions", tint = SlateLightGray, modifier = Modifier.size(14.dp))
+                IconButton(onClick = onFetchCommunity, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh community extensions", tint = SlateLightGray, modifier = Modifier.size(17.dp))
                 }
             }
             Spacer(Modifier.height(4.dp))
@@ -1970,25 +2122,32 @@ private fun ExtensionsPanel(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(ext.name, style = MaterialTheme.typography.labelLarge, color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                                    Text(ext.name, style = MaterialTheme.typography.labelLarge, color = SlateWhite, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     Text("by ${ext.author} · v${ext.version}", style = MaterialTheme.typography.labelSmall, color = SlateMutedGray)
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .height(26.dp)
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(if (isInstalled) SlateSurfaceHigh else accent)
-                                        .clickable(enabled = !isInstalled) { onInstallCommunity(ext) }
-                                        .padding(horizontal = 8.dp),
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(enabled = !isInstalled) { onInstallCommunity(ext) },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = if (isInstalled) "Installed" else "Install",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (isInstalled) SlateMutedGray else MaterialTheme.colorScheme.onPrimary
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .height(30.dp)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(if (isInstalled) SlateSurfaceHigh else accent)
+                                            .padding(horizontal = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (isInstalled) "Installed" else "Install",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (isInstalled) SlateMutedGray else MaterialTheme.colorScheme.onPrimary
+                                        )
+                                    }
                                 }
                             }
                             Text(ext.description, style = MaterialTheme.typography.labelSmall, color = SlateLightGray, maxLines = 2, overflow = TextOverflow.Ellipsis)

@@ -146,18 +146,7 @@ class PythonLanguage(
 
         val BUILTIN_NAMES: Set<String> = PYTHON_BUILTINS.map { it.first }.toSet()
 
-        val PYTHON_STDLIB_MODULES = listOf(
-            "PIL", "android", "argparse", "asyncio", "base64", "bisect", "cmath", "codecs",
-            "collections", "collections.abc", "contextlib", "copy", "csv", "dataclasses",
-            "datetime", "decimal", "difflib", "email", "enum", "errno", "fnmatch", "fractions",
-            "functools", "gc", "glob", "gzip", "hashlib", "heapq", "hmac", "html", "http",
-            "importlib", "inspect", "io", "ipaddress", "itertools", "json", "keyword", "linecache",
-            "locale", "logging", "math", "matplotlib", "mimetypes", "numbers", "numpy", "operator",
-            "os", "pathlib", "pickle", "platform", "pprint", "pygame", "queue", "random", "re",
-            "requests", "secrets", "shutil", "socket", "sqlite3", "statistics", "struct", "subprocess",
-            "sys", "tempfile", "threading", "time", "traceback", "types", "typing", "unicodedata",
-            "unittest", "urllib", "uuid", "warnings", "weakref", "xml", "yaml", "zipfile", "zlib"
-        )
+        val PYTHON_STDLIB_MODULES = PythonCompletionCatalog.STDLIB_MODULES
     }
 }
 
@@ -305,13 +294,20 @@ private class PythonAnalyzeManager(
                     }
                 }
 
-                // String literals (including f/r/b prefix)
-                val isPrefixedString = (ch == 'f' || ch == 'r' || ch == 'b' || ch == 'u' || ch == 'F' || ch == 'R') &&
-                    i + 1 < line.length && (line[i + 1] == '"' || line[i + 1] == '\'')
-                if (ch == '"' || ch == '\'' || isPrefixedString) {
-                    val quoteChar = if (isPrefixedString) line[i + 1] else ch
+                // String literals (including single/double f/r/b/u prefixes)
+                val prefixLen = when {
+                    i + 2 < line.length &&
+                        line.substring(i, i + 2).lowercase() in setOf("rf", "fr", "rb", "br") &&
+                        (line[i + 2] == '"' || line[i + 2] == '\'') -> 2
+                    i + 1 < line.length &&
+                        (ch.lowercaseChar() in charArrayOf('f', 'r', 'b', 'u')) &&
+                        (line[i + 1] == '"' || line[i + 1] == '\'') -> 1
+                    else -> 0
+                }
+                if (ch == '"' || ch == '\'' || prefixLen > 0) {
+                    val quoteChar = line[i + prefixLen]
                     spans.addIfNeeded(lineIdx, i, TextStyle.makeStyle(EditorColorScheme.LITERAL))
-                    i += if (isPrefixedString) 2 else 1
+                    i += prefixLen + 1
                     var escaped = false
                     while (i < line.length) {
                         val sc = line[i]

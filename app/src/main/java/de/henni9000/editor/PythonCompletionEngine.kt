@@ -1,6 +1,7 @@
 package de.henni9000.editor
 
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 data class CompletionSuggestion(
     val label: String,
@@ -647,6 +648,7 @@ object PythonCompletionEngine {
         val varType = symbols.variableTypes[receiverChain]
         if (varType != null) {
             PythonCompletionCatalog.TYPE_MEMBERS[varType]?.let { return it }
+            PythonCompletionCatalog.MODULE_MEMBERS[varType]?.let { return it }
             symbols.classes[varType]?.let { return classToMemberSpecs(it, workspaceDir, sitePackagesDir, symbols.classes, "") }
             // Check local function return annotation (`varType` may be a function name)
             val localFnSig = symbols.functions.firstOrNull { it.name == varType }?.signature
@@ -703,15 +705,32 @@ object PythonCompletionEngine {
         return out
     }
 
+    private val runtimeModuleMemberCache = ConcurrentHashMap<String, List<CompletionMemberSpec>>()
+
     private fun introspectRuntimeModuleMembers(modulePath: String, workspaceDir: File?): List<CompletionMemberSpec> {
+        runtimeModuleMemberCache[modulePath]?.let { return it }
+
         val out = mutableListOf<CompletionMemberSpec>()
-        val interp = de.henni9000.runtime.PythonInterpreter(workspaceDir = workspaceDir)
-        val mod = when {
-            modulePath == "numpy" || modulePath.startsWith("numpy.") -> de.henni9000.runtime.PythonNumpyModule.createModule(modulePath, interp)
-            else -> de.henni9000.runtime.PythonExtraModules.createModule(modulePath, workspaceDir, interp)
-                ?: de.henni9000.runtime.PythonExtendedStdlib.createModule(modulePath, workspaceDir, interp)
-                ?: de.henni9000.runtime.PythonStdlib.createPackageModule(modulePath)
-        } ?: return emptyList()
+        val interp = de.henni9000.runtime.PythonInterpreter(
+            workspaceDir = workspaceDir,
+            installedPackages = emptySet(),
+            onPrint = { _, _ -> }
+        )
+        val mod = try {
+            when {
+                modulePath == "numpy" || modulePath.startsWith("numpy.") -> de.henni9000.runtime.PythonNumpyModule.createModule(modulePath, interp)
+                else -> de.henni9000.runtime.PythonExtraModules.createModule(modulePath, workspaceDir, interp)
+                    ?: de.henni9000.runtime.PythonExtendedStdlib.createModule(modulePath, workspaceDir, interp)
+                    ?: de.henni9000.runtime.PythonStdlib.createPackageModule(modulePath)
+                    ?: de.henni9000.runtime.PythonStdlib.createStdlibModule(modulePath, workspaceDir, interp)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        if (mod == null) {
+            runtimeModuleMemberCache[modulePath] = emptyList()
+            return emptyList()
+        }
 
         mod.members.forEach { (name, value) ->
             if (name.startsWith("__") && name.endsWith("__") && name != "__init__") return@forEach
@@ -731,7 +750,9 @@ object PythonCompletionEngine {
             val suffix = if (kind == CompletionSuggestionKind.FUNCTION || kind == CompletionSuggestionKind.CLASS) "()" else ""
             out.add(CompletionMemberSpec(name, sig, kind, "", suffix))
         }
-        return out
+        val immutable = out.toList()
+        runtimeModuleMemberCache[modulePath] = immutable
+        return immutable
     }
 
     fun resolveModuleMembers(
@@ -927,6 +948,8 @@ object PythonCompletionEngine {
             t.startsWith("Path(") || t.startsWith("pathlib.Path(") -> "pathlib.Path"
             t.startsWith("sqlite3.connect(") -> "sqlite3.Connection"
             t.startsWith("pygame.display.set_mode(") || t.startsWith("pygame.Surface(") -> "pygame.Surface"
+            t.startsWith("pygame.math.Vector2(") || t.startsWith("Vector2(") -> "pygame.math.Vector2"
+            Regex("""^(?:np|numpy)\.(?:array|asarray|zeros|ones|full|empty|arange|linspace|eye|reshape|transpose)\s*\(""").containsMatchIn(t) -> "numpy.ndarray"
             t.startsWith("Image.new(") || t.startsWith("Image.open(") || t.startsWith("PIL.Image.new(") -> "PIL.Image.Image"
             t.startsWith("ImageDraw.Draw(") || t.startsWith("PIL.ImageDraw.Draw(") -> "PIL.ImageDraw.ImageDraw"
             t.startsWith("requests.get(") || t.startsWith("requests.post(") || t.startsWith("requests.put(") || t.startsWith("requests.delete(") -> "requests.Response"

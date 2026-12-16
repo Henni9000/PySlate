@@ -199,9 +199,9 @@ object PythonNumpyModule {
                 PyNdArray(d, sh, "float64")
             },
             "randint" to PyBuiltin("randint") { args, kwargs ->
-                val low = PythonStdlib.toLong(args[0]).toInt()
-                val high = args.getOrNull(1)?.let { PythonStdlib.toLong(it).toInt() } ?: low.also { }
-                val (actualLow, actualHigh) = if (args.size == 1) 0 to low else low to high
+                val low = PythonStdlib.toLong(args.getOrNull(0) ?: 10L).toInt()
+                val high = args.getOrNull(1)?.let { PythonStdlib.toLong(it).toInt() } ?: low
+                val (actualLow, actualHigh) = if (args.size <= 1) 0 to low else low to high
                 val sizeArg = kwargs["size"] ?: args.getOrNull(2)
                 if (sizeArg == null) {
                     (actualLow + rng.nextInt((actualHigh - actualLow).coerceAtLeast(1))).toLong()
@@ -387,12 +387,18 @@ object PythonNumpyModule {
     }
 
     fun indexArray(arr: PyNdArray, key: Any?, line: Int): Any? {
+        if (key is PyTuple) {
+            return indexTupleAxis(arr, key.items, 0, 0, line)
+        }
         if (key is Number) {
             val idx = PythonStdlib.toLong(key).toInt()
             val normIdx = if (idx < 0) idx + (arr.shape.firstOrNull() ?: 0) else idx
             if (arr.ndim <= 1) {
                 if (normIdx !in arr.data.indices) throw PyInterpreterException("IndexError: index $idx is out of bounds", line, "IndexError")
                 return arr.data[normIdx]
+            }
+            if (normIdx !in 0 until arr.shape[0]) {
+                throw PyInterpreterException("IndexError: index $idx is out of bounds for axis 0 with size ${arr.shape[0]}", line, "IndexError")
             }
             val stride = arr.shape.drop(1).reduce { acc, v -> acc * v }
             val subData = arr.data.copyOfRange(normIdx * stride, (normIdx + 1) * stride)
@@ -404,6 +410,69 @@ object PythonNumpyModule {
         return arr
     }
 
+    private fun indexTupleAxis(arr: PyNdArray, keys: List<Any?>, keyIdx: Int, axis: Int, line: Int): Any? {
+        if (keyIdx >= keys.size) return arr
+        if (axis >= arr.ndim) throw PyInterpreterException("IndexError: too many indices for array", line, "IndexError")
+        val k = keys[keyIdx]
+        if (k is Number) {
+            val dim = arr.shape[axis]
+            val raw = PythonStdlib.toLong(k).toInt()
+            val norm = if (raw < 0) raw + dim else raw
+            if (norm !in 0 until dim) {
+                throw PyInterpreterException("IndexError: index $raw is out of bounds for axis $axis with size $dim", line, "IndexError")
+            }
+            if (arr.ndim == 1) {
+                val scalar = arr.data[norm]
+                if (keyIdx + 1 < keys.size) throw PyInterpreterException("IndexError: too many indices for array", line, "IndexError")
+                return scalar
+            }
+            val innerStride = if (axis + 1 < arr.ndim) arr.shape.drop(axis + 1).reduce { a, b -> a * b } else 1
+            val outerCount = if (axis > 0) arr.shape.take(axis).reduce { a, b -> a * b } else 1
+            val newShape = arr.shape.toMutableList().apply { removeAt(axis) }
+            val newData = DoubleArray(outerCount * innerStride)
+            val fullAxisBlock = dim * innerStride
+            for (outer in 0 until outerCount) {
+                val srcStart = outer * fullAxisBlock + norm * innerStride
+                System.arraycopy(arr.data, srcStart, newData, outer * innerStride, innerStride)
+            }
+            val reduced = PyNdArray(newData, newShape, arr.dtype)
+            return indexTupleAxis(reduced, keys, keyIdx + 1, axis, line)
+        }
+        if (k is PySlice) {
+            val dim = arr.shape[axis]
+            val step = k.step?.let { PythonStdlib.toLong(it).toInt() } ?: 1
+            var start = k.start?.let { PythonStdlib.toLong(it).toInt() } ?: if (step > 0) 0 else dim - 1
+            var stop = k.stop?.let { PythonStdlib.toLong(it).toInt() } ?: if (step > 0) dim else -1
+            if (start < 0) start += dim
+            if (stop < 0 && k.stop != null) stop += dim
+            start = start.coerceIn(0, (dim - 1).coerceAtLeast(0))
+            stop = stop.coerceIn(if (step < 0) -1 else 0, dim)
+            val indices = mutableListOf<Int>()
+            var cur = start
+            if (step > 0) {
+                while (cur < stop) { indices.add(cur); cur += step }
+            } else if (step < 0) {
+                while (cur > stop) { indices.add(cur); cur += step }
+            }
+            val innerStride = if (axis + 1 < arr.ndim) arr.shape.drop(axis + 1).reduce { a, b -> a * b } else 1
+            val outerCount = if (axis > 0) arr.shape.take(axis).reduce { a, b -> a * b } else 1
+            val newShape = arr.shape.toMutableList().apply { set(axis, indices.size) }
+            val newData = DoubleArray(outerCount * indices.size * innerStride)
+            val oldAxisBlock = dim * innerStride
+            val newAxisBlock = indices.size * innerStride
+            for (outer in 0 until outerCount) {
+                for (i in indices.indices) {
+                    val srcStart = outer * oldAxisBlock + indices[i] * innerStride
+                    val dstStart = outer * newAxisBlock + i * innerStride
+                    System.arraycopy(arr.data, srcStart, newData, dstStart, innerStride)
+                }
+            }
+            val sliced = PyNdArray(newData, newShape, arr.dtype)
+            return indexTupleAxis(sliced, keys, keyIdx + 1, axis + 1, line)
+        }
+        return arr
+    }
+
     fun sliceArray(arr: PyNdArray, startVal: Any?, stopVal: Any?, stepVal: Any?, line: Int): Any? {
         val len = arr.shape.firstOrNull() ?: 0
         val step = stepVal?.let { PythonStdlib.toLong(it).toInt() } ?: 1
@@ -411,8 +480,8 @@ object PythonNumpyModule {
         var stop = stopVal?.let { PythonStdlib.toLong(it).toInt() } ?: if (step > 0) len else -1
         if (start < 0) start += len
         if (stop < 0 && stopVal != null) stop += len
-        start = start.coerceIn(0, len)
-        stop = stop.coerceIn(0, len)
+        start = start.coerceIn(0, (len - 1).coerceAtLeast(0))
+        stop = stop.coerceIn(if (step < 0) -1 else 0, len)
 
         val indices = mutableListOf<Int>()
         var cur = start

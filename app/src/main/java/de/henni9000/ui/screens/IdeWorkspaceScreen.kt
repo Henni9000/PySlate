@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -528,7 +530,7 @@ fun IdeWorkspaceScreen(
                     if (isWideScreen && !state.zenMode && state.activeSidebarExpandedOnTablet) {
                         Box(
                             modifier = Modifier
-                                .width(280.dp)
+                                .width(256.dp)
                                 .fillMaxHeight()
                         ) {
                             renderSidebar(onNodeOpened = {})
@@ -538,7 +540,7 @@ fun IdeWorkspaceScreen(
 
                     if (isWideScreen && !state.zenMode) {
                         // Tablet / Foldable split-view: Editor on left, BottomToolPane on right
-                        Column(modifier = Modifier.weight(1.35f).fillMaxHeight()) {
+                        Column(modifier = Modifier.weight(1.12f).fillMaxHeight()) {
                             EditorTabStrip(
                                 tabs = state.openTabs,
                                 activeIndex = state.activeTabIndex,
@@ -568,7 +570,7 @@ fun IdeWorkspaceScreen(
                         if (state.isBottomPaneExpanded) {
                             Box(
                                 modifier = Modifier
-                                    .weight(0.95f)
+                                    .weight(1.0f)
                                     .fillMaxHeight()
                             ) {
                                 BottomToolPane(
@@ -621,7 +623,7 @@ fun IdeWorkspaceScreen(
                                         .fillMaxWidth()
                                         .statusBarsPadding()
                                         .background(SlateBg)
-                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        .padding(horizontal = 12.dp, vertical = 2.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -630,18 +632,18 @@ fun IdeWorkspaceScreen(
                                         style = MaterialTheme.typography.labelLarge,
                                         color = SlateLightGray
                                     )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                         if (state.isScriptRunning) {
-                                            IconButton(onClick = viewModel::stopScriptExecution, modifier = Modifier.size(36.dp)) {
-                                                Icon(Icons.Outlined.Stop, contentDescription = "Stop script", tint = SlateWhite)
+                                            IconButton(onClick = viewModel::stopScriptExecution, modifier = Modifier.size(48.dp)) {
+                                                Icon(Icons.Outlined.Stop, contentDescription = "Stop script", tint = SlateWhite, modifier = Modifier.size(20.dp))
                                             }
                                         } else {
-                                            IconButton(onClick = { viewModel.runActiveScript() }, modifier = Modifier.size(36.dp)) {
-                                                Icon(Icons.Outlined.PlayArrow, contentDescription = "Run script", tint = MaterialTheme.colorScheme.primary)
+                                            IconButton(onClick = { viewModel.runActiveScript() }, modifier = Modifier.size(48.dp)) {
+                                                Icon(Icons.Outlined.PlayArrow, contentDescription = "Run script", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                                             }
                                         }
-                                        IconButton(onClick = viewModel::toggleZenMode, modifier = Modifier.size(36.dp)) {
-                                            Icon(Icons.Outlined.FullscreenExit, contentDescription = "Exit Zen mode", tint = SlateMutedGray)
+                                        IconButton(onClick = viewModel::toggleZenMode, modifier = Modifier.size(48.dp)) {
+                                            Icon(Icons.Outlined.FullscreenExit, contentDescription = "Exit Zen mode", tint = SlateMutedGray, modifier = Modifier.size(20.dp))
                                         }
                                     }
                                 }
@@ -1165,52 +1167,66 @@ private fun IdeTopBar(
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Clean Primary Run / Stop pill
+                // Clean Primary Run / Stop pill inside 48dp touch box
                 if (state.isScriptRunning) {
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .height(36.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(9.dp))
-                            .background(SlateSurfaceHigh)
                             .clickable(onClick = onStop)
-                            .padding(horizontal = 12.dp)
                             .testTag("stop_script_button"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Outlined.Stop, contentDescription = "Stop Python script", tint = SlateWhite, modifier = Modifier.size(17.dp))
-                        Text("Stop", style = MaterialTheme.typography.labelLarge, color = SlateWhite)
+                        Row(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(SlateSurfaceHigh)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Outlined.Stop, contentDescription = "Stop Python script", tint = SlateWhite, modifier = Modifier.size(17.dp))
+                            Text("Stop", style = MaterialTheme.typography.labelLarge, color = SlateWhite)
+                        }
                     }
                 } else {
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .height(36.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(9.dp))
-                            .background(accent)
                             .clickable(onClick = onRun)
-                            .padding(horizontal = 12.dp)
                             .testTag("run_script_button"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Outlined.PlayArrow, contentDescription = "Run Python script", tint = onAccent, modifier = Modifier.size(17.dp))
-                        Text("Run", style = MaterialTheme.typography.labelLarge, color = onAccent)
+                        Row(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(accent)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Outlined.PlayArrow, contentDescription = "Run Python script", tint = onAccent, modifier = Modifier.size(17.dp))
+                            Text("Run", style = MaterialTheme.typography.labelLarge, color = onAccent)
+                        }
                     }
                 }
 
                 IconButton(
                     onClick = onDebug,
-                    modifier = Modifier.size(44.dp).testTag("debug_script_button")
+                    modifier = Modifier.size(48.dp).testTag("debug_script_button")
                 ) {
                     Icon(Icons.Outlined.BugReport, contentDescription = "Debug script", tint = SlateLightGray, modifier = Modifier.size(20.dp))
                 }
 
                 IconButton(
                     onClick = onToggleTerminal,
-                    modifier = Modifier.size(44.dp).testTag("topbar_toggle_terminal_button")
+                    modifier = Modifier.size(48.dp).testTag("topbar_toggle_terminal_button")
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Terminal,
@@ -1223,7 +1239,7 @@ private fun IdeTopBar(
                 Box {
                     IconButton(
                         onClick = { overflowExpanded = true },
-                        modifier = Modifier.size(44.dp).testTag("top_overflow_menu_button")
+                        modifier = Modifier.size(48.dp).testTag("top_overflow_menu_button")
                     ) {
                         Box(contentAlignment = Alignment.TopEnd) {
                             val hasUpdate = state.updateState is UpdateCheckResult.UpdateAvailable
@@ -1372,10 +1388,10 @@ private fun EditorTabStrip(
                 ) {
                     Row(
                         modifier = Modifier
-                            .height(34.dp)
-                            .padding(start = 12.dp, end = 4.dp),
+                            .heightIn(min = 48.dp)
+                            .padding(start = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         if (tab.isDirty) {
                             Box(
@@ -1392,13 +1408,13 @@ private fun EditorTabStrip(
                         )
                         IconButton(
                             onClick = { onCloseTab(idx) },
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Close,
                                 contentDescription = "Close ${tab.name}",
                                 tint = if (selected) SlateMutedGray else SlateDimGray,
-                                modifier = Modifier.size(13.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                     }
@@ -1427,20 +1443,21 @@ private fun EditorBreadcrumbBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(26.dp)
+            .heightIn(min = 48.dp)
             .background(SlateBg)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier
                 .weight(1f)
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                 .clickable(onClick = onOpenSymbolOutline),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Icon(Icons.Outlined.AccountTree, contentDescription = "Symbol outline", tint = accent, modifier = Modifier.size(12.dp))
+            Icon(Icons.Outlined.AccountTree, contentDescription = "Symbol outline", tint = accent, modifier = Modifier.size(13.dp))
             Text(
                 text = "${tab.relativePath} · Outline",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
@@ -1449,25 +1466,32 @@ private fun EditorBreadcrumbBar(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Row(
+        Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(4.dp))
-                .clickable(onClick = onOpenRunConfig)
-                .padding(horizontal = 6.dp, vertical = 1.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onOpenRunConfig),
+            contentAlignment = Alignment.CenterEnd
         ) {
-            Icon(
-                Icons.Outlined.Tune,
-                contentDescription = "Run config",
-                tint = if (hasRunArgs) accent else SlateDimGray,
-                modifier = Modifier.size(12.dp)
-            )
-            Text(
-                text = if (hasRunArgs) "Args" else "Config",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (hasRunArgs) accent else SlateDimGray
-            )
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    Icons.Outlined.Tune,
+                    contentDescription = "Run config",
+                    tint = if (hasRunArgs) accent else SlateDimGray,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = if (hasRunArgs) "Args" else "Config",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (hasRunArgs) accent else SlateDimGray
+                )
+            }
         }
     }
     HorizontalDivider(thickness = 0.5.dp, color = SlateBorder.copy(alpha = 0.5f))

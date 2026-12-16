@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -176,13 +177,12 @@ fun PygameWindowDialog(
                         }
 
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (!frameState.isStaticPlot) {
                                 IconButton(
                                     onClick = { showGamepad = !showGamepad },
-                                    modifier = Modifier.size(38.dp).testTag("pygame_gamepad_toggle")
+                                    modifier = Modifier.size(48.dp).testTag("pygame_gamepad_toggle")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Gamepad,
@@ -194,7 +194,7 @@ fun PygameWindowDialog(
                             }
                             IconButton(
                                 onClick = onSaveSnapshot,
-                                modifier = Modifier.size(38.dp).testTag("pygame_snapshot_button")
+                                modifier = Modifier.size(48.dp).testTag("pygame_snapshot_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.CameraAlt,
@@ -205,7 +205,7 @@ fun PygameWindowDialog(
                             }
                             IconButton(
                                 onClick = onCloseWindow,
-                                modifier = Modifier.size(38.dp).testTag("pygame_close_button")
+                                modifier = Modifier.size(48.dp).testTag("pygame_close_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Close,
@@ -320,7 +320,7 @@ fun PygameWindowDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -331,17 +331,23 @@ fun PygameWindowDialog(
                                 "${frameState.width}×${frameState.height} · Touch canvas or toggle gamepad"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = SlateMutedGray
+                            color = SlateMutedGray,
+                            modifier = Modifier.weight(1f)
                         )
-                        Text(
-                            text = if (frameState.isStaticPlot) "Close" else "Stop",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = accent,
+                        Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable(onClick = onCloseWindow)
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onCloseWindow),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (frameState.isStaticPlot) "Close" else "Stop",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = accent,
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
+                        }
                     }
                 }
             }

@@ -439,4 +439,48 @@ class MatplotlibRobolectricTest {
         // dark_background figure facecolor (#0f172a)
         assertEquals(Color.rgb(15, 23, 42), bmp!!.getPixel(2, 2))
     }
+
+    @Test
+    fun pygameVector2GfxdrawAndMatplotlibAlias_directApiParity() = runBlocking {
+        val ws = tempFolder.newFolder("ws_boids_direct")
+        val session = PygameSession()
+        val lines = mutableListOf<String>()
+        val interp = PythonInterpreter(
+            workspaceDir = ws,
+            installedPackages = emptySet(),
+            onPrint = { msg, _ -> lines.add(msg) },
+            pygameSession = session
+        )
+        interp.executeScript(
+            "boids_direct.py",
+            """
+            import math
+            import pygame
+            import pygame.gfxdraw
+            import matplotlib.pyplot as graph
+            from os.path import join
+
+            pygame.init()
+            screen = pygame.display.set_mode((320, 200), pygame.RESIZABLE)
+            surf = pygame.Surface((24, 24)).convert_alpha()
+            rect = surf.get_frect(center=(160, 100))
+            v1 = pygame.math.Vector2(rect.x, rect.y)
+            v2 = pygame.math.Vector2(180, 100)
+            dist_corner = pygame.math.Vector2.distance_to(v1, v2)
+            dist_center = pygame.math.Vector2.distance_to(pygame.math.Vector2(rect.center[0], rect.center[1]), v2)
+            v2.clamp_magnitude_ip(10)
+            rotated = pygame.transform.rotozoom(surf, 45, 1)
+            pygame.gfxdraw.circle(screen, int(rect.center[0]), int(rect.center[1]), 20, (255, 0, 0))
+
+            graph.plot([1, 2, 3], [10, 20, 30])
+            graph.title("Boids FPS")
+            graph.show()
+
+            print(join("textures", "boid.png"))
+            print(round(dist_corner, 1), round(dist_center, 1), round(v2.length(), 1), rotated.get_width() > 0)
+            """.trimIndent()
+        )
+        assertEquals("textures/boid.png", lines[0])
+        assertEquals("34.2 20.0 10.0 True", lines[1])
+    }
 }

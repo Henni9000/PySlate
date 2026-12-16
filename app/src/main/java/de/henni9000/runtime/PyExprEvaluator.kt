@@ -294,7 +294,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
 
         suspend fun parseMulDiv(): Any? {
             var left = parseUnary()
-            while (peek()?.let { it.type == PyTokenType.SYMBOL && it.text in listOf("*", "/", "//", "%") } == true) {
+            while (peek()?.let { it.type == PyTokenType.SYMBOL && it.text in listOf("*", "/", "//", "%", "@") } == true) {
                 val op = consume().text
                 val right = parseUnary()
                 left = applyBinary(op, left, right, line)
@@ -393,17 +393,40 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                         cur = interp.callCallable(cur, posArgs, kwArgs, line)
                     }
                     match("[") -> {
-                        val firstExpr = if (isSym(peek(), ":")) null else parseLambda()
-                        if (match(":")) {
-                            val secondExpr = if (isSym(peek(), "]") || isSym(peek(), ":")) null else parseLambda()
-                            val stepExpr = if (match(":")) {
-                                if (isSym(peek(), "]")) null else parseLambda()
-                            } else null
-                            if (!match("]")) throw PyInterpreterException("SyntaxError: expected ']'", line, "SyntaxError")
-                            cur = sliceValue(cur, firstExpr, secondExpr, stepExpr, line)
-                        } else {
-                            if (!match("]")) throw PyInterpreterException("SyntaxError: expected ']'", line, "SyntaxError")
-                            cur = indexValue(cur, firstExpr, line)
+                        val subItems = mutableListOf<Any?>()
+                        var isSingleSlice = false
+                        var singleSliceObj: PySlice? = null
+                        var sawComma = false
+                        while (true) {
+                            if (isSym(peek(), "]")) break
+                            val firstExpr = if (isSym(peek(), ":")) null else parseLambda()
+                            if (match(":")) {
+                                val secondExpr = if (isSym(peek(), "]") || isSym(peek(), ",") || isSym(peek(), ":")) null else parseLambda()
+                                val stepExpr = if (match(":")) {
+                                    if (isSym(peek(), "]") || isSym(peek(), ",")) null else parseLambda()
+                                } else null
+                                val sl = PySlice(firstExpr, secondExpr, stepExpr)
+                                subItems.add(sl)
+                                singleSliceObj = sl
+                                isSingleSlice = !sawComma && subItems.size == 1
+                            } else {
+                                subItems.add(firstExpr)
+                            }
+                            if (match(",")) {
+                                sawComma = true
+                                isSingleSlice = false
+                            } else {
+                                break
+                            }
+                        }
+                        if (!match("]")) throw PyInterpreterException("SyntaxError: expected ']'", line, "SyntaxError")
+                        cur = when {
+                            !sawComma && isSingleSlice && singleSliceObj != null ->
+                                sliceValue(cur, singleSliceObj.start, singleSliceObj.stop, singleSliceObj.step, line)
+                            !sawComma && subItems.size == 1 ->
+                                indexValue(cur, subItems[0], line)
+                            else ->
+                                indexValue(cur, PyTuple(subItems), line)
                         }
                     }
                     else -> break
@@ -418,6 +441,10 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                 PyTokenType.NUMBER -> {
                     consume()
                     parseNumberLiteral(tok.text)
+                }
+                PyTokenType.BYTES -> {
+                    consume()
+                    PyBytes(ByteArray(tok.text.length) { i -> (tok.text[i].code and 0xFF).toByte() })
                 }
                 PyTokenType.STRING -> {
                     consume()
@@ -443,6 +470,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                         "True" -> true
                         "False" -> false
                         "None" -> null
+                        "..." -> PyEllipsis
                         else -> if (scope.contains(tok.text)) scope.get(tok.text)
                         else throw PyInterpreterException("NameError: name '${tok.text}' is not defined", line, "NameError")
                     }
@@ -656,6 +684,16 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                             else -> throw PyInterpreterException("TypeError: '${container.pyClass.name}' object does not support item assignment", line, "TypeError")
                         }
                     }
+                    is PyNdArray -> {
+                        if (container.ndim <= 1) {
+                            var idx = PythonStdlib.toLong(key).toInt()
+                            if (idx < 0) idx += container.data.size
+                            if (idx !in container.data.indices) throw PyInterpreterException("IndexError: index $idx is out of bounds", line, "IndexError")
+                            container.data[idx] = PythonStdlib.toDouble(value)
+                        } else {
+                            throw PyInterpreterException("TypeError: multi-dimensional item assignment not supported", line, "TypeError")
+                        }
+                    }
                     else -> throw PyInterpreterException("TypeError: '${PythonStdlib.pyTypeName(container)}' object does not support item assignment", line, "TypeError")
                 }
             }
@@ -801,6 +839,22 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
     }
 
     fun applyBinary(op: String, left: Any?, right: Any?, line: Int): Any? {
+        if (op == "@" || left is PyNdArray || right is PyNdArray) {
+            PythonNumpyModule.applyBinary(op, left, right, line)?.let { return it }
+        }
+        if (op == "+" && left is PyBytes && right is PyBytes) return PyBytes(left.bytes + right.bytes)
+        if (op == "*" && left is PyBytes && right is Number) {
+            val count = right.toInt().coerceIn(0, 50_000)
+            val baos = java.io.ByteArrayOutputStream(left.bytes.size * count)
+            repeat(count) { baos.write(left.bytes) }
+            return PyBytes(baos.toByteArray())
+        }
+        if (op == "*" && left is Number && right is PyBytes) {
+            val count = left.toInt().coerceIn(0, 50_000)
+            val baos = java.io.ByteArrayOutputStream(right.bytes.size * count)
+            repeat(count) { baos.write(right.bytes) }
+            return PyBytes(baos.toByteArray())
+        }
         if (op == "+" && left is String && right is String) return left + right
         if (op == "+" && left is PyTuple && right is PyTuple) return PyTuple(left.items + right.items)
         if (op == "+" && left is List<*> && right is List<*>) return (left + right).toMutableList()
@@ -1000,6 +1054,13 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
 
     private fun indexValue(container: Any?, key: Any?, line: Int): Any? {
         return when (container) {
+            is PyNdArray -> PythonNumpyModule.indexArray(container, key, line)
+            is PyBytes -> {
+                var idx = PythonStdlib.toLong(key).toInt()
+                if (idx < 0) idx += container.bytes.size
+                if (idx !in container.bytes.indices) throw PyInterpreterException("IndexError: index out of range", line, "IndexError")
+                (container.bytes[idx].toInt() and 0xFF).toLong()
+            }
             is List<*> -> {
                 var idx = PythonStdlib.toLong(key).toInt()
                 if (idx < 0) idx += container.size
@@ -1033,6 +1094,11 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         val step = (stepVal as? Number)?.toInt() ?: 1
         if (step == 0) throw PyInterpreterException("ValueError: slice step cannot be zero", line, "ValueError")
         return when (container) {
+            is PyNdArray -> PythonNumpyModule.sliceArray(container, startVal, stopVal, stepVal, line)
+            is PyBytes -> {
+                val idxs = sliceIndices(container.bytes.size, startVal, stopVal, step)
+                PyBytes(ByteArray(idxs.size) { container.bytes[idxs[it]] })
+            }
             is List<*> -> {
                 val out = sliceIndices(container.size, startVal, stopVal, step).map { container[it] }
                 if (container is PyTuple) PyTuple(out) else out.toMutableList()

@@ -5,6 +5,7 @@ enum class PyTokenType {
     NUMBER,
     STRING,
     FSTRING,
+    BYTES,
     SYMBOL
 }
 
@@ -163,17 +164,20 @@ object PyLexer {
             var prefixLen = 0
             var isF = false
             var isRaw = false
+            var isBytes = false
             if (c.lowercaseChar() in listOf('f', 'r', 'b', 'u')) {
                 val c1 = input.getOrNull(i + 1)
                 val c2 = input.getOrNull(i + 2)
                 if (c1 == '"' || c1 == '\'') {
                     prefixLen = 1
-                    isF = c == 'f' || c == 'F'
-                    isRaw = c == 'r' || c == 'R'
+                    isF = c.lowercaseChar() == 'f'
+                    isRaw = c.lowercaseChar() == 'r'
+                    isBytes = c.lowercaseChar() == 'b'
                 } else if (c1 != null && c1.lowercaseChar() in listOf('f', 'r', 'b') && (c2 == '"' || c2 == '\'')) {
                     prefixLen = 2
                     isF = c.lowercaseChar() == 'f' || c1.lowercaseChar() == 'f'
                     isRaw = c.lowercaseChar() == 'r' || c1.lowercaseChar() == 'r'
+                    isBytes = c.lowercaseChar() == 'b' || c1.lowercaseChar() == 'b'
                 }
             }
 
@@ -245,7 +249,12 @@ object PyLexer {
                         i++
                     }
                 }
-                out.add(PyToken(if (isF) PyTokenType.FSTRING else PyTokenType.STRING, sb.toString(), lineNumber, tokenCol))
+                val tokType = when {
+                    isF -> PyTokenType.FSTRING
+                    isBytes -> PyTokenType.BYTES
+                    else -> PyTokenType.STRING
+                }
+                out.add(PyToken(tokType, sb.toString(), lineNumber, tokenCol))
                 continue
             }
 
@@ -285,6 +294,11 @@ object PyLexer {
             }
 
             val three = if (i + 2 < input.length) input.substring(i, i + 3) else ""
+            if (three == "...") {
+                out.add(PyToken(PyTokenType.IDENT, "...", lineNumber, tokenCol))
+                i += 3
+                continue
+            }
             if (three in THREE_CHAR_OPS) {
                 out.add(PyToken(PyTokenType.SYMBOL, three, lineNumber, tokenCol))
                 i += 3
