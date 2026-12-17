@@ -55,6 +55,7 @@ import de.henni9000.workspace.WorkspaceRepository
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -64,6 +65,9 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "w412dp-h915dp-xxhdpi")
 class UiSnapshotAuditTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @get:Rule
     val composeRule = createComposeRule()
@@ -109,14 +113,15 @@ class UiSnapshotAuditTest {
         val vm = IdeViewModel(
             appContext = context,
             initialUserId = "audit_user_1",
-            settingsStore = de.henni9000.model.SettingsDataStore(context),
+            settingsStore = de.henni9000.model.SettingsDataStore(context, tempFolder.newFolder("ds_phone")),
             workspaceRepo = WorkspaceRepository(context),
             runtimeManager = PythonRuntimeManager(context),
             gitManager = GitRepositoryManager(),
             initialSyncRepository = null,
             updateService = noopUpdateService
         )
-        awaitVmInit(vm)
+        try {
+            awaitVmInit(vm)
         vm.onActiveContentChanged(
             """
             import math
@@ -468,6 +473,9 @@ class UiSnapshotAuditTest {
         val reportFile = UiSnapshotInspector.writeAuditReport(results, fileName = "audit_report_phone.md")
         assertTrue("All snapshots should be saved", results.all { it.pngFile.exists() && it.pngFile.length() > 500L })
         assertTrue("Audit report should exist", reportFile.exists())
+        } finally {
+            vm.disposeForTest()
+        }
     }
 
     @Test
@@ -478,36 +486,40 @@ class UiSnapshotAuditTest {
         val vm = IdeViewModel(
             appContext = context,
             initialUserId = "audit_tablet_1",
-            settingsStore = de.henni9000.model.SettingsDataStore(context),
+            settingsStore = de.henni9000.model.SettingsDataStore(context, tempFolder.newFolder("ds_tablet")),
             workspaceRepo = WorkspaceRepository(context),
             runtimeManager = PythonRuntimeManager(context),
             gitManager = GitRepositoryManager(),
             initialSyncRepository = null,
             updateService = noopUpdateService
         )
-        awaitVmInit(vm)
+        try {
+            awaitVmInit(vm)
 
-        composeRule.setContent {
-            PySlateTheme {
-                IdeWorkspaceScreen(
-                    viewModel = vm,
-                    userEmail = "tablet@example.com",
-                    onGoogleSignInClicked = {},
-                    onSignOutClicked = {}
-                )
+            composeRule.setContent {
+                PySlateTheme {
+                    IdeWorkspaceScreen(
+                        viewModel = vm,
+                        userEmail = "tablet@example.com",
+                        onGoogleSignInClicked = {},
+                        onSignOutClicked = {}
+                    )
+                }
             }
+            composeRule.waitForIdle()
+            val tabletResult = UiSnapshotInspector.captureAndAudit(
+                "09_ide_workspace_tablet",
+                composeRule.onRoot(),
+                density
+            )
+            val tabletReport = UiSnapshotInspector.writeAuditReport(
+                listOf(tabletResult),
+                fileName = "audit_report_tablet.md"
+            )
+            assertTrue(tabletResult.pngFile.exists() && tabletResult.pngFile.length() > 500L)
+            assertTrue(tabletReport.exists())
+        } finally {
+            vm.disposeForTest()
         }
-        composeRule.waitForIdle()
-        val tabletResult = UiSnapshotInspector.captureAndAudit(
-            "09_ide_workspace_tablet",
-            composeRule.onRoot(),
-            density
-        )
-        val tabletReport = UiSnapshotInspector.writeAuditReport(
-            listOf(tabletResult),
-            fileName = "audit_report_tablet.md"
-        )
-        assertTrue(tabletResult.pngFile.exists() && tabletResult.pngFile.length() > 500L)
-        assertTrue(tabletReport.exists())
     }
 }

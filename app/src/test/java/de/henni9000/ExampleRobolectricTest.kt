@@ -11,7 +11,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -21,6 +23,12 @@ import java.nio.file.Files
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class ExampleRobolectricTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private fun newTestSettingsStore(context: Context): de.henni9000.model.SettingsDataStore =
+        de.henni9000.model.SettingsDataStore(context, tempFolder.newFolder())
 
     private val noopUpdateService = object : de.henni9000.update.UpdateCheckService {
         override suspend fun checkForUpdates(
@@ -247,46 +255,49 @@ class ExampleRobolectricTest {
         val vm = de.henni9000.viewmodel.IdeViewModel(
             appContext = context,
             initialUserId = "google_uid_test_1",
-            settingsStore = de.henni9000.model.SettingsDataStore(context),
+            settingsStore = newTestSettingsStore(context),
             workspaceRepo = de.henni9000.workspace.WorkspaceRepository(context),
             runtimeManager = de.henni9000.runtime.PythonRuntimeManager(context),
             gitManager = de.henni9000.git.GitRepositoryManager(),
             initialSyncRepository = null,
             updateService = noopUpdateService
         )
-
-        // Wait for workspace bootstrap while pumping MainLooper
-        awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
-        assertTrue("IDE should finish bootstrap while signed in", vm.uiState.value.isInitialized)
-        assertTrue("Active tabs should be open", vm.uiState.value.openTabs.isNotEmpty())
-
-        // Simulate auth update without tearing down editor tabs
-        vm.setAuthSession("google_uid_test_2", null)
-        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-        assertTrue(vm.uiState.value.openTabs.isNotEmpty())
-
-        // Edit code, auto-import, format, and save
-        val testCode = "def calc():\n\treturn math.sqrt(81)\nprint(int(calc()))\n"
-        vm.onActiveContentChanged(testCode)
-        vm.autoAddMissingImports()
-        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-        assertTrue(vm.uiState.value.activeTab!!.content.contains("import math"))
-        vm.formatActiveFile()
-        vm.saveActiveFile()
-        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-
-        // Open an external device Python file and verify it opens cleanly in an active tab
-        val extDir = Files.createTempDirectory("pyslate_ext_open_").toFile()
         try {
-            val extPy = File(extDir, "external_tool.py").apply {
-                writeText("print('opened_external_py')\n")
+            // Wait for workspace bootstrap while pumping MainLooper
+            awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
+            assertTrue("IDE should finish bootstrap while signed in", vm.uiState.value.isInitialized)
+            assertTrue("Active tabs should be open", vm.uiState.value.openTabs.isNotEmpty())
+
+            // Simulate auth update without tearing down editor tabs
+            vm.setAuthSession("google_uid_test_2", null)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue(vm.uiState.value.openTabs.isNotEmpty())
+
+            // Edit code, auto-import, format, and save
+            val testCode = "def calc():\n\treturn math.sqrt(81)\nprint(int(calc()))\n"
+            vm.onActiveContentChanged(testCode)
+            vm.autoAddMissingImports()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue(vm.uiState.value.activeTab!!.content.contains("import math"))
+            vm.formatActiveFile()
+            vm.saveActiveFile()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            // Open an external device Python file and verify it opens cleanly in an active tab
+            val extDir = Files.createTempDirectory("pyslate_ext_open_").toFile()
+            try {
+                val extPy = File(extDir, "external_tool.py").apply {
+                    writeText("print('opened_external_py')\n")
+                }
+                vm.openExternalUri(android.net.Uri.fromFile(extPy), "external_tool.py")
+                awaitUntil(timeoutMs = 5_000L) { vm.uiState.value.activeTab?.name == "external_tool.py" }
+                assertEquals("external_tool.py", vm.uiState.value.activeTab?.name)
+                assertTrue(vm.uiState.value.activeTab?.content?.contains("opened_external_py") == true)
+            } finally {
+                extDir.deleteRecursively()
             }
-            vm.openExternalUri(android.net.Uri.fromFile(extPy), "external_tool.py")
-            awaitUntil(timeoutMs = 5_000L) { vm.uiState.value.activeTab?.name == "external_tool.py" }
-            assertEquals("external_tool.py", vm.uiState.value.activeTab?.name)
-            assertTrue(vm.uiState.value.activeTab?.content?.contains("opened_external_py") == true)
         } finally {
-            extDir.deleteRecursively()
+            vm.disposeForTest()
         }
     }
 
@@ -308,27 +319,31 @@ class ExampleRobolectricTest {
         val vm = de.henni9000.viewmodel.IdeViewModel(
             appContext = context,
             initialUserId = null,
-            settingsStore = de.henni9000.model.SettingsDataStore(context),
+            settingsStore = newTestSettingsStore(context),
             workspaceRepo = de.henni9000.workspace.WorkspaceRepository(context),
             runtimeManager = de.henni9000.runtime.PythonRuntimeManager(context),
             gitManager = de.henni9000.git.GitRepositoryManager(),
             initialSyncRepository = null,
             updateService = noopUpdateService
         )
-        awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
+        try {
+            awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
 
-        // Known symbol opens QuickDocDialog
-        vm.inspectSymbolDocs("print")
-        assertEquals("print", vm.uiState.value.quickDocEntry?.symbol)
+            // Known symbol opens QuickDocDialog
+            vm.inspectSymbolDocs("print")
+            assertEquals("print", vm.uiState.value.quickDocEntry?.symbol)
 
-        // Blank or unknown symbol opens full Docs & Snippets Hub pre-populated with query
-        vm.inspectSymbolDocs("pygame")
-        assertTrue(vm.uiState.value.showDocsHub)
-        assertEquals("pygame", vm.uiState.value.docsHubInitialQuery)
-        assertEquals(null, vm.uiState.value.quickDocEntry)
+            // Blank or unknown symbol opens full Docs & Snippets Hub pre-populated with query
+            vm.inspectSymbolDocs("pygame")
+            assertTrue(vm.uiState.value.showDocsHub)
+            assertEquals("pygame", vm.uiState.value.docsHubInitialQuery)
+            assertEquals(null, vm.uiState.value.quickDocEntry)
 
-        vm.dismissDocsHub()
-        assertTrue(!vm.uiState.value.showDocsHub)
+            vm.dismissDocsHub()
+            assertTrue(!vm.uiState.value.showDocsHub)
+        } finally {
+            vm.disposeForTest()
+        }
     }
 
     @Test
@@ -374,32 +389,36 @@ class ExampleRobolectricTest {
         val vm = de.henni9000.viewmodel.IdeViewModel(
             appContext = context,
             initialUserId = null,
-            settingsStore = de.henni9000.model.SettingsDataStore(context),
+            settingsStore = newTestSettingsStore(context),
             workspaceRepo = de.henni9000.workspace.WorkspaceRepository(context),
             runtimeManager = de.henni9000.runtime.PythonRuntimeManager(context),
             gitManager = de.henni9000.git.GitRepositoryManager(),
             initialSyncRepository = null,
             updateService = fakeUpdater
         )
-        awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
+        try {
+            awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
 
-        assertEquals(parsedBuildVersion!!.formattedTag, vm.uiState.value.appVersion.formattedTag)
-        assertEquals(BuildConfig.VERSION_CODE, vm.uiState.value.appVersion.versionCode)
+            assertEquals(parsedBuildVersion!!.formattedTag, vm.uiState.value.appVersion.formattedTag)
+            assertEquals(BuildConfig.VERSION_CODE, vm.uiState.value.appVersion.versionCode)
 
-        vm.checkForAppUpdates(manual = true)
-        awaitUntil(timeoutMs = 5_000L) {
-            vm.uiState.value.updateState is de.henni9000.update.UpdateCheckResult.UpdateAvailable
+            vm.checkForAppUpdates(manual = true)
+            awaitUntil(timeoutMs = 5_000L) {
+                vm.uiState.value.updateState is de.henni9000.update.UpdateCheckResult.UpdateAvailable
+            }
+
+            assertTrue(vm.uiState.value.updateState is de.henni9000.update.UpdateCheckResult.UpdateAvailable)
+            assertTrue(vm.uiState.value.showUpdateDialog)
+
+            val validIntent = vm.createOpenUpdateIntent("https://github.com/henni9000/pyslate/releases/tag/v0.3.0")
+            assertEquals(android.content.Intent.ACTION_VIEW, validIntent?.action)
+            assertEquals(null, vm.createOpenUpdateIntent("http://insecure.example.com/app.apk"))
+
+            vm.dismissUpdateDialog()
+            assertTrue(!vm.uiState.value.showUpdateDialog)
+        } finally {
+            vm.disposeForTest()
         }
-
-        assertTrue(vm.uiState.value.updateState is de.henni9000.update.UpdateCheckResult.UpdateAvailable)
-        assertTrue(vm.uiState.value.showUpdateDialog)
-
-        val validIntent = vm.createOpenUpdateIntent("https://github.com/henni9000/pyslate/releases/tag/v0.3.0")
-        assertEquals(android.content.Intent.ACTION_VIEW, validIntent?.action)
-        assertEquals(null, vm.createOpenUpdateIntent("http://insecure.example.com/app.apk"))
-
-        vm.dismissUpdateDialog()
-        assertTrue(!vm.uiState.value.showUpdateDialog)
     }
 
     @Test
@@ -509,30 +528,33 @@ class ExampleRobolectricTest {
         val vm = de.henni9000.viewmodel.IdeViewModel(
             appContext = context,
             initialUserId = null,
-            settingsStore = de.henni9000.model.SettingsDataStore(context),
+            settingsStore = newTestSettingsStore(context),
             workspaceRepo = de.henni9000.workspace.WorkspaceRepository(context),
             runtimeManager = de.henni9000.runtime.PythonRuntimeManager(context),
             gitManager = de.henni9000.git.GitRepositoryManager(),
             initialSyncRepository = null,
             updateService = mockService
         )
+        try {
+            awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
 
-        awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
+            // Background auto-check: manual = false
+            vm.checkForAppUpdates(manual = false)
+            awaitUntil(timeoutMs = 5_000L) {
+                vm.uiState.value.updateState is de.henni9000.update.UpdateCheckResult.UpdateAvailable
+            }
 
-        // Background auto-check: manual = false
-        vm.checkForAppUpdates(manual = false)
-        awaitUntil(timeoutMs = 5_000L) {
-            vm.uiState.value.updateState is de.henni9000.update.UpdateCheckResult.UpdateAvailable
+            assertTrue(vm.uiState.value.updateState is de.henni9000.update.UpdateCheckResult.UpdateAvailable)
+            // Background check must NOT pop up the modal dialog automatically
+            assertFalse(vm.uiState.value.showUpdateDialog)
+            assertTrue(vm.uiState.value.snackbarMessage?.contains("v0.3.0") == true)
+
+            // When user explicitly opens dialog or triggers manual check
+            vm.openUpdateDialog()
+            assertTrue(vm.uiState.value.showUpdateDialog)
+        } finally {
+            vm.disposeForTest()
         }
-
-        assertTrue(vm.uiState.value.updateState is de.henni9000.update.UpdateCheckResult.UpdateAvailable)
-        // Background check must NOT pop up the modal dialog automatically
-        assertFalse(vm.uiState.value.showUpdateDialog)
-        assertTrue(vm.uiState.value.snackbarMessage?.contains("v0.3.0") == true)
-
-        // When user explicitly opens dialog or triggers manual check
-        vm.openUpdateDialog()
-        assertTrue(vm.uiState.value.showUpdateDialog)
     }
 
     @Test
@@ -907,7 +929,7 @@ class ExampleRobolectricTest {
             val vm = de.henni9000.viewmodel.IdeViewModel(
                 appContext = context,
                 initialUserId = null,
-                settingsStore = de.henni9000.model.SettingsDataStore(context),
+                settingsStore = newTestSettingsStore(context),
                 workspaceRepo = de.henni9000.workspace.WorkspaceRepository(context),
                 runtimeManager = de.henni9000.runtime.PythonRuntimeManager(context),
                 gitManager = de.henni9000.git.GitRepositoryManager(),
@@ -915,45 +937,49 @@ class ExampleRobolectricTest {
                 updateService = fastUpdateService,
                 apkInstaller = fakeInstaller
             )
+            try {
+                awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
+                assertTrue(vm.uiState.value.isInitialized)
 
-            awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
-            assertTrue(vm.uiState.value.isInitialized)
+                // 1. Download succeeds, verification passes, permission is missing -> NeedsInstallPermission
+                val apkUrl = "https://github.com/henni9000/pyslate/releases/download/v0.4.0/pyslate-v0.4.0.apk"
+                vm.startDirectApkUpdate(context, apkUrl, "v0.4.0")
+                awaitUntil(timeoutMs = 8_000L) {
+                    vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.NeedsInstallPermission
+                }
+                assertTrue(vm.uiState.value.showUpdateDialog)
+                assertTrue(vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.NeedsInstallPermission)
+                assertEquals(0, launchedInstallerCount)
 
-            // 1. Download succeeds, verification passes, permission is missing -> NeedsInstallPermission
-            val apkUrl = "https://github.com/henni9000/pyslate/releases/download/v0.4.0/pyslate-v0.4.0.apk"
-            vm.startDirectApkUpdate(context, apkUrl, "v0.4.0")
-            awaitUntil(timeoutMs = 8_000L) {
-                vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.NeedsInstallPermission
+                // 2. User grants unknown-sources permission and returns -> installer launches automatically
+                canInstall = true
+                vm.onUnknownSourcesSettingsReturned(context)
+                awaitUntil(timeoutMs = 8_000L) {
+                    vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.InstallerOpened
+                }
+                assertTrue(vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.InstallerOpened)
+                assertEquals(1, launchedInstallerCount)
+
+                // 3. Corrupted archive transitions cleanly to Failed
+                isArchiveValid = false
+                vm.startDirectApkUpdate(context, apkUrl, "v0.4.0")
+                awaitUntil(timeoutMs = 8_000L) {
+                    vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.Failed
+                }
+                assertTrue(vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.Failed)
+
+                // 4. Cancel in-flight download resets state to Idle
+                hangDownload = true
+                vm.startDirectApkUpdate(context, apkUrl, "v0.4.0")
+                awaitUntil(timeoutMs = 5_000L) {
+                    vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.Downloading
+                }
+                assertTrue(vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.Downloading)
+                vm.cancelApkUpdateDownload()
+                assertTrue(vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.Idle)
+            } finally {
+                vm.disposeForTest()
             }
-            assertTrue(vm.uiState.value.showUpdateDialog)
-            assertTrue(vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.NeedsInstallPermission)
-            assertEquals(0, launchedInstallerCount)
-
-            // 2. User grants unknown-sources permission and returns -> installer launches automatically
-            canInstall = true
-            vm.onUnknownSourcesSettingsReturned(context)
-            awaitUntil(timeoutMs = 8_000L) {
-                vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.InstallerOpened
-            }
-            assertTrue(vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.InstallerOpened)
-            assertEquals(1, launchedInstallerCount)
-
-            // 3. Corrupted archive transitions cleanly to Failed
-            isArchiveValid = false
-            vm.startDirectApkUpdate(context, apkUrl, "v0.4.0")
-            awaitUntil(timeoutMs = 8_000L) {
-                vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.Failed
-            }
-            assertTrue(vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.Failed)
-
-            // 4. Cancel in-flight download resets state to Idle
-            hangDownload = true
-            vm.startDirectApkUpdate(context, apkUrl, "v0.4.0")
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
-                .idleFor(25L, java.util.concurrent.TimeUnit.MILLISECONDS)
-            assertTrue(vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.Downloading)
-            vm.cancelApkUpdateDownload()
-            assertTrue(vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.Idle)
         } finally {
             tempApk.delete()
         }
@@ -1028,7 +1054,7 @@ class ExampleRobolectricTest {
             val vm = de.henni9000.viewmodel.IdeViewModel(
                 appContext = context,
                 initialUserId = null,
-                settingsStore = de.henni9000.model.SettingsDataStore(context),
+                settingsStore = newTestSettingsStore(context),
                 workspaceRepo = de.henni9000.workspace.WorkspaceRepository(context),
                 runtimeManager = de.henni9000.runtime.PythonRuntimeManager(context),
                 gitManager = de.henni9000.git.GitRepositoryManager(),
@@ -1036,62 +1062,65 @@ class ExampleRobolectricTest {
                 updateService = epochReleaseService,
                 apkInstaller = fakeInstaller
             )
+            try {
+                awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
+                assertTrue(vm.uiState.value.isInitialized)
 
-            awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
-            assertTrue(vm.uiState.value.isInitialized)
+                vm.checkForAppUpdates(manual = true)
+                awaitUntil(timeoutMs = 5_000L) {
+                    vm.uiState.value.updateState is de.henni9000.update.UpdateCheckResult.UpdateAvailable
+                }
+                assertTrue(vm.uiState.value.updateState is de.henni9000.update.UpdateCheckResult.UpdateAvailable)
 
-            vm.checkForAppUpdates(manual = true)
-            awaitUntil(timeoutMs = 5_000L) {
-                vm.uiState.value.updateState is de.henni9000.update.UpdateCheckResult.UpdateAvailable
-            }
-            assertTrue(vm.uiState.value.updateState is de.henni9000.update.UpdateCheckResult.UpdateAvailable)
+                // Even if startDirectApkUpdate is triggered, cross-epoch guard routes to Downloads-only
+                vm.startDirectApkUpdate(
+                    context,
+                    "https://github.com/henni9000/pyslate/releases/download/v0.7.0_b/pyslate-v0.7.0_b.apk",
+                    "v0.7.0_b"
+                )
+                awaitUntil(timeoutMs = 8_000L) {
+                    vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.SavedToDownloads
+                }
 
-            // Even if startDirectApkUpdate is triggered, cross-epoch guard routes to Downloads-only
-            vm.startDirectApkUpdate(
-                context,
-                "https://github.com/henni9000/pyslate/releases/download/v0.7.0_b/pyslate-v0.7.0_b.apk",
-                "v0.7.0_b"
-            )
-            awaitUntil(timeoutMs = 8_000L) {
-                vm.uiState.value.apkInstallState is de.henni9000.update.ApkInstallState.SavedToDownloads
-            }
+                val savedState = vm.uiState.value.apkInstallState as? de.henni9000.update.ApkInstallState.SavedToDownloads
+                assertTrue(savedState != null)
+                assertEquals("PySlate-v0.7.0_b.apk", savedState?.fileName)
+                assertEquals(1, savedDownloadsCount)
+                assertEquals(0, launchedInstallerCount)
 
-            val savedState = vm.uiState.value.apkInstallState as? de.henni9000.update.ApkInstallState.SavedToDownloads
-            assertTrue(savedState != null)
-            assertEquals("PySlate-v0.7.0_b.apk", savedState?.fileName)
-            assertEquals(1, savedDownloadsCount)
-            assertEquals(0, launchedInstallerCount)
-
-            val releaseJson = """
-                [
-                  {
-                    "tag_name": "v0.6.0_a",
-                    "name": "v0.6.0_a",
-                    "prerelease": true,
-                    "draft": false,
-                    "html_url": "https://github.com/henni9000/pyslate/releases/tag/v0.6.0_a",
-                    "published_at": "2026-12-13T12:00:00Z",
-                    "body": "Private signing transition",
-                    "assets": [
+                val releaseJson = """
+                    [
                       {
-                        "name": "pyslate-v0.6.0_a-build600.apk",
-                        "browser_download_url": "https://github.com/henni9000/pyslate/releases/download/v0.6.0_a/pyslate-v0.6.0_a-build600.apk"
-                      },
-                      {
-                        "name": "UPDATE_NOTICE.md",
-                        "browser_download_url": "https://github.com/henni9000/pyslate/releases/download/v0.6.0_a/UPDATE_NOTICE.md"
+                        "tag_name": "v0.6.0_a",
+                        "name": "v0.6.0_a",
+                        "prerelease": true,
+                        "draft": false,
+                        "html_url": "https://github.com/henni9000/pyslate/releases/tag/v0.6.0_a",
+                        "published_at": "2026-12-13T12:00:00Z",
+                        "body": "Private signing transition",
+                        "assets": [
+                          {
+                            "name": "pyslate-v0.6.0_a-build600.apk",
+                            "browser_download_url": "https://github.com/henni9000/pyslate/releases/download/v0.6.0_a/pyslate-v0.6.0_a-build600.apk"
+                          },
+                          {
+                            "name": "UPDATE_NOTICE.md",
+                            "browser_download_url": "https://github.com/henni9000/pyslate/releases/download/v0.6.0_a/UPDATE_NOTICE.md"
+                          }
+                        ]
                       }
                     ]
-                  }
-                ]
-            """.trimIndent()
-            val parsedReleases = de.henni9000.update.GitHubUpdateChecker.parseReleasesJson(releaseJson, includePreReleases = true)
-            assertEquals(1, parsedReleases.size)
-            assertEquals("a", parsedReleases.first().version.normalizedEpoch)
-            assertEquals(
-                "https://github.com/henni9000/pyslate/releases/download/v0.6.0_a/UPDATE_NOTICE.md",
-                parsedReleases.first().noticeAssetUrl
-            )
+                """.trimIndent()
+                val parsedReleases = de.henni9000.update.GitHubUpdateChecker.parseReleasesJson(releaseJson, includePreReleases = true)
+                assertEquals(1, parsedReleases.size)
+                assertEquals("a", parsedReleases.first().version.normalizedEpoch)
+                assertEquals(
+                    "https://github.com/henni9000/pyslate/releases/download/v0.6.0_a/UPDATE_NOTICE.md",
+                    parsedReleases.first().noticeAssetUrl
+                )
+            } finally {
+                vm.disposeForTest()
+            }
         } finally {
             tempApk.delete()
         }
@@ -1201,20 +1230,24 @@ class ExampleRobolectricTest {
         val vm = de.henni9000.viewmodel.IdeViewModel(
             appContext = context,
             initialUserId = null,
-            settingsStore = de.henni9000.model.SettingsDataStore(context),
+            settingsStore = newTestSettingsStore(context),
             workspaceRepo = de.henni9000.workspace.WorkspaceRepository(context),
             runtimeManager = de.henni9000.runtime.PythonRuntimeManager(context),
             gitManager = de.henni9000.git.GitRepositoryManager(),
             initialSyncRepository = null,
             updateService = noopUpdateService
         )
-        awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
-        assertTrue(vm.uiState.value.isBottomPaneExpanded)
-        vm.toggleBottomPaneExpanded()
-        assertFalse(vm.uiState.value.isBottomPaneExpanded)
-        vm.selectBottomPaneTab(de.henni9000.model.BottomPaneTab.TERMINAL)
-        assertTrue(vm.uiState.value.isBottomPaneExpanded)
-        assertEquals(de.henni9000.model.BottomPaneTab.TERMINAL, vm.uiState.value.bottomPaneTab)
+        try {
+            awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
+            assertTrue(vm.uiState.value.isBottomPaneExpanded)
+            vm.toggleBottomPaneExpanded()
+            assertFalse(vm.uiState.value.isBottomPaneExpanded)
+            vm.selectBottomPaneTab(de.henni9000.model.BottomPaneTab.TERMINAL)
+            assertTrue(vm.uiState.value.isBottomPaneExpanded)
+            assertEquals(de.henni9000.model.BottomPaneTab.TERMINAL, vm.uiState.value.bottomPaneTab)
+        } finally {
+            vm.disposeForTest()
+        }
     }
 
     @Test
@@ -1332,20 +1365,24 @@ class ExampleRobolectricTest {
         val vm = de.henni9000.viewmodel.IdeViewModel(
             appContext = context,
             initialUserId = null,
-            settingsStore = de.henni9000.model.SettingsDataStore(context),
+            settingsStore = newTestSettingsStore(context),
             workspaceRepo = de.henni9000.workspace.WorkspaceRepository(context),
             runtimeManager = de.henni9000.runtime.PythonRuntimeManager(context),
             gitManager = de.henni9000.git.GitRepositoryManager(),
             initialSyncRepository = null,
             updateService = noopUpdateService
         )
-        awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
-        vm.refreshConnectivity()
-        assertFalse(vm.uiState.value.isOnline)
-        val beforePkgCount = vm.uiState.value.activeEnv?.packages?.size ?: 0
-        vm.installPackageByName("requests")
-        assertTrue(vm.uiState.value.snackbarMessage?.contains("No internet") == true)
-        assertEquals(beforePkgCount, vm.uiState.value.activeEnv?.packages?.size ?: 0)
+        try {
+            awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
+            vm.refreshConnectivity()
+            assertFalse(vm.uiState.value.isOnline)
+            val beforePkgCount = vm.uiState.value.activeEnv?.packages?.size ?: 0
+            vm.installPackageByName("requests")
+            assertTrue(vm.uiState.value.snackbarMessage?.contains("No internet") == true)
+            assertEquals(beforePkgCount, vm.uiState.value.activeEnv?.packages?.size ?: 0)
+        } finally {
+            vm.disposeForTest()
+        }
     }
 
     @Test
@@ -1621,7 +1658,7 @@ class ExampleRobolectricTest {
     @Test
     fun `gitTokenCipher and settingsDataStore encrypt PAT and wipe legacy plaintext`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val store = de.henni9000.model.SettingsDataStore(context)
+        val store = newTestSettingsStore(context)
         val secretPat = "ghp_ExampleSecretToken987654"
 
         store.saveGitToken(secretPat)

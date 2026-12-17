@@ -41,6 +41,7 @@ import de.henni9000.workspace.DeviceFileRepository
 import de.henni9000.workspace.WorkspaceRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -839,5 +840,12 @@ class IdeViewModel(
 
     fun resetToolbarKeysToDefault() {
         updateSettings { it.copy(toolbarKeyIds = DEFAULT_TOOLBAR_KEYS.map { k -> k.id }) }
+    }
+
+    internal fun disposeForTest() {
+        autoSaveJob?.cancel()
+        lintJob?.cancel()
+        pygameSession.closeWindow()
+        viewModelScope.cancel()
     }
 }

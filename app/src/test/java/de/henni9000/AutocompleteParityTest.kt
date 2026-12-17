@@ -20,7 +20,7 @@ class AutocompleteParityTest {
         val bin = listOf("/usr/bin/python3", "/usr/local/bin/python3", "python3").firstOrNull { b ->
             runCatching { ProcessBuilder(b, "--version").start().waitFor() == 0 }.getOrDefault(false)
         } ?: return ""
-        val proc = ProcessBuilder(bin, "-c", script).redirectErrorStream(true).start()
+        val proc = ProcessBuilder(bin, "-W", "ignore", "-c", script).redirectErrorStream(true).start()
         val out = proc.inputStream.bufferedReader().readText().trim()
         require(proc.waitFor() == 0) { "python3 probe failed: $out" }
         return out

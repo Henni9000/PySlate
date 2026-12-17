@@ -1,6 +1,9 @@
 package de.henni9000.model
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -11,11 +14,37 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.io.File
 
 private val Context.ideDataStore by preferencesDataStore(name = "pyslate_preferences")
 private val Context.secureCredentialDataStore by preferencesDataStore(name = "pyslate_secure_credentials")
 
-class SettingsDataStore(private val context: Context) {
+class SettingsDataStore(
+    private val context: Context,
+    private val customDataStoreDir: File? = null
+) {
+
+    private val prefStore: DataStore<Preferences> by lazy {
+        if (customDataStoreDir != null) {
+            customDataStoreDir.mkdirs()
+            PreferenceDataStoreFactory.create(
+                produceFile = { File(customDataStoreDir, "pyslate_preferences.preferences_pb") }
+            )
+        } else {
+            context.ideDataStore
+        }
+    }
+
+    private val credStore: DataStore<Preferences> by lazy {
+        if (customDataStoreDir != null) {
+            customDataStoreDir.mkdirs()
+            PreferenceDataStoreFactory.create(
+                produceFile = { File(customDataStoreDir, "pyslate_secure_credentials.preferences_pb") }
+            )
+        } else {
+            context.secureCredentialDataStore
+        }
+    }
 
     private object Keys {
         val FONT_SIZE = intPreferencesKey("font_size_sp")
@@ -59,7 +88,7 @@ class SettingsDataStore(private val context: Context) {
         val ACTIVE_RUN_ENV = stringPreferencesKey("active_run_env")
     }
 
-    val settingsFlow: Flow<IdeSettings> = context.ideDataStore.data.map { prefs ->
+    val settingsFlow: Flow<IdeSettings> = prefStore.data.map { prefs ->
         val rawToolbar = prefs[Keys.TOOLBAR_KEYS]
         val toolbarIds = if (rawToolbar.isNullOrBlank()) {
             DEFAULT_TOOLBAR_KEYS.map { it.id }
@@ -104,8 +133,8 @@ class SettingsDataStore(private val context: Context) {
     }
 
     val gitTokenFlow: Flow<String> = combine(
-        context.secureCredentialDataStore.data,
-        context.ideDataStore.data
+        credStore.data,
+        prefStore.data
     ) { securePrefs, legacyPrefs ->
         val enc = securePrefs[Keys.GIT_TOKEN_ENCRYPTED]
         if (!enc.isNullOrBlank()) {
@@ -115,15 +144,15 @@ class SettingsDataStore(private val context: Context) {
             GitTokenCipher.decrypt(legacy)
         }
     }
-    val activeEnvIdFlow: Flow<String> = context.ideDataStore.data.map { it[Keys.ACTIVE_ENV] ?: "base-py313" }
-    val safTreeUriFlow: Flow<String?> = context.ideDataStore.data.map { it[Keys.SAF_TREE_URI] }
-    val runtimeBootstrappedFlow: Flow<Boolean> = context.ideDataStore.data.map { it[Keys.RUNTIME_BOOTSTRAPPED] ?: false }
-    val disabledExtensionsFlow: Flow<Set<String>> = context.ideDataStore.data.map { prefs ->
+    val activeEnvIdFlow: Flow<String> = prefStore.data.map { it[Keys.ACTIVE_ENV] ?: "base-py313" }
+    val safTreeUriFlow: Flow<String?> = prefStore.data.map { it[Keys.SAF_TREE_URI] }
+    val runtimeBootstrappedFlow: Flow<Boolean> = prefStore.data.map { it[Keys.RUNTIME_BOOTSTRAPPED] ?: false }
+    val disabledExtensionsFlow: Flow<Set<String>> = prefStore.data.map { prefs ->
         prefs[Keys.DISABLED_EXTENSIONS]?.split(",")?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
     }
 
     suspend fun saveSettings(settings: IdeSettings) {
-        context.ideDataStore.edit { prefs ->
+        prefStore.edit { prefs ->
             prefs[Keys.FONT_SIZE] = settings.fontSizeSp.coerceIn(10, 24)
             prefs[Keys.TAB_WIDTH] = settings.tabWidth.coerceIn(2, 8)
             prefs[Keys.LINE_HEIGHT_SCALE] = settings.lineHeightScale.coerceIn(1.0f, 2.0f)
@@ -162,7 +191,7 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun saveGitToken(token: String) {
         val clean = token.trim()
-        context.secureCredentialDataStore.edit { prefs ->
+        credStore.edit { prefs ->
             if (clean.isEmpty()) {
                 prefs.remove(Keys.GIT_TOKEN_ENCRYPTED)
             } else {
@@ -170,57 +199,57 @@ class SettingsDataStore(private val context: Context) {
             }
         }
         // Always wipe legacy plaintext key if present
-        context.ideDataStore.edit { prefs ->
+        prefStore.edit { prefs ->
             prefs.remove(Keys.GIT_TOKEN)
         }
     }
 
     suspend fun migrateLegacyGitTokenIfNeeded() {
-        val legacyPrefs = context.ideDataStore.data.first()
+        val legacyPrefs = prefStore.data.first()
         val legacyToken = legacyPrefs[Keys.GIT_TOKEN]
         if (!legacyToken.isNullOrBlank()) {
             val plaintext = GitTokenCipher.decrypt(legacyToken)
             if (plaintext.isNotBlank()) {
                 saveGitToken(plaintext)
             } else {
-                context.ideDataStore.edit { it.remove(Keys.GIT_TOKEN) }
+                prefStore.edit { it.remove(Keys.GIT_TOKEN) }
             }
         }
     }
 
     suspend fun saveActiveEnvId(envId: String) {
-        context.ideDataStore.edit { it[Keys.ACTIVE_ENV] = envId }
+        prefStore.edit { it[Keys.ACTIVE_ENV] = envId }
     }
 
     suspend fun saveSafTreeUri(uri: String?) {
-        context.ideDataStore.edit {
+        prefStore.edit {
             if (uri == null) it.remove(Keys.SAF_TREE_URI) else it[Keys.SAF_TREE_URI] = uri
         }
     }
 
     suspend fun markRuntimeBootstrapped() {
-        context.ideDataStore.edit { it[Keys.RUNTIME_BOOTSTRAPPED] = true }
+        prefStore.edit { it[Keys.RUNTIME_BOOTSTRAPPED] = true }
     }
 
     suspend fun saveDisabledExtensions(ids: Set<String>) {
-        context.ideDataStore.edit { it[Keys.DISABLED_EXTENSIONS] = ids.joinToString(",") }
+        prefStore.edit { it[Keys.DISABLED_EXTENSIONS] = ids.joinToString(",") }
     }
 
     suspend fun setActiveRunArgs(args: String) {
-        context.ideDataStore.edit { it[Keys.ACTIVE_RUN_ARGS] = args }
+        prefStore.edit { it[Keys.ACTIVE_RUN_ARGS] = args }
     }
 
     suspend fun setActiveRunEnv(env: String) {
-        context.ideDataStore.edit { it[Keys.ACTIVE_RUN_ENV] = env }
+        prefStore.edit { it[Keys.ACTIVE_RUN_ENV] = env }
     }
 
     internal suspend fun readRawEncryptedToken(): String? =
-        context.secureCredentialDataStore.data.first()[Keys.GIT_TOKEN_ENCRYPTED]
+        credStore.data.first()[Keys.GIT_TOKEN_ENCRYPTED]
 
     internal suspend fun readRawLegacyToken(): String? =
-        context.ideDataStore.data.first()[Keys.GIT_TOKEN]
+        prefStore.data.first()[Keys.GIT_TOKEN]
 
     internal suspend fun writeRawLegacyTokenForTest(token: String) {
-        context.ideDataStore.edit { it[Keys.GIT_TOKEN] = token }
+        prefStore.edit { it[Keys.GIT_TOKEN] = token }
     }
 }
