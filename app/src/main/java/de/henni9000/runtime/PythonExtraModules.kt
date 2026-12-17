@@ -76,27 +76,101 @@ object PythonExtraModules {
     }
 
     private fun createOperatorModule(interp: PythonInterpreter): PyModule {
+        fun isIntLike(v: Any?): Boolean = v is Long || v is Int || v is Boolean
+        fun asLong(v: Any?): Long = if (v is Boolean) (if (v) 1L else 0L) else PythonStdlib.toLong(v)
         return PyModule("operator", linkedMapOf(
-            "add" to PyBuiltin("add") { args, _ -> PythonStdlib.toDouble(args[0]) + PythonStdlib.toDouble(args[1]) },
-            "sub" to PyBuiltin("sub") { args, _ -> PythonStdlib.toDouble(args[0]) - PythonStdlib.toDouble(args[1]) },
-            "mul" to PyBuiltin("mul") { args, _ -> PythonStdlib.toDouble(args[0]) * PythonStdlib.toDouble(args[1]) },
-            "truediv" to PyBuiltin("truediv") { args, _ -> PythonStdlib.toDouble(args[0]) / PythonStdlib.toDouble(args[1]) },
-            "floordiv" to PyBuiltin("floordiv") { args, _ -> kotlin.math.floor(PythonStdlib.toDouble(args[0]) / PythonStdlib.toDouble(args[1])) },
-            "mod" to PyBuiltin("mod") { args, _ -> PythonStdlib.toDouble(args[0]) % PythonStdlib.toDouble(args[1]) },
-            "pow" to PyBuiltin("pow") { args, _ -> Math.pow(PythonStdlib.toDouble(args[0]), PythonStdlib.toDouble(args[1])) },
+            "add" to PyBuiltin("add") { args, _ ->
+                val a = args[0]; val b = args[1]
+                when {
+                    a is String && b is String -> a + b
+                    a is PyTuple && b is PyTuple -> PyTuple(a.items + b.items)
+                    a is List<*> && b is List<*> -> (a + b).toMutableList()
+                    a is PyBytes && b is PyBytes -> PyBytes(a.bytes + b.bytes)
+                    isIntLike(a) && isIntLike(b) -> asLong(a) + asLong(b)
+                    else -> PythonStdlib.toDouble(a) + PythonStdlib.toDouble(b)
+                }
+            },
+            "sub" to PyBuiltin("sub") { args, _ ->
+                val a = args[0]; val b = args[1]
+                if (isIntLike(a) && isIntLike(b)) asLong(a) - asLong(b)
+                else PythonStdlib.toDouble(a) - PythonStdlib.toDouble(b)
+            },
+            "mul" to PyBuiltin("mul") { args, _ ->
+                val a = args[0]; val b = args[1]
+                when {
+                    a is String && isIntLike(b) -> a.repeat(asLong(b).toInt().coerceAtLeast(0))
+                    isIntLike(a) && b is String -> b.repeat(asLong(a).toInt().coerceAtLeast(0))
+                    a is PyTuple && isIntLike(b) -> {
+                        val n = asLong(b).toInt().coerceAtLeast(0)
+                        PyTuple(List(n) { a.items }.flatten())
+                    }
+                    isIntLike(a) && b is PyTuple -> {
+                        val n = asLong(a).toInt().coerceAtLeast(0)
+                        PyTuple(List(n) { b.items }.flatten())
+                    }
+                    a is List<*> && isIntLike(b) -> {
+                        val n = asLong(b).toInt().coerceAtLeast(0)
+                        List(n) { a }.flatten().toMutableList()
+                    }
+                    isIntLike(a) && b is List<*> -> {
+                        val n = asLong(a).toInt().coerceAtLeast(0)
+                        List(n) { b }.flatten().toMutableList()
+                    }
+                    isIntLike(a) && isIntLike(b) -> asLong(a) * asLong(b)
+                    else -> PythonStdlib.toDouble(a) * PythonStdlib.toDouble(b)
+                }
+            },
+            "truediv" to PyBuiltin("truediv") { args, _ ->
+                val rhs = PythonStdlib.toDouble(args[1])
+                if (rhs == 0.0) throw PyInterpreterException("ZeroDivisionError: division by zero", 0, "ZeroDivisionError")
+                PythonStdlib.toDouble(args[0]) / rhs
+            },
+            "floordiv" to PyBuiltin("floordiv") { args, _ ->
+                val a = args[0]; val b = args[1]
+                if (isIntLike(a) && isIntLike(b)) {
+                    val d = asLong(b)
+                    if (d == 0L) throw PyInterpreterException("ZeroDivisionError: integer division or modulo by zero", 0, "ZeroDivisionError")
+                    Math.floorDiv(asLong(a), d)
+                } else {
+                    val d = PythonStdlib.toDouble(b)
+                    if (d == 0.0) throw PyInterpreterException("ZeroDivisionError: float floor division by zero", 0, "ZeroDivisionError")
+                    kotlin.math.floor(PythonStdlib.toDouble(a) / d)
+                }
+            },
+            "mod" to PyBuiltin("mod") { args, _ ->
+                val a = args[0]; val b = args[1]
+                if (a is String) PythonStdlib.printfFormat(a, b, 0)
+                else if (isIntLike(a) && isIntLike(b)) {
+                    val d = asLong(b)
+                    if (d == 0L) throw PyInterpreterException("ZeroDivisionError: integer modulo by zero", 0, "ZeroDivisionError")
+                    Math.floorMod(asLong(a), d)
+                } else {
+                    val l = PythonStdlib.toDouble(a)
+                    val r = PythonStdlib.toDouble(b)
+                    if (r == 0.0) throw PyInterpreterException("ZeroDivisionError: float modulo", 0, "ZeroDivisionError")
+                    l - kotlin.math.floor(l / r) * r
+                }
+            },
+            "pow" to PyBuiltin("pow") { args, _ ->
+                val a = args[0]; val b = args[1]
+                if (isIntLike(a) && isIntLike(b) && asLong(b) >= 0L) PythonStdlib.intPow(asLong(a), asLong(b))
+                else Math.pow(PythonStdlib.toDouble(a), PythonStdlib.toDouble(b))
+            },
             "eq" to PyBuiltin("eq") { args, _ -> PythonStdlib.pyEquals(args[0], args[1], interp) },
             "ne" to PyBuiltin("ne") { args, _ -> !PythonStdlib.pyEquals(args[0], args[1], interp) },
-            "lt" to PyBuiltin("lt") { args, _ -> PythonStdlib.compareValues(args[0], args[1]) < 0 },
-            "le" to PyBuiltin("le") { args, _ -> PythonStdlib.compareValues(args[0], args[1]) <= 0 },
-            "gt" to PyBuiltin("gt") { args, _ -> PythonStdlib.compareValues(args[0], args[1]) > 0 },
-            "ge" to PyBuiltin("ge") { args, _ -> PythonStdlib.compareValues(args[0], args[1]) >= 0 },
+            "lt" to PyBuiltin("lt") { args, _ -> PythonStdlib.compareRelation("<", args[0], args[1], interp) },
+            "le" to PyBuiltin("le") { args, _ -> PythonStdlib.compareRelation("<=", args[0], args[1], interp) },
+            "gt" to PyBuiltin("gt") { args, _ -> PythonStdlib.compareRelation(">", args[0], args[1], interp) },
+            "ge" to PyBuiltin("ge") { args, _ -> PythonStdlib.compareRelation(">=", args[0], args[1], interp) },
             "not_" to PyBuiltin("not_") { args, _ -> !PythonStdlib.isTruthy(args[0]) },
             "contains" to PyBuiltin("contains") { args, _ -> PythonStdlib.containsValue(args[0], args[1]) },
             "getitem" to PyBuiltin("getitem") { args, _ ->
                 val container = args[0]
                 val key = args[1]
                 when (container) {
-                    is List<*> -> container[PythonStdlib.toLong(key).toInt()]
+                    is PyTuple -> container.items[PythonStdlib.toLong(key).let { val i = it.toInt(); if (i < 0) container.items.size + i else i }]
+                    is List<*> -> container[PythonStdlib.toLong(key).let { val i = it.toInt(); if (i < 0) container.size + i else i }]
+                    is String -> container[PythonStdlib.toLong(key).let { val i = it.toInt(); if (i < 0) container.length + i else i }].toString()
                     is Map<*, *> -> container[key]
                     is PyInstance -> container.fields["_backing_map"]?.let { (it as? Map<*, *>)?.get(key) }
                         ?: container.fields["_backing_list"]?.let { (it as? List<*>)?.get(PythonStdlib.toLong(key).toInt()) }

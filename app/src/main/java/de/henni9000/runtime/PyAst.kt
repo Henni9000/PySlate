@@ -90,7 +90,7 @@ data class WhileStmt(
     val elseBody: List<PyAstStmt>
 ) : PyAstStmt
 
-data class WithItem(val contextExprTokens: List<PyToken>, val asName: String?)
+data class WithItem(val contextExprTokens: List<PyToken>, val target: PyTarget?)
 data class WithStmt(
     override val line: Int,
     val items: List<WithItem>,

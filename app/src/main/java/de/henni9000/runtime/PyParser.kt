@@ -19,7 +19,7 @@ object PyParser {
     )
 
     private val AUG_ASSIGN_OPS = setOf(
-        "//=", "**=", "<<=", ">>=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="
+        "//=", "**=", "<<=", ">>=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "@="
     )
 
     fun parse(source: String): List<PyAstStmt> {
@@ -203,7 +203,10 @@ object PyParser {
                         val items = splitTopLevelSymbol(spec, ",").filter { it.isNotEmpty() }.map { itemToks ->
                             val asIdx = findTopLevelIdent(itemToks, "as")
                             if (asIdx != -1 && asIdx + 1 < itemToks.size) {
-                                WithItem(itemToks.subList(0, asIdx), itemToks[asIdx + 1].text)
+                                WithItem(
+                                    itemToks.subList(0, asIdx),
+                                    parseTarget(itemToks.subList(asIdx + 1, itemToks.size), node.line)
+                                )
                             } else {
                                 WithItem(itemToks, null)
                             }

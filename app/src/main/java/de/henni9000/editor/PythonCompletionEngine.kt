@@ -33,7 +33,9 @@ data class ParsedSourceSymbols(
     val functions: List<CompletionMemberSpec>,
     val classes: Map<String, ParsedClassInfo>,
     val variableTypes: Map<String, String>, // varName -> typeOrModulePath
-    val variables: Set<String>
+    val variables: Set<String>,
+    val elementTypes: Map<String, String> = emptyMap(), // varName -> element/value type for containers
+    val functionReturnTypes: Map<String, String> = emptyMap() // fnName -> return type
 )
 
 object PythonCompletionEngine {
@@ -182,11 +184,10 @@ object PythonCompletionEngine {
                 }
         }
 
-        // Mode C: `<receiverChain>.<memberPrefix>` (works immediately after `.`!)
-        val memberMatch = Regex("""([a-zA-Z_][a-zA-Z0-9_.]*)\.([a-zA-Z0-9_]*)$""").find(beforeCursor)
-        if (memberMatch != null) {
-            val receiverChain = memberMatch.groupValues[1]
-            val memberPrefix = memberMatch.groupValues[2]
+        // Mode C: `<receiverExpr>.<memberPrefix>` (identifiers, literals, subscripts, and call chains)
+        val dotCtx = extractDotCompletionContext(beforeCursor)
+        if (dotCtx != null) {
+            val (receiverChain, memberPrefix) = dotCtx
             val lower = memberPrefix.lowercase()
             val resolved = resolveMemberChain(
                 receiverChain = receiverChain,
@@ -558,10 +559,60 @@ object PythonCompletionEngine {
             )
         }
 
-        // Variable assignments & type inference
+        // Variable assignments, control-flow bindings, & type inference
+        val functionReturnTypes = linkedMapOf<String, String>()
+        functions.forEach { fn ->
+            val ret = fn.signature.substringAfter("->", "").trim().substringBefore('[').trim()
+            if (ret.isNotEmpty()) {
+                functionReturnTypes[fn.name] = normalizeTypeName(ret, moduleAliases, importedSymbols)
+            }
+        }
+        val elementTypes = linkedMapOf<String, String>()
+
         val assignRegex = Regex("""^\s*([a-zA-Z_]\w*)(?:\s*:\s*([a-zA-Z0-9_.\[\]]+))?\s*=\s*(.+)$""")
         val annOnlyRegex = Regex("""^\s*([a-zA-Z_]\w*)\s*:\s*([a-zA-Z0-9_.\[\]]+)\s*$""")
+        val withAsRegex = Regex("""^\s*(?:async\s+)?with\s+(.+?)\s+as\s+([a-zA-Z_]\w*)\s*:""")
+        val forInRegex = Regex("""^\s*(?:async\s+)?for\s+([a-zA-Z_]\w*)\s+in\s+(.+?)\s*:""")
+        val exceptAsRegex = Regex("""^\s*except\s+(.+?)\s+as\s+([a-zA-Z_]\w*)\s*:""")
+
         for (line in lines) {
+            withAsRegex.find(line)?.let { wm ->
+                val expr = wm.groupValues[1].trim()
+                val vName = wm.groupValues[2]
+                variables.add(vName)
+                val (inferredType, inferredElem) = inferTypeAndElementFromExpr(
+                    expr = expr,
+                    moduleAliases = moduleAliases,
+                    importedSymbols = importedSymbols,
+                    varTypes = variableTypes,
+                    elemTypes = elementTypes,
+                    classes = classes,
+                    functionReturnTypes = functionReturnTypes
+                )
+                if (inferredType != null) variableTypes[vName] = inferredType
+                if (inferredElem != null) elementTypes[vName] = inferredElem
+            }
+            exceptAsRegex.find(line)?.let { em ->
+                val excExpr = em.groupValues[1].trim()
+                val vName = em.groupValues[2]
+                variables.add(vName)
+                variableTypes[vName] = if (excExpr in classes) excExpr else "BaseException"
+            }
+            forInRegex.find(line)?.let { fm ->
+                val vName = fm.groupValues[1]
+                val iterExpr = fm.groupValues[2].trim()
+                variables.add(vName)
+                val elemType = inferIterableElementType(
+                    iterExpr = iterExpr,
+                    moduleAliases = moduleAliases,
+                    importedSymbols = importedSymbols,
+                    varTypes = variableTypes,
+                    elemTypes = elementTypes,
+                    classes = classes,
+                    functionReturnTypes = functionReturnTypes
+                )
+                if (elemType != null) variableTypes[vName] = elemType
+            }
             val annMatch = annOnlyRegex.find(line)
             if (annMatch != null) {
                 val vName = annMatch.groupValues[1]
@@ -578,9 +629,17 @@ object PythonCompletionEngine {
                 if (annType.isNotEmpty()) {
                     variableTypes[vName] = normalizeTypeName(annType, moduleAliases, importedSymbols)
                 } else {
-                    inferTypeFromRhs(rhs, moduleAliases, importedSymbols, variableTypes, classes)?.let { inferred ->
-                        variableTypes[vName] = inferred
-                    }
+                    val (inferred, elem) = inferTypeAndElementFromExpr(
+                        expr = rhs,
+                        moduleAliases = moduleAliases,
+                        importedSymbols = importedSymbols,
+                        varTypes = variableTypes,
+                        elemTypes = elementTypes,
+                        classes = classes,
+                        functionReturnTypes = functionReturnTypes
+                    )
+                    if (inferred != null) variableTypes[vName] = inferred
+                    if (elem != null) elementTypes[vName] = elem
                 }
             }
         }
@@ -591,7 +650,9 @@ object PythonCompletionEngine {
             functions = functions,
             classes = classes,
             variableTypes = variableTypes,
-            variables = variables
+            variables = variables,
+            elementTypes = elementTypes,
+            functionReturnTypes = functionReturnTypes
         )
     }
 
@@ -603,73 +664,92 @@ object PythonCompletionEngine {
         workspaceDir: File?,
         sitePackagesDir: File?
     ): List<CompletionMemberSpec> {
-        // 1. `self` or `cls` inside an enclosing class
+        // 1. `self` or `cls` inside an enclosing class (including inherited members)
         if (receiverChain == "self" || receiverChain == "cls") {
             val enclosing = findEnclosingClassName(lines, cursorLine)
             val clsInfo = enclosing?.let { symbols.classes[it] } ?: return emptyList()
-            val out = mutableListOf<CompletionMemberSpec>()
-            clsInfo.fields.forEach { f ->
-                out.add(CompletionMemberSpec(f, "${clsInfo.name}.$f field", CompletionSuggestionKind.FIELD, "", ""))
-            }
-            out.addAll(clsInfo.methods.filter { it.name != "__init__" })
-            return out
+            return classToMemberSpecs(clsInfo, workspaceDir, sitePackagesDir, symbols.classes, "")
         }
 
         // 2. Direct module alias chain: `math`, `m`, `pygame.draw`, `os.path`, `utils`, `tinylib.mathx`
-        val firstPart = receiverChain.substringBefore('.')
-        val rest = receiverChain.substringAfter('.', "")
-        val resolvedAliasBase = symbols.moduleAliases[firstPart]
-        if (resolvedAliasBase != null) {
-            val fullModule = if (rest.isEmpty()) resolvedAliasBase else "$resolvedAliasBase.$rest"
-            val modMembers = resolveModuleMembers(fullModule, workspaceDir, sitePackagesDir)
-            if (modMembers.isNotEmpty()) return modMembers
-        }
-
-        // 3. Direct stdlib/module name even if user hasn't added import yet (`android.`, `math.`, `json.`)
-        val directModMembers = resolveModuleMembers(receiverChain, workspaceDir, sitePackagesDir)
-        if (directModMembers.isNotEmpty()) return directModMembers
-
-        // 4. Imported class/symbol (e.g. `from PIL import Image` -> `Image.new`, `from utils import Box` -> `Box.`)
-        val importedSym = symbols.importedSymbols[receiverChain]
-        if (importedSym != null) {
-            val qualified = "${importedSym.first}.${importedSym.second}"
-            val qMembers = resolveModuleMembers(qualified, workspaceDir, sitePackagesDir)
-            if (qMembers.isNotEmpty()) return qMembers
-            // Check if imported symbol is a class in an external workspace/site-packages module
-            resolveExternalClassInfo(importedSym.first, importedSym.second, workspaceDir, sitePackagesDir)?.let { res ->
-                return classToMemberSpecs(res.info, workspaceDir, sitePackagesDir, res.fileSymbols.classes, res.moduleContext)
+        if (Regex("""^[a-zA-Z_][a-zA-Z0-9_.]*$""").matches(receiverChain)) {
+            val firstPart = receiverChain.substringBefore('.')
+            val rest = receiverChain.substringAfter('.', "")
+            val resolvedAliasBase = symbols.moduleAliases[firstPart]
+            if (resolvedAliasBase != null) {
+                val fullModule = if (rest.isEmpty()) resolvedAliasBase else "$resolvedAliasBase.$rest"
+                val modMembers = resolveModuleMembers(fullModule, workspaceDir, sitePackagesDir)
+                if (modMembers.isNotEmpty()) return modMembers
             }
-        }
 
-        // 5. Class defined in current file (`User.`)
-        symbols.classes[receiverChain]?.let { return classToMemberSpecs(it, workspaceDir, sitePackagesDir, symbols.classes, "") }
+            // 3. Direct stdlib/module name (`android.`, `math.`, `json.`)
+            val directModMembers = resolveModuleMembers(receiverChain, workspaceDir, sitePackagesDir)
+            if (directModMembers.isNotEmpty()) return directModMembers
 
-        // 6. Variable with inferred type (`text.`, `items.`, `mapping.`, `conn.`, `u.`, `draw.`, `client.`)
-        val varType = symbols.variableTypes[receiverChain]
-        if (varType != null) {
-            PythonCompletionCatalog.TYPE_MEMBERS[varType]?.let { return it }
-            PythonCompletionCatalog.MODULE_MEMBERS[varType]?.let { return it }
-            symbols.classes[varType]?.let { return classToMemberSpecs(it, workspaceDir, sitePackagesDir, symbols.classes, "") }
-            // Check local function return annotation (`varType` may be a function name)
-            val localFnSig = symbols.functions.firstOrNull { it.name == varType }?.signature
-            val localRet = localFnSig?.substringAfter("->", "")?.trim()?.substringBefore('[')?.trim()
-            if (!localRet.isNullOrEmpty()) {
-                PythonCompletionCatalog.TYPE_MEMBERS[localRet]?.let { return it }
-                symbols.classes[localRet]?.let { return classToMemberSpecs(it, workspaceDir, sitePackagesDir, symbols.classes, "") }
-            }
-            if (varType.contains('.')) {
-                val modName = varType.substringBeforeLast('.')
-                val symName = varType.substringAfterLast('.')
-                resolveExternalClassInfo(modName, symName, workspaceDir, sitePackagesDir)?.let { res ->
-                    return classToMemberSpecs(res.info, workspaceDir, sitePackagesDir, res.fileSymbols.classes, res.moduleContext)
-                }
-                resolveExternalFunctionReturnClass(modName, symName, workspaceDir, sitePackagesDir)?.let { res ->
+            // 4. Imported class/symbol (e.g. `from PIL import Image` -> `Image.new`, `from utils import Box` -> `Box.`)
+            val importedSym = symbols.importedSymbols[receiverChain]
+            if (importedSym != null) {
+                val qualified = "${importedSym.first}.${importedSym.second}"
+                val qMembers = resolveModuleMembers(qualified, workspaceDir, sitePackagesDir)
+                if (qMembers.isNotEmpty()) return qMembers
+                resolveExternalClassInfo(importedSym.first, importedSym.second, workspaceDir, sitePackagesDir)?.let { res ->
                     return classToMemberSpecs(res.info, workspaceDir, sitePackagesDir, res.fileSymbols.classes, res.moduleContext)
                 }
             }
+
+            // 5. Class defined in current file (`User.`)
+            symbols.classes[receiverChain]?.let {
+                return classToMemberSpecs(it, workspaceDir, sitePackagesDir, symbols.classes, "")
+            }
+
+            // 6. Variable with inferred type (`text.`, `items.`, `mapping.`, `conn.`, `u.`, `draw.`, `client.`)
+            val varType = symbols.variableTypes[receiverChain]
+            if (varType != null) {
+                resolveTypeToMembers(varType, symbols, workspaceDir, sitePackagesDir)?.let { return it }
+            }
+        }
+
+        // 7. Arbitrary expression receiver: literals (`"hi".`, `[1].`, `(42).`), subscripts (`parts[0].`), calls (`s.strip().`, `d.get("k", "").`)
+        val (exprType, _) = inferTypeAndElementFromExpr(
+            expr = receiverChain,
+            moduleAliases = symbols.moduleAliases,
+            importedSymbols = symbols.importedSymbols,
+            varTypes = symbols.variableTypes,
+            elemTypes = symbols.elementTypes,
+            classes = symbols.classes,
+            functionReturnTypes = symbols.functionReturnTypes
+        )
+        if (exprType != null) {
+            resolveTypeToMembers(exprType, symbols, workspaceDir, sitePackagesDir)?.let { return it }
         }
 
         return emptyList()
+    }
+
+    private fun resolveTypeToMembers(
+        typeName: String,
+        symbols: ParsedSourceSymbols,
+        workspaceDir: File?,
+        sitePackagesDir: File?
+    ): List<CompletionMemberSpec>? {
+        PythonCompletionCatalog.TYPE_MEMBERS[typeName]?.let { return it }
+        PythonCompletionCatalog.MODULE_MEMBERS[typeName]?.let { return it }
+        symbols.classes[typeName]?.let { return classToMemberSpecs(it, workspaceDir, sitePackagesDir, symbols.classes, "") }
+        symbols.functionReturnTypes[typeName]?.let { ret ->
+            PythonCompletionCatalog.TYPE_MEMBERS[ret]?.let { return it }
+            symbols.classes[ret]?.let { return classToMemberSpecs(it, workspaceDir, sitePackagesDir, symbols.classes, "") }
+        }
+        if (typeName.contains('.')) {
+            val modName = typeName.substringBeforeLast('.')
+            val symName = typeName.substringAfterLast('.')
+            resolveExternalClassInfo(modName, symName, workspaceDir, sitePackagesDir)?.let { res ->
+                return classToMemberSpecs(res.info, workspaceDir, sitePackagesDir, res.fileSymbols.classes, res.moduleContext)
+            }
+            resolveExternalFunctionReturnClass(modName, symName, workspaceDir, sitePackagesDir)?.let { res ->
+                return classToMemberSpecs(res.info, workspaceDir, sitePackagesDir, res.fileSymbols.classes, res.moduleContext)
+            }
+        }
+        return null
     }
 
     private fun classToMemberSpecs(
@@ -925,55 +1005,530 @@ object PythonCompletionEngine {
         return out.toList()
     }
 
-    private fun inferTypeFromRhs(
-        rhs: String,
+    private fun extractDotCompletionContext(beforeCursor: String): Pair<String, String>? {
+        if (isInsideCommentOrUnclosedString(beforeCursor)) return null
+        var idx = beforeCursor.length - 1
+        while (idx >= 0 && (beforeCursor[idx].isLetterOrDigit() || beforeCursor[idx] == '_')) {
+            idx--
+        }
+        if (idx < 1 || beforeCursor[idx] != '.') return null
+        val memberPrefix = beforeCursor.substring(idx + 1)
+        var pos = idx - 1
+        if (pos < 0) return null
+
+        // Do not trigger dot completion on bare numeric literals like `3.` or `1.5`
+        if (beforeCursor[pos].isDigit()) {
+            var k = pos
+            while (k >= 0 && (beforeCursor[k].isDigit() || beforeCursor[k] == '_')) k--
+            if (k < 0 || (!beforeCursor[k].isLetter() && beforeCursor[k] != ')' && beforeCursor[k] != ']')) {
+                return null
+            }
+        }
+
+        while (pos >= 0) {
+            val ch = beforeCursor[pos]
+            when {
+                ch == ')' || ch == ']' || ch == '}' -> {
+                    val openCh = when (ch) {
+                        ')' -> '('
+                        ']' -> '['
+                        else -> '{'
+                    }
+                    val openPos = findMatchingOpenBackward(beforeCursor, pos, openCh, ch) ?: break
+                    pos = openPos - 1
+                }
+                ch == '"' || ch == '\'' -> {
+                    val quoteStart = findOpeningQuoteBackward(beforeCursor, pos, ch) ?: break
+                    pos = quoteStart - 1
+                    // Include string literal prefix (`b`, `r`, `f`, `u`, `rb`, `br`, `rf`, `fr`)
+                    while (pos >= 0 && beforeCursor[pos].lowercaseChar() in charArrayOf('b', 'r', 'f', 'u')) {
+                        val beforePref = pos - 1
+                        if (beforePref >= 0 && (beforeCursor[beforePref].isLetterOrDigit() || beforeCursor[beforePref] == '_')) {
+                            // If preceded by non-prefix identifier char, stop walking prefix if >2 chars
+                            if (pos < quoteStart - 2) break
+                        }
+                        pos--
+                    }
+                    break
+                }
+                ch.isLetterOrDigit() || ch == '_' -> {
+                    while (pos >= 0 && (beforeCursor[pos].isLetterOrDigit() || beforeCursor[pos] == '_')) {
+                        pos--
+                    }
+                    if (pos >= 0 && beforeCursor[pos] == '.') {
+                        pos--
+                    } else {
+                        break
+                    }
+                }
+                ch == '.' -> pos--
+                else -> break
+            }
+        }
+
+        val receiverExpr = beforeCursor.substring(pos + 1, idx).trim()
+        if (receiverExpr.isEmpty()) return null
+        return receiverExpr to memberPrefix
+    }
+
+    private fun isInsideCommentOrUnclosedString(text: String): Boolean {
+        var inQuote: Char? = null
+        var escaped = false
+        for (ch in text) {
+            if (inQuote != null) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == inQuote) {
+                    inQuote = null
+                }
+            } else {
+                if (ch == '#') return true
+                if (ch == '"' || ch == '\'') inQuote = ch
+            }
+        }
+        return inQuote != null
+    }
+
+    private fun findMatchingOpenBackward(text: String, closePos: Int, openCh: Char, closeCh: Char): Int? {
+        var depth = 0
+        var i = closePos
+        var inQuote: Char? = null
+        while (i >= 0) {
+            val ch = text[i]
+            if (inQuote != null) {
+                if (ch == inQuote && !isEscapedBack(text, i)) {
+                    inQuote = null
+                }
+            } else {
+                if (ch == '"' || ch == '\'') {
+                    inQuote = ch
+                } else if (ch == closeCh) {
+                    depth++
+                } else if (ch == openCh) {
+                    depth--
+                    if (depth == 0) return i
+                }
+            }
+            i--
+        }
+        return null
+    }
+
+    private fun findOpeningQuoteBackward(text: String, closePos: Int, quoteCh: Char): Int? {
+        var i = closePos - 1
+        while (i >= 0) {
+            if (text[i] == quoteCh && !isEscapedBack(text, i)) {
+                return i
+            }
+            i--
+        }
+        return null
+    }
+
+    private fun isEscapedBack(text: String, idx: Int): Boolean {
+        var slashes = 0
+        var k = idx - 1
+        while (k >= 0 && text[k] == '\\') {
+            slashes++
+            k--
+        }
+        return slashes % 2 == 1
+    }
+
+    private fun inferIterableElementType(
+        iterExpr: String,
         moduleAliases: Map<String, String>,
         importedSymbols: Map<String, Pair<String, String>>,
         varTypes: Map<String, String>,
-        classes: Map<String, ParsedClassInfo>
+        elemTypes: Map<String, String>,
+        classes: Map<String, ParsedClassInfo>,
+        functionReturnTypes: Map<String, String>
     ): String? {
-        val t = rhs.trim()
-        return when {
-            t.startsWith("\"") || t.startsWith("'") || t.startsWith("f\"") || t.startsWith("f'") || t.startsWith("r\"") || t.startsWith("r'") -> "str"
-            t.startsWith("[") -> "list"
-            t.startsWith("{") && (t == "{}" || t.contains(":")) -> "dict"
-            t.startsWith("{") -> "set"
-            t.startsWith("list(") -> "list"
-            t.startsWith("dict(") -> "dict"
-            t.startsWith("set(") -> "set"
-            t.startsWith("str(") -> "str"
-            t.startsWith("Counter(") || t.startsWith("collections.Counter(") -> "collections.Counter"
-            t.startsWith("deque(") || t.startsWith("collections.deque(") -> "collections.deque"
-            t.startsWith("StringIO(") || t.startsWith("io.StringIO(") -> "io.StringIO"
-            t.startsWith("Path(") || t.startsWith("pathlib.Path(") -> "pathlib.Path"
-            t.startsWith("sqlite3.connect(") -> "sqlite3.Connection"
-            t.startsWith("pygame.display.set_mode(") || t.startsWith("pygame.Surface(") -> "pygame.Surface"
-            t.startsWith("pygame.math.Vector2(") || t.startsWith("Vector2(") -> "pygame.math.Vector2"
-            Regex("""^(?:np|numpy)\.(?:array|asarray|zeros|ones|full|empty|arange|linspace|eye|reshape|transpose)\s*\(""").containsMatchIn(t) -> "numpy.ndarray"
-            t.startsWith("Image.new(") || t.startsWith("Image.open(") || t.startsWith("PIL.Image.new(") -> "PIL.Image.Image"
-            t.startsWith("ImageDraw.Draw(") || t.startsWith("PIL.ImageDraw.Draw(") -> "PIL.ImageDraw.ImageDraw"
-            t.startsWith("requests.get(") || t.startsWith("requests.post(") || t.startsWith("requests.put(") || t.startsWith("requests.delete(") -> "requests.Response"
-            t.startsWith("re.compile(") -> "re.Pattern"
-            t.startsWith("open(") -> "io.TextIOWrapper"
-            t.startsWith("datetime.now(") || t.startsWith("datetime.utcnow(") -> "datetime.datetime"
-            t.startsWith("json.loads(") -> "dict"
-            t.startsWith("json.dumps(") -> "str"
-            t.startsWith("os.listdir(") -> "list"
-            t.contains(".split(") -> "list"
-            t.endsWith(".json()") -> "dict"
-            t.endsWith(".cursor()") -> {
-                val base = t.removeSuffix(".cursor()").trim()
-                if (varTypes[base] == "sqlite3.Connection") "sqlite3.Cursor" else null
+        val t = iterExpr.trim()
+        elemTypes[t]?.let { return it }
+        if (t.startsWith("range(")) return "int"
+        val (containerType, elemType) = inferTypeAndElementFromExpr(
+            expr = t,
+            moduleAliases = moduleAliases,
+            importedSymbols = importedSymbols,
+            varTypes = varTypes,
+            elemTypes = elemTypes,
+            classes = classes,
+            functionReturnTypes = functionReturnTypes
+        )
+        if (elemType != null) return elemType
+        return when (containerType) {
+            "str", "io.TextIOWrapper" -> "str"
+            "bytes", "bytearray" -> "int"
+            else -> null
+        }
+    }
+
+    private fun inferTypeAndElementFromExpr(
+        expr: String,
+        moduleAliases: Map<String, String>,
+        importedSymbols: Map<String, Pair<String, String>>,
+        varTypes: Map<String, String>,
+        elemTypes: Map<String, String>,
+        classes: Map<String, ParsedClassInfo>,
+        functionReturnTypes: Map<String, String>
+    ): Pair<String?, String?> {
+        val t = expr.trim()
+        if (t.isEmpty()) return null to null
+
+        // Direct identifier lookup
+        if (Regex("""^[a-zA-Z_]\w*$""").matches(t)) {
+            if (t == "True" || t == "False") return "bool" to null
+            varTypes[t]?.let { vt -> return vt to elemTypes[t] }
+            return null to null
+        }
+
+        // Bytes literals: b"...", b'...', rb"...", br"..."
+        if (Regex("""^(?:rb|br|b)["']""").containsMatchIn(t.lowercase())) {
+            return "bytes" to null
+        }
+        // String literals: "...", '...', f"...", r"...", u"...", rf"...", fr"..."
+        if (Regex("""^(?:rf|fr|f|r|u)?["']""").containsMatchIn(t.lowercase())) {
+            return "str" to null
+        }
+
+        // Numeric literals
+        if (Regex("""^[+-]?(?:\d+(?:_\d+)*|0[xXbBoO][0-9a-fA-F_]+)$""").matches(t)) return "int" to null
+        if (Regex("""^[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?$""").matches(t)) return "float" to null
+        if (Regex("""^[+-]?(?:\d+(?:\.\d*)?|\.\d+)?[jJ]$""").matches(t)) return "complex" to null
+
+        // Parenthesized expr or tuple literal
+        if (t.startsWith("(") && t.endsWith(")") && findMatchingOpenBackward(t, t.length - 1, '(', ')') == 0) {
+            val inner = t.substring(1, t.length - 1).trim()
+            if (inner.isEmpty()) return "tuple" to null
+            val topParts = splitTopLevelArgs(inner)
+            if (topParts.size > 1 || inner.endsWith(",")) {
+                val elem = inferTypeAndElementFromExpr(topParts.first(), moduleAliases, importedSymbols, varTypes, elemTypes, classes, functionReturnTypes).first
+                return "tuple" to elem
             }
-            else -> {
-                val ctorCall = Regex("""^([a-zA-Z_][a-zA-Z0-9_.]*)\s*\(""").find(t)?.groupValues?.get(1)
-                if (ctorCall != null) {
-                    normalizeTypeName(ctorCall, moduleAliases, importedSymbols).takeIf {
-                        it in classes || it in PythonCompletionCatalog.TYPE_MEMBERS || it.contains('.')
+            return inferTypeAndElementFromExpr(inner, moduleAliases, importedSymbols, varTypes, elemTypes, classes, functionReturnTypes)
+        }
+
+        // List literal `[...]`
+        if (t.startsWith("[") && t.endsWith("]") && findMatchingOpenBackward(t, t.length - 1, '[', ']') == 0) {
+            val inner = t.substring(1, t.length - 1).trim()
+            val elem = if (inner.isNotEmpty()) {
+                val firstItem = splitTopLevelArgs(inner).firstOrNull().orEmpty()
+                inferTypeAndElementFromExpr(firstItem, moduleAliases, importedSymbols, varTypes, elemTypes, classes, functionReturnTypes).first
+            } else null
+            return "list" to elem
+        }
+
+        // Dict or Set literal `{...}`
+        if (t.startsWith("{") && t.endsWith("}") && findMatchingOpenBackward(t, t.length - 1, '{', '}') == 0) {
+            val inner = t.substring(1, t.length - 1).trim()
+            if (inner.isEmpty()) return "dict" to null
+            val firstEntry = splitTopLevelArgs(inner).firstOrNull().orEmpty()
+            val colonIdx = findTopLevelChar(firstEntry, ':')
+            return if (colonIdx >= 0) {
+                val valExpr = firstEntry.substring(colonIdx + 1).trim()
+                val valType = inferTypeAndElementFromExpr(valExpr, moduleAliases, importedSymbols, varTypes, elemTypes, classes, functionReturnTypes).first
+                "dict" to valType
+            } else {
+                val elem = inferTypeAndElementFromExpr(firstEntry, moduleAliases, importedSymbols, varTypes, elemTypes, classes, functionReturnTypes).first
+                "set" to elem
+            }
+        }
+
+        // Subscript expression `base[index]`
+        if (t.endsWith("]")) {
+            val openIdx = findMatchingOpenBackward(t, t.length - 1, '[', ']')
+            if (openIdx != null && openIdx > 0) {
+                val baseExpr = t.substring(0, openIdx).trim()
+                val indexExpr = t.substring(openIdx + 1, t.length - 1).trim()
+                val (baseType, baseElem) = inferTypeAndElementFromExpr(
+                    baseExpr, moduleAliases, importedSymbols, varTypes, elemTypes, classes, functionReturnTypes
+                )
+                val isSlice = findTopLevelChar(indexExpr, ':') >= 0
+                if (isSlice) return baseType to baseElem
+                if (baseElem != null) return baseElem to null
+                return when (baseType) {
+                    "str" -> "str" to null
+                    "bytes", "bytearray" -> "int" to null
+                    "numpy.ndarray" -> "numpy.ndarray" to null
+                    else -> null to null
+                }
+            }
+        }
+
+        // Known full-expression constructors / stdlib factories
+        when {
+            t.startsWith("list(") -> return "list" to null
+            t.startsWith("dict(") -> return "dict" to null
+            t.startsWith("set(") -> return "set" to null
+            t.startsWith("frozenset(") -> return "frozenset" to null
+            t.startsWith("tuple(") -> return "tuple" to null
+            t.startsWith("str(") -> return "str" to null
+            t.startsWith("bytes(") -> return "bytes" to null
+            t.startsWith("bytearray(") -> return "bytearray" to null
+            t.startsWith("int(") -> return "int" to null
+            t.startsWith("float(") -> return "float" to null
+            t.startsWith("complex(") -> return "complex" to null
+            t.startsWith("bool(") -> return "bool" to null
+            t.startsWith("range(") -> return "range" to "int"
+            t.startsWith("slice(") -> return "slice" to null
+            t.startsWith("Counter(") || t.startsWith("collections.Counter(") -> return "collections.Counter" to null
+            t.startsWith("deque(") || t.startsWith("collections.deque(") -> return "collections.deque" to null
+            t.startsWith("StringIO(") || t.startsWith("io.StringIO(") -> return "io.StringIO" to null
+            t.startsWith("Path(") || t.startsWith("pathlib.Path(") -> return "pathlib.Path" to null
+            t.startsWith("sqlite3.connect(") -> return "sqlite3.Connection" to null
+            t.startsWith("pygame.display.set_mode(") || t.startsWith("pygame.Surface(") -> return "pygame.Surface" to null
+            t.startsWith("pygame.math.Vector2(") || t.startsWith("Vector2(") -> return "pygame.math.Vector2" to null
+            Regex("""^(?:np|numpy)\.(?:array|asarray|zeros|ones|full|empty|arange|linspace|eye|reshape|transpose)\s*\(""").containsMatchIn(t) ->
+                return "numpy.ndarray" to null
+            t.startsWith("Image.new(") || t.startsWith("Image.open(") || t.startsWith("PIL.Image.new(") -> return "PIL.Image.Image" to null
+            t.startsWith("ImageDraw.Draw(") || t.startsWith("PIL.ImageDraw.Draw(") -> return "PIL.ImageDraw.ImageDraw" to null
+            t.startsWith("requests.get(") || t.startsWith("requests.post(") || t.startsWith("requests.put(") || t.startsWith("requests.delete(") -> return "requests.Response" to null
+            t.startsWith("re.compile(") -> return "re.Pattern" to null
+            t.startsWith("open(") -> return "io.TextIOWrapper" to null
+            t.startsWith("datetime.now(") || t.startsWith("datetime.utcnow(") -> return "datetime.datetime" to null
+            t.startsWith("json.loads(") -> return "dict" to null
+            t.startsWith("json.dumps(") -> return "str" to null
+            t.startsWith("os.listdir(") -> return "list" to "str"
+        }
+
+        // Method or function call `expr(args)`
+        if (t.endsWith(")")) {
+            val openIdx = findMatchingOpenBackward(t, t.length - 1, '(', ')')
+            if (openIdx != null && openIdx > 0) {
+                val callableExpr = t.substring(0, openIdx).trim()
+                val argsStr = t.substring(openIdx + 1, t.length - 1).trim()
+                val lastDot = findTopLevelDot(callableExpr)
+                if (lastDot > 0) {
+                    val recvExpr = callableExpr.substring(0, lastDot).trim()
+                    val methodName = callableExpr.substring(lastDot + 1).trim()
+                    val (recvType, recvElem) = inferTypeAndElementFromExpr(
+                        recvExpr, moduleAliases, importedSymbols, varTypes, elemTypes, classes, functionReturnTypes
+                    )
+                    if (recvType != null) {
+                        resolveMethodCallReturnType(
+                            recvType = recvType,
+                            recvElem = recvElem,
+                            methodName = methodName,
+                            argsStr = argsStr,
+                            moduleAliases = moduleAliases,
+                            importedSymbols = importedSymbols,
+                            varTypes = varTypes,
+                            elemTypes = elemTypes,
+                            classes = classes,
+                            functionReturnTypes = functionReturnTypes
+                        )?.let { return it }
                     }
+                    // Module-qualified constructor/factory like `sqlite3.connect(...)` or `mymod.Engine()`
+                    val normalizedQualified = normalizeTypeName(callableExpr, moduleAliases, importedSymbols)
+                    if (normalizedQualified in classes || normalizedQualified in PythonCompletionCatalog.TYPE_MEMBERS || normalizedQualified.contains('.')) {
+                        return normalizedQualified to null
+                    }
+                } else {
+                    functionReturnTypes[callableExpr]?.let { return it to null }
+                    if (callableExpr in classes) return callableExpr to null
+                    val normalized = normalizeTypeName(callableExpr, moduleAliases, importedSymbols)
+                    if (normalized in classes || normalized in PythonCompletionCatalog.TYPE_MEMBERS || normalized.contains('.')) {
+                        return normalized to null
+                    }
+                }
+            }
+        }
+
+        // Dotted attribute access without parens (`p.parent`, `resp.text`, `self.field`)
+        val attrDot = findTopLevelDot(t)
+        if (attrDot > 0) {
+            val recvExpr = t.substring(0, attrDot).trim()
+            val attrName = t.substring(attrDot + 1).trim()
+            val (recvType, _) = inferTypeAndElementFromExpr(
+                recvExpr, moduleAliases, importedSymbols, varTypes, elemTypes, classes, functionReturnTypes
+            )
+            when (recvType) {
+                "pathlib.Path" -> when (attrName) {
+                    "parent" -> return "pathlib.Path" to null
+                    "name", "stem", "suffix" -> return "str" to null
+                }
+                "requests.Response" -> when (attrName) {
+                    "text", "url" -> return "str" to null
+                    "content" -> return "bytes" to null
+                    "headers" -> return "dict" to "str"
+                    "status_code" -> return "int" to null
+                    "ok" -> return "bool" to null
+                }
+                "numpy.ndarray" -> if (attrName == "T") return "numpy.ndarray" to null
+            }
+        }
+
+        return null to null
+    }
+
+    private fun resolveMethodCallReturnType(
+        recvType: String,
+        recvElem: String?,
+        methodName: String,
+        argsStr: String,
+        moduleAliases: Map<String, String>,
+        importedSymbols: Map<String, Pair<String, String>>,
+        varTypes: Map<String, String>,
+        elemTypes: Map<String, String>,
+        classes: Map<String, ParsedClassInfo>,
+        functionReturnTypes: Map<String, String>
+    ): Pair<String?, String?>? {
+        return when (recvType) {
+            "str" -> when (methodName) {
+                "split", "rsplit", "splitlines" -> "list" to "str"
+                "partition", "rpartition" -> "tuple" to "str"
+                "encode" -> "bytes" to null
+                "strip", "lstrip", "rstrip", "lower", "upper", "title", "capitalize",
+                "casefold", "swapcase", "replace", "format", "format_map", "join",
+                "center", "ljust", "rjust", "zfill", "removeprefix", "removesuffix",
+                "translate", "expandtabs" -> "str" to null
+                "startswith", "endswith", "isalnum", "isalpha", "isascii", "isdecimal",
+                "isdigit", "isidentifier", "islower", "isnumeric", "isprintable",
+                "isspace", "istitle", "isupper" -> "bool" to null
+                "find", "rfind", "index", "rindex", "count" -> "int" to null
+                else -> null
+            }
+            "bytes", "bytearray" -> when (methodName) {
+                "decode", "hex" -> "str" to null
+                "split", "rsplit", "splitlines" -> "list" to recvType
+                "partition", "rpartition" -> "tuple" to recvType
+                "strip", "lstrip", "rstrip", "lower", "upper", "title", "capitalize",
+                "swapcase", "replace", "join", "center", "ljust", "rjust", "zfill",
+                "removeprefix", "removesuffix", "translate", "expandtabs", "copy", "fromhex" -> recvType to null
+                "startswith", "endswith", "isalnum", "isalpha", "isascii", "isdigit",
+                "islower", "isspace", "istitle", "isupper" -> "bool" to null
+                "find", "rfind", "index", "rindex", "count" -> "int" to null
+                else -> null
+            }
+            "dict" -> when (methodName) {
+                "get", "pop", "setdefault" -> {
+                    val args = splitTopLevelArgs(argsStr)
+                    if (args.size >= 2) {
+                        val defaultType = inferTypeAndElementFromExpr(
+                            args[1], moduleAliases, importedSymbols, varTypes, elemTypes, classes, functionReturnTypes
+                        )
+                        if (defaultType.first != null) defaultType else (recvElem to null)
+                    } else {
+                        recvElem to null
+                    }
+                }
+                "copy" -> "dict" to recvElem
+                else -> null
+            }
+            "list" -> when (methodName) {
+                "copy" -> "list" to recvElem
+                "pop" -> recvElem to null
+                "index", "count" -> "int" to null
+                else -> null
+            }
+            "set", "frozenset" -> when (methodName) {
+                "copy", "union", "intersection", "difference", "symmetric_difference" -> recvType to recvElem
+                else -> null
+            }
+            "sqlite3.Connection" -> if (methodName == "cursor") "sqlite3.Cursor" to null else null
+            "requests.Response" -> if (methodName == "json") "dict" to null else null
+            "PIL.Image.Image" -> if (methodName in setOf("resize", "crop", "rotate", "convert", "copy")) "PIL.Image.Image" to null else null
+            "pygame.Surface" -> if (methodName == "convert_alpha") "pygame.Surface" to null else null
+            "pygame.math.Vector2" -> if (methodName in setOf("clamp_magnitude", "normalize")) "pygame.math.Vector2" to null else null
+            else -> {
+                val clsMethod = classes[recvType]?.methods?.firstOrNull { it.name == methodName }
+                val ret = clsMethod?.signature?.substringAfter("->", "")?.trim()?.substringBefore('[')?.trim()
+                if (!ret.isNullOrEmpty()) {
+                    normalizeTypeName(ret, moduleAliases, importedSymbols) to null
                 } else null
             }
         }
+    }
+
+    private fun splitTopLevelArgs(text: String): List<String> {
+        val out = mutableListOf<String>()
+        if (text.isBlank()) return out
+        var paren = 0
+        var bracket = 0
+        var brace = 0
+        var inQuote: Char? = null
+        var escaped = false
+        var start = 0
+        for (i in text.indices) {
+            val ch = text[i]
+            if (inQuote != null) {
+                if (escaped) escaped = false
+                else if (ch == '\\') escaped = true
+                else if (ch == inQuote) inQuote = null
+                continue
+            }
+            when (ch) {
+                '"', '\'' -> inQuote = ch
+                '(' -> paren++
+                ')' -> if (paren > 0) paren--
+                '[' -> bracket++
+                ']' -> if (bracket > 0) bracket--
+                '{' -> brace++
+                '}' -> if (brace > 0) brace--
+                ',' -> if (paren == 0 && bracket == 0 && brace == 0) {
+                    out.add(text.substring(start, i).trim())
+                    start = i + 1
+                }
+            }
+        }
+        out.add(text.substring(start).trim())
+        return out.filter { it.isNotEmpty() }
+    }
+
+    private fun findTopLevelChar(text: String, target: Char): Int {
+        var paren = 0
+        var bracket = 0
+        var brace = 0
+        var inQuote: Char? = null
+        var escaped = false
+        for (i in text.indices) {
+            val ch = text[i]
+            if (inQuote != null) {
+                if (escaped) escaped = false
+                else if (ch == '\\') escaped = true
+                else if (ch == inQuote) inQuote = null
+                continue
+            }
+            when (ch) {
+                '"', '\'' -> inQuote = ch
+                '(' -> paren++
+                ')' -> if (paren > 0) paren--
+                '[' -> bracket++
+                ']' -> if (bracket > 0) bracket--
+                '{' -> brace++
+                '}' -> if (brace > 0) brace--
+                else -> if (ch == target && paren == 0 && bracket == 0 && brace == 0) return i
+            }
+        }
+        return -1
+    }
+
+    private fun findTopLevelDot(text: String): Int {
+        var paren = 0
+        var bracket = 0
+        var brace = 0
+        var inQuote: Char? = null
+        for (i in text.length - 1 downTo 0) {
+            val ch = text[i]
+            if (inQuote != null) {
+                if (ch == inQuote && !isEscapedBack(text, i)) inQuote = null
+                continue
+            }
+            when (ch) {
+                '"', '\'' -> inQuote = ch
+                ')' -> paren++
+                '(' -> if (paren > 0) paren--
+                ']' -> bracket++
+                '[' -> if (bracket > 0) bracket--
+                '}' -> brace++
+                '{' -> if (brace > 0) brace--
+                '.' -> if (paren == 0 && bracket == 0 && brace == 0) return i
+            }
+        }
+        return -1
     }
 
     private fun normalizeTypeName(

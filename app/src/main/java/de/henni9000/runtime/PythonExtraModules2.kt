@@ -560,13 +560,30 @@ object PythonExtraModules2 {
                 }
             ))
 
-            "keyword" -> PyModule("keyword", linkedMapOf(
-                "kwlist" to listOf("def", "class", "return", "if", "else", "elif", "for", "while", "import", "from", "as", "pass", "break", "continue", "in", "not", "and", "or", "is", "lambda", "yield", "with", "try", "except", "finally", "raise", "assert", "global", "nonlocal", "del", "async", "await", "match", "case"),
-                "iskeyword" to PyBuiltin("iskeyword") { args, _ ->
-                    val word = args.firstOrNull()?.toString() ?: ""
-                    word in setOf("def", "class", "return", "if", "else", "elif", "for", "while", "import", "from", "as", "pass", "break", "continue", "in", "not", "and", "or", "is", "lambda", "yield", "with", "try", "except", "finally", "raise", "assert", "global", "nonlocal", "del", "async", "await", "match", "case")
-                }
-            ))
+            "keyword" -> {
+                val kwList = listOf(
+                    "False", "None", "True", "and", "as", "assert", "async", "await",
+                    "break", "class", "continue", "def", "del", "elif", "else", "except",
+                    "finally", "for", "from", "global", "if", "import", "in", "is",
+                    "lambda", "nonlocal", "not", "or", "pass", "raise", "return",
+                    "try", "while", "with", "yield"
+                )
+                val kwSet = kwList.toSet()
+                val softList = listOf("_", "case", "match")
+                val softSet = softList.toSet()
+                PyModule("keyword", linkedMapOf(
+                    "kwlist" to kwList.toMutableList(),
+                    "softkwlist" to softList.toMutableList(),
+                    "iskeyword" to PyBuiltin("iskeyword") { args, _ ->
+                        val word = args.firstOrNull()?.toString() ?: ""
+                        word in kwSet
+                    },
+                    "issoftkeyword" to PyBuiltin("issoftkeyword") { args, _ ->
+                        val word = args.firstOrNull()?.toString() ?: ""
+                        word in softSet
+                    }
+                ))
+            }
 
             "linecache" -> PyModule("linecache", linkedMapOf(
                 "getline" to PyBuiltin("getline") { _, _ -> "" },
@@ -574,21 +591,63 @@ object PythonExtraModules2 {
                 "checkcache" to PyBuiltin("checkcache") { _, _ -> null }
             ))
 
-            "difflib" -> PyModule("difflib", linkedMapOf(
-                "get_close_matches" to PyBuiltin("get_close_matches") { args, _ ->
-                    val word = args.getOrNull(0)?.toString() ?: ""
-                    val possibilities = PythonStdlib.toIterable(args.getOrNull(1), 0).map { it.toString() }
-                    possibilities.filter { it.contains(word) || word.contains(it) }.take(3).toMutableList()
+            "difflib" -> {
+                fun sequenceRatio(a: String, b: String): Double {
+                    val total = a.length + b.length
+                    if (total == 0) return 1.0
+                    fun matchCount(aLo: Int, aHi: Int, bLo: Int, bHi: Int): Int {
+                        var bestI = aLo
+                        var bestJ = bLo
+                        var bestSize = 0
+                        var prevRow = IntArray(bHi - bLo + 1)
+                        for (i in aLo until aHi) {
+                            val curRow = IntArray(bHi - bLo + 1)
+                            for (j in bLo until bHi) {
+                                if (a[i] == b[j]) {
+                                    val k = prevRow[j - bLo] + 1
+                                    curRow[j - bLo + 1] = k
+                                    if (k > bestSize) {
+                                        bestSize = k
+                                        bestI = i - k + 1
+                                        bestJ = j - k + 1
+                                    }
+                                }
+                            }
+                            prevRow = curRow
+                        }
+                        if (bestSize == 0) return 0
+                        return bestSize +
+                            matchCount(aLo, bestI, bLo, bestJ) +
+                            matchCount(bestI + bestSize, aHi, bestJ + bestSize, bHi)
+                    }
+                    val m = matchCount(0, a.length, 0, b.length)
+                    return 2.0 * m / total.toDouble()
                 }
-            ))
+                PyModule("difflib", linkedMapOf(
+                    "get_close_matches" to PyBuiltin("get_close_matches") { args, kwargs ->
+                        val word = args.getOrNull(0)?.toString() ?: ""
+                        val possibilities = PythonStdlib.toIterable(args.getOrNull(1), 0).map { it.toString() }
+                        val n = (kwargs["n"] ?: args.getOrNull(2))?.let { PythonStdlib.toLong(it).toInt() } ?: 3
+                        val cutoff = (kwargs["cutoff"] ?: args.getOrNull(3))?.let { PythonStdlib.toDouble(it) } ?: 0.6
+                        possibilities
+                            .map { it to sequenceRatio(word, it) }
+                            .filter { it.second >= cutoff }
+                            .sortedByDescending { it.second }
+                            .take(n.coerceAtLeast(0))
+                            .map { it.first }
+                            .toMutableList<Any?>()
+                    }
+                ))
+            }
 
             "xml", "xml.etree", "xml.etree.elementtree" -> {
                 val elementCls = PyClass("Element", emptyList(), linkedMapOf())
-                fun makeElement(tag: String, text: String = "", attrib: Map<String, Any?> = emptyMap()): PyInstance {
+                fun makeElement(tag: String, text: String? = null, attrib: Map<String, Any?> = emptyMap()): PyInstance {
                     val children = mutableListOf<PyInstance>()
                     val attrMap = linkedMapOf<Any?, Any?>()
                     attrib.forEach { (k, v) -> attrMap[k] = v }
                     return PyInstance(elementCls, linkedMapOf(
+                        "_children" to children,
                         "tag" to tag,
                         "text" to text,
                         "attrib" to attrMap,
@@ -597,14 +656,110 @@ object PythonExtraModules2 {
                             null
                         },
                         "find" to PyBuiltin("find") { fArgs, _ ->
-                            val childTag = fArgs.firstOrNull()?.toString() ?: ""
-                            children.firstOrNull { it.fields["tag"] == childTag }
+                            val path = fArgs.firstOrNull()?.toString() ?: ""
+                            children.firstOrNull { it.fields["tag"] == path }
                         },
                         "findall" to PyBuiltin("findall") { fArgs, _ ->
-                            val childTag = fArgs.firstOrNull()?.toString() ?: ""
-                            children.filter { it.fields["tag"] == childTag }.toMutableList()
+                            val path = fArgs.firstOrNull()?.toString() ?: ""
+                            children.filter { it.fields["tag"] == path }.toMutableList()
                         }
                     ))
+                }
+                fun parseXmlElementTree(raw: String): PyInstance {
+                    var pos = 0
+                    val len = raw.length
+                    fun skipDecl() {
+                        while (pos < len) {
+                            while (pos < len && raw[pos].isWhitespace()) pos++
+                            if (raw.startsWith("<?", pos)) {
+                                val end = raw.indexOf("?>", pos + 2)
+                                pos = if (end == -1) len else end + 2
+                            } else if (raw.startsWith("<!--", pos)) {
+                                val end = raw.indexOf("-->", pos + 4)
+                                pos = if (end == -1) len else end + 3
+                            } else break
+                        }
+                    }
+                    fun parseNode(): PyInstance? {
+                        skipDecl()
+                        if (pos >= len || raw[pos] != '<') return null
+                        if (raw.startsWith("</", pos)) return null
+                        pos++ // skip '<'
+                        val nameStart = pos
+                        while (pos < len && !raw[pos].isWhitespace() && raw[pos] != '>' && raw[pos] != '/') pos++
+                        val tag = raw.substring(nameStart, pos)
+                        val attrs = linkedMapOf<String, Any?>()
+                        while (pos < len) {
+                            while (pos < len && raw[pos].isWhitespace()) pos++
+                            if (pos >= len || raw[pos] == '>' || raw.startsWith("/>", pos)) break
+                            val aStart = pos
+                            while (pos < len && raw[pos] != '=' && !raw[pos].isWhitespace() && raw[pos] != '>') pos++
+                            val attrName = raw.substring(aStart, pos).trim()
+                            while (pos < len && (raw[pos].isWhitespace() || raw[pos] == '=')) pos++
+                            val attrVal = if (pos < len && (raw[pos] == '"' || raw[pos] == '\'')) {
+                                val q = raw[pos++]
+                                val vStart = pos
+                                while (pos < len && raw[pos] != q) pos++
+                                val v = raw.substring(vStart, pos)
+                                if (pos < len) pos++
+                                v
+                            } else {
+                                val vStart = pos
+                                while (pos < len && !raw[pos].isWhitespace() && raw[pos] != '>' && raw[pos] != '/') pos++
+                                raw.substring(vStart, pos)
+                            }
+                            if (attrName.isNotEmpty()) attrs[attrName] = attrVal
+                        }
+                        if (raw.startsWith("/>", pos)) {
+                            pos += 2
+                            return makeElement(tag, null, attrs)
+                        }
+                        if (pos < len && raw[pos] == '>') pos++
+                        val elem = makeElement(tag, null, attrs)
+                        @Suppress("UNCHECKED_CAST")
+                        val childList = elem.fields["_children"] as MutableList<PyInstance>
+                        val textBuf = StringBuilder()
+                        while (pos < len) {
+                            if (raw.startsWith("</", pos)) {
+                                val closeEnd = raw.indexOf('>', pos)
+                                pos = if (closeEnd == -1) len else closeEnd + 1
+                                break
+                            } else if (raw[pos] == '<') {
+                                if (raw.startsWith("<!--", pos)) {
+                                    val cEnd = raw.indexOf("-->", pos + 4)
+                                    pos = if (cEnd == -1) len else cEnd + 3
+                                } else {
+                                    val child = parseNode()
+                                    if (child != null) childList.add(child) else pos++
+                                }
+                            } else {
+                                val tStart = pos
+                                while (pos < len && raw[pos] != '<') pos++
+                                if (childList.isEmpty()) textBuf.append(raw, tStart, pos)
+                            }
+                        }
+                        val t = textBuf.toString()
+                        elem.fields["text"] = if (t.isNotEmpty()) t else null
+                        return elem
+                    }
+                    return parseNode() ?: makeElement("root")
+                }
+                fun serializeXml(inst: PyInstance): String {
+                    val tag = inst.fields["tag"]?.toString() ?: "element"
+                    val attrib = inst.fields["attrib"] as? Map<*, *>
+                    val attrStr = if (attrib.isNullOrEmpty()) "" else attrib.entries.joinToString("") { (k, v) -> " $k=\"$v\"" }
+                    val text = inst.fields["text"]?.toString() ?: ""
+                    @Suppress("UNCHECKED_CAST")
+                    val children = inst.fields["_children"] as? List<PyInstance> ?: emptyList()
+                    return if (text.isEmpty() && children.isEmpty()) {
+                        "<$tag$attrStr />"
+                    } else {
+                        val inner = buildString {
+                            append(text)
+                            for (c in children) append(serializeXml(c))
+                        }
+                        "<$tag$attrStr>$inner</$tag>"
+                    }
                 }
                 elementCls.members["__call_override__"] = PyBuiltin("Element") { args, kwargs ->
                     makeElement(args.firstOrNull()?.toString() ?: "element", attrib = kwargs)
@@ -623,16 +778,13 @@ object PythonExtraModules2 {
                         child
                     },
                     "fromstring" to PyBuiltin("fromstring") { args, _ ->
-                        val xml = args.firstOrNull()?.toString() ?: ""
-                        val tag = Regex("<([a-zA-Z0-9_:-]+)").find(xml)?.groupValues?.get(1) ?: "root"
-                        val content = Regex(">([^<]*)<").find(xml)?.groupValues?.get(1) ?: ""
-                        makeElement(tag, text = content)
+                        parseXmlElementTree(args.firstOrNull()?.toString() ?: "")
                     },
-                    "tostring" to PyBuiltin("tostring") { args, _ ->
+                    "tostring" to PyBuiltin("tostring") { args, kwargs ->
                         val inst = args.firstOrNull() as? PyInstance
-                        val tag = inst?.fields?.get("tag")?.toString() ?: "element"
-                        val text = inst?.fields?.get("text")?.toString() ?: ""
-                        "<$tag>$text</$tag>"
+                        val xmlStr = if (inst != null) serializeXml(inst) else ""
+                        val enc = (kwargs["encoding"] ?: args.getOrNull(1))?.toString()
+                        if (enc == "unicode") xmlStr else PyBytes(xmlStr.toByteArray(Charsets.UTF_8))
                     }
                 ))
                 val etreeMod = PyModule("xml.etree", linkedMapOf("ElementTree" to etMod))

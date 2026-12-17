@@ -33,7 +33,7 @@ object PyLexer {
     private val THREE_CHAR_OPS = setOf("//=", "**=", "<<=", ">>=")
     private val TWO_CHAR_OPS = setOf(
         "==", "!=", "<=", ">=", "//", "**", "<<", ">>", "->", ":=",
-        "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="
+        "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "@="
     )
 
     fun splitLogicalLines(source: String): List<PyLogicalLine> {
@@ -210,7 +210,17 @@ object PyLexer {
                             'r' -> { sb.append('\r'); i += 2 }
                             't' -> { sb.append('\t'); i += 2 }
                             'v' -> { sb.append('\u000B'); i += 2 }
-                            '0' -> { sb.append('\u0000'); i += 2 }
+                            '0', '1', '2', '3', '4', '5', '6', '7' -> {
+                                var octEnd = i + 2
+                                var digits = 1
+                                while (digits < 3 && octEnd < input.length && input[octEnd] in '0'..'7') {
+                                    octEnd++
+                                    digits++
+                                }
+                                val octVal = input.substring(i + 1, octEnd).toInt(8)
+                                sb.append((octVal and 0xFF).toChar())
+                                i = octEnd
+                            }
                             '\\' -> { sb.append('\\'); i += 2 }
                             '\'' -> { sb.append('\''); i += 2 }
                             '"' -> { sb.append('"'); i += 2 }
@@ -280,6 +290,9 @@ object PyLexer {
                             i += if (hasSign) 2 else 1
                             while (i < input.length && (input[i].isDigit() || input[i] == '_')) i++
                         }
+                    }
+                    if (i < input.length && (input[i] == 'j' || input[i] == 'J')) {
+                        i++
                     }
                 }
                 out.add(PyToken(PyTokenType.NUMBER, input.substring(start, i), lineNumber, tokenCol))

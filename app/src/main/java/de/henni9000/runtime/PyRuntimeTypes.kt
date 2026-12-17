@@ -194,10 +194,179 @@ data class PyTuple(val items: List<Any?>) : List<Any?> by items
 
 data class PySet(val items: LinkedHashSet<Any?> = LinkedHashSet()) : MutableSet<Any?> by items
 
+data class PyFrozenSet(val items: LinkedHashSet<Any?> = LinkedHashSet()) : Set<Any?> by items {
+    override fun equals(other: Any?): Boolean = when (other) {
+        is PyFrozenSet -> items == other.items
+        is PySet -> items == other.items
+        else -> false
+    }
+    override fun hashCode(): Int = items.hashCode()
+}
+
 data class PyBytes(val bytes: ByteArray) {
-    override fun equals(other: Any?): Boolean = other is PyBytes && bytes.contentEquals(other.bytes)
+    override fun equals(other: Any?): Boolean = when (other) {
+        is PyBytes -> bytes.contentEquals(other.bytes)
+        is PyByteArray -> bytes.size == other.bytes.size && bytes.indices.all { bytes[it] == other.bytes[it] }
+        else -> false
+    }
     override fun hashCode(): Int = bytes.contentHashCode()
-    override fun toString(): String = "b'" + bytes.joinToString("") { "\\x%02x".format(it) } + "'"
+    override fun toString(): String = formatBytesRepr(bytes)
+
+    companion object {
+        fun formatBytesRepr(raw: ByteArray): String {
+            var hasSingle = false
+            var hasDouble = false
+            for (b in raw) {
+                val u = b.toInt() and 0xFF
+                if (u == '\''.code) hasSingle = true
+                else if (u == '"'.code) hasDouble = true
+            }
+            val quote = if (hasSingle && !hasDouble) '"' else '\''
+            val sb = StringBuilder(raw.size + 4)
+            sb.append('b').append(quote)
+            for (b in raw) {
+                val u = b.toInt() and 0xFF
+                when (u) {
+                    '\\'.code -> sb.append("\\\\")
+                    '\t'.code -> sb.append("\\t")
+                    '\n'.code -> sb.append("\\n")
+                    '\r'.code -> sb.append("\\r")
+                    quote.code -> sb.append('\\').append(quote)
+                    in 0x20..0x7E -> sb.append(u.toChar())
+                    else -> sb.append("\\x%02x".format(u))
+                }
+            }
+            sb.append(quote)
+            return sb.toString()
+        }
+    }
+}
+
+class PyByteArray(val bytes: MutableList<Byte> = mutableListOf()) : Iterable<Long> {
+    constructor(raw: ByteArray) : this(raw.toMutableList())
+
+    fun toByteArray(): ByteArray = bytes.toByteArray()
+
+    override fun iterator(): Iterator<Long> = object : Iterator<Long> {
+        var idx = 0
+        override fun hasNext(): Boolean = idx < bytes.size
+        override fun next(): Long = (bytes[idx++].toInt() and 0xFF).toLong()
+    }
+
+    override fun equals(other: Any?): Boolean = when (other) {
+        is PyByteArray -> bytes == other.bytes
+        is PyBytes -> bytes.size == other.bytes.size && bytes.indices.all { bytes[it] == other.bytes[it] }
+        else -> false
+    }
+    override fun hashCode(): Int = bytes.hashCode()
+    override fun toString(): String = "bytearray(${PyBytes.formatBytesRepr(toByteArray())})"
+}
+
+data class PyComplex(val real: Double, val imag: Double) {
+    override fun toString(): String {
+        fun fmtPart(v: Double): String {
+            if (v.isNaN()) return "nan"
+            if (v.isInfinite()) return if (v < 0) "-inf" else "inf"
+            val l = v.toLong()
+            return if (v == l.toDouble() && kotlin.math.abs(v) < 1e16) {
+                if (v == 0.0 && (1.0 / v) < 0) "-0" else l.toString()
+            } else v.toString()
+        }
+        return if (real == 0.0 && (1.0 / real) > 0) {
+            "${fmtPart(imag)}j"
+        } else {
+            val sign = if (imag < 0 || (imag == 0.0 && (1.0 / imag) < 0)) "" else "+"
+            "(${fmtPart(real)}$sign${fmtPart(imag)}j)"
+        }
+    }
+}
+
+class PyRange(val start: Long, val stop: Long, val step: Long) : Iterable<Any?> {
+    val sizeLong: Long = when {
+        step > 0L && start < stop -> (stop - start - 1L) / step + 1L
+        step < 0L && start > stop -> (start - stop - 1L) / (-step) + 1L
+        else -> 0L
+    }
+
+    val isEmptyRange: Boolean get() = sizeLong == 0L
+
+    fun getAt(rawIndex: Long, line: Int = 0): Long {
+        val len = sizeLong
+        val idx = if (rawIndex < 0L) len + rawIndex else rawIndex
+        if (idx < 0L || idx >= len) {
+            throw PyInterpreterException("IndexError: range object index out of range", line, "IndexError")
+        }
+        return start + idx * step
+    }
+
+    fun containsInt(v: Long): Boolean {
+        if (isEmptyRange) return false
+        return if (step > 0L) {
+            v in start until stop && (v - start) % step == 0L
+        } else {
+            v in (stop + 1L)..start && (start - v) % (-step) == 0L
+        }
+    }
+
+    fun indexOfInt(v: Long, line: Int = 0): Long {
+        if (!containsInt(v)) {
+            throw PyInterpreterException("ValueError: $v is not in range", line, "ValueError")
+        }
+        return (v - start) / step
+    }
+
+    fun sliceRange(startVal: Any?, stopVal: Any?, stepVal: Any?, line: Int = 0): PyRange {
+        val len = sizeLong
+        val sStep = (stepVal as? Number)?.toLong() ?: 1L
+        if (sStep == 0L) throw PyInterpreterException("ValueError: slice step cannot be zero", line, "ValueError")
+        val sIdx: Long
+        val eIdx: Long
+        if (sStep > 0L) {
+            val rawS = (startVal as? Number)?.toLong()?.let { if (it < 0L) (len + it).coerceAtLeast(0L) else it } ?: 0L
+            val rawE = (stopVal as? Number)?.toLong()?.let { if (it < 0L) (len + it).coerceAtLeast(0L) else it } ?: len
+            sIdx = rawS.coerceIn(0L, len)
+            eIdx = rawE.coerceIn(0L, len)
+        } else {
+            val rawS = (startVal as? Number)?.toLong()?.let { if (it < 0L) (len + it).coerceAtLeast(-1L) else it.coerceAtMost(len - 1L) } ?: (len - 1L)
+            val rawE = (stopVal as? Number)?.toLong()?.let { if (it < 0L) (len + it).coerceAtLeast(-1L) else it } ?: -1L
+            sIdx = rawS.coerceAtMost(len - 1L)
+            eIdx = rawE.coerceAtLeast(-1L)
+        }
+        val newStart = start + sIdx * step
+        val newStop = start + eIdx * step
+        val newStep = step * sStep
+        return PyRange(newStart, newStop, newStep)
+    }
+
+    override fun iterator(): Iterator<Any?> = object : Iterator<Any?> {
+        var i = 0L
+        override fun hasNext(): Boolean = i < sizeLong
+        override fun next(): Long {
+            val value = start + i * step
+            i++
+            return value
+        }
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PyRange) return false
+        if (sizeLong != other.sizeLong) return false
+        if (sizeLong == 0L) return true
+        if (start != other.start) return false
+        if (sizeLong == 1L) return true
+        return step == other.step
+    }
+
+    override fun hashCode(): Int {
+        if (sizeLong == 0L) return 0
+        var h = sizeLong.hashCode()
+        h = 31 * h + start.hashCode()
+        if (sizeLong > 1L) h = 31 * h + step.hashCode()
+        return h
+    }
+
+    override fun toString(): String = if (step == 1L) "range($start, $stop)" else "range($start, $stop, $step)"
 }
 
 data class PySlice(val start: Any?, val stop: Any?, val step: Any?)
@@ -206,31 +375,32 @@ object PyEllipsis {
     override fun toString(): String = "..."
 }
 
-class PyGenerator(private val items: List<Any?>) : Iterable<Any?> {
-    private var cursor = 0
+class PyGenerator(private val sourceIter: Iterator<Any?>) : Iterable<Any?> {
+    constructor(items: List<Any?>) : this(items.iterator())
 
-    fun hasNext(): Boolean = cursor < items.size
+    fun hasNext(): Boolean = sourceIter.hasNext()
 
     fun nextOrNull(): Pair<Boolean, Any?> {
-        return if (cursor < items.size) {
-            true to items[cursor++]
+        return if (sourceIter.hasNext()) {
+            true to sourceIter.next()
         } else {
             false to null
         }
     }
 
     fun remainingToList(): MutableList<Any?> {
-        val rest = if (cursor < items.size) items.subList(cursor, items.size).toMutableList() else mutableListOf()
-        cursor = items.size
+        val rest = mutableListOf<Any?>()
+        while (sourceIter.hasNext()) {
+            rest.add(sourceIter.next())
+        }
         return rest
     }
 
     override fun iterator(): Iterator<Any?> = object : Iterator<Any?> {
-        override fun hasNext(): Boolean = this@PyGenerator.hasNext()
+        override fun hasNext(): Boolean = sourceIter.hasNext()
         override fun next(): Any? {
-            val (ok, v) = nextOrNull()
-            if (!ok) throw NoSuchElementException("StopIteration")
-            return v
+            if (!sourceIter.hasNext()) throw NoSuchElementException("StopIteration")
+            return sourceIter.next()
         }
     }
 
@@ -274,7 +444,8 @@ data class PyClass(
     val name: String,
     val bases: List<PyClass>,
     val members: MutableMap<String, Any?>,
-    val doc: String? = null
+    val doc: String? = null,
+    val builtinBases: List<String> = emptyList()
 ) {
     override fun equals(other: Any?): Boolean = this === other
     override fun hashCode(): Int = System.identityHashCode(this)
@@ -329,7 +500,8 @@ class PyLazyProperty(
 
 data class PyExceptionValue(
     val typeName: String,
-    val message: String
+    val message: String,
+    val pyClass: PyClass? = null
 )
 
 data class PyModule(
@@ -380,5 +552,6 @@ class PyFile(val file: File, val mode: String) {
 class PyInterpreterException(
     val rawMessage: String,
     val line: Int,
-    val errorType: String = "RuntimeError"
+    val errorType: String = "RuntimeError",
+    val errorClass: PyClass? = null
 ) : RuntimeException(if (line > 0) "Line $line: $rawMessage" else rawMessage)

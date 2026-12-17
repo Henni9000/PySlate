@@ -28,11 +28,13 @@ import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.cosh
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sinh
 import kotlin.math.sqrt
 
 /**
@@ -115,6 +117,8 @@ object PythonExtendedStdlib {
                     }
                 }
             }
+            fun buildCounterFromMap(sourceMap: Map<Any?, Any?>): PyInstance = makeCounter(sourceMap)
+            val backingMapField = map
             return PyInstance(
                 counterCls,
                 linkedMapOf(
@@ -126,6 +130,57 @@ object PythonExtendedStdlib {
                     },
                     "__len__" to PyBuiltin("__len__") { _, _ -> map.size.toLong() },
                     "__str__" to PyBuiltin("__str__") { _, _ -> "Counter(${PythonStdlib.formatPyStr(map)})" },
+                    "__add__" to PyBuiltin("__add__") { args, _ ->
+                        val other = (args.firstOrNull() as? PyInstance)?.fields?.get("_backing_map") as? Map<*, *>
+                            ?: (args.firstOrNull() as? Map<*, *>)
+                            ?: emptyMap<Any?, Any?>()
+                        val res = linkedMapOf<Any?, Any?>()
+                        val keys = (map.keys + other.keys).distinct()
+                        for (k in keys) {
+                            val total = ((map[k] as? Number)?.toLong() ?: 0L) + ((other[k] as? Number)?.toLong() ?: 0L)
+                            if (total > 0L) res[k] = total
+                        }
+                        buildCounterFromMap(res)
+                    },
+                    "__sub__" to PyBuiltin("__sub__") { args, _ ->
+                        val other = (args.firstOrNull() as? PyInstance)?.fields?.get("_backing_map") as? Map<*, *>
+                            ?: (args.firstOrNull() as? Map<*, *>)
+                            ?: emptyMap<Any?, Any?>()
+                        val res = linkedMapOf<Any?, Any?>()
+                        val keys = (map.keys + other.keys).distinct()
+                        for (k in keys) {
+                            val total = ((map[k] as? Number)?.toLong() ?: 0L) - ((other[k] as? Number)?.toLong() ?: 0L)
+                            if (total > 0L) res[k] = total
+                        }
+                        buildCounterFromMap(res)
+                    },
+                    "__and__" to PyBuiltin("__and__") { args, _ ->
+                        val other = (args.firstOrNull() as? PyInstance)?.fields?.get("_backing_map") as? Map<*, *>
+                            ?: (args.firstOrNull() as? Map<*, *>)
+                            ?: emptyMap<Any?, Any?>()
+                        val res = linkedMapOf<Any?, Any?>()
+                        for (k in map.keys) {
+                            val a = (map[k] as? Number)?.toLong() ?: 0L
+                            val b = (other[k] as? Number)?.toLong() ?: 0L
+                            val m = minOf(a, b)
+                            if (m > 0L) res[k] = m
+                        }
+                        buildCounterFromMap(res)
+                    },
+                    "__or__" to PyBuiltin("__or__") { args, _ ->
+                        val other = (args.firstOrNull() as? PyInstance)?.fields?.get("_backing_map") as? Map<*, *>
+                            ?: (args.firstOrNull() as? Map<*, *>)
+                            ?: emptyMap<Any?, Any?>()
+                        val res = linkedMapOf<Any?, Any?>()
+                        val keys = (map.keys + other.keys).distinct()
+                        for (k in keys) {
+                            val a = (map[k] as? Number)?.toLong() ?: 0L
+                            val b = (other[k] as? Number)?.toLong() ?: 0L
+                            val m = maxOf(a, b)
+                            if (m > 0L) res[k] = m
+                        }
+                        buildCounterFromMap(res)
+                    },
                     "most_common" to PyBuiltin("most_common") { args, _ ->
                         val n = args.firstOrNull()?.let { PythonStdlib.toLong(it).toInt() }
                         val sorted = map.entries
@@ -141,10 +196,28 @@ object PythonExtendedStdlib {
                         }
                         out
                     },
+                    "total" to PyBuiltin("total") { _, _ ->
+                        map.values.sumOf { PythonStdlib.toLong(it) }
+                    },
+                    "subtract" to PyBuiltin("subtract") { args, _ ->
+                        val src = args.firstOrNull()
+                        val otherMap = (src as? PyInstance)?.fields?.get("_backing_map") as? Map<*, *> ?: (src as? Map<*, *>)
+                        if (otherMap != null) {
+                            otherMap.forEach { (k, v) ->
+                                map[k] = ((map[k] as? Number)?.toLong() ?: 0L) - PythonStdlib.toLong(v)
+                            }
+                        } else if (src != null) {
+                            for (item in PythonStdlib.toIterable(src, 0)) {
+                                map[item] = ((map[item] as? Number)?.toLong() ?: 0L) - 1L
+                            }
+                        }
+                        null
+                    },
                     "update" to PyBuiltin("update") { args, _ ->
                         val src = args.firstOrNull()
-                        if (src is Map<*, *>) {
-                            src.forEach { (k, v) ->
+                        val otherMap = (src as? PyInstance)?.fields?.get("_backing_map") as? Map<*, *> ?: (src as? Map<*, *>)
+                        if (otherMap != null) {
+                            otherMap.forEach { (k, v) ->
                                 map[k] = ((map[k] as? Number)?.toLong() ?: 0L) + PythonStdlib.toLong(v)
                             }
                         } else if (src != null) {
@@ -154,15 +227,15 @@ object PythonExtendedStdlib {
                         }
                         null
                     },
-                    "keys" to PyBuiltin("keys") { _, _ -> map.keys.toMutableList() },
-                    "values" to PyBuiltin("values") { _, _ -> map.values.toMutableList() },
-                    "items" to PyBuiltin("items") { _, _ -> map.entries.map { PyTuple(listOf(it.key, it.value)) }.toMutableList() },
+                    "keys" to PyBuiltin("keys") { _, _ -> backingMapField.keys.toMutableList() },
+                    "values" to PyBuiltin("values") { _, _ -> backingMapField.values.toMutableList() },
+                    "items" to PyBuiltin("items") { _, _ -> backingMapField.entries.map { PyTuple(listOf(it.key, it.value)) }.toMutableList() },
                     "get" to PyBuiltin("get") { args, _ ->
                         val k = args.firstOrNull()
-                        if (map.containsKey(k)) map[k] else args.getOrNull(1)
+                        if (backingMapField.containsKey(k)) backingMapField[k] else args.getOrNull(1)
                     },
-                    "clear" to PyBuiltin("clear") { _, _ -> map.clear(); null },
-                    "copy" to PyBuiltin("copy") { _, _ -> makeCounter(map) }
+                    "clear" to PyBuiltin("clear") { _, _ -> backingMapField.clear(); null },
+                    "copy" to PyBuiltin("copy") { _, _ -> makeCounter(backingMapField) }
                 )
             )
         }
@@ -229,9 +302,44 @@ object PythonExtendedStdlib {
                         }
                         null
                     },
+                    "maxlen" to maxlen?.toLong(),
                     "clear" to PyBuiltin("clear") { _, _ -> list.clear(); null },
                     "reverse" to PyBuiltin("reverse") { _, _ -> list.reverse(); null },
-                    "count" to PyBuiltin("count") { args, _ -> list.count { it == args.firstOrNull() }.toLong() },
+                    "count" to PyBuiltin("count") { args, _ -> list.count { PythonStdlib.pyEquals(it, args.firstOrNull(), interp) }.toLong() },
+                    "index" to PyBuiltin("index") { args, _ ->
+                        val needle = args.firstOrNull()
+                        val start = args.getOrNull(1)?.let { s ->
+                            val v = PythonStdlib.toLong(s).toInt()
+                            if (v < 0) (list.size + v).coerceAtLeast(0) else v.coerceAtMost(list.size)
+                        } ?: 0
+                        val stop = args.getOrNull(2)?.let { e ->
+                            val v = PythonStdlib.toLong(e).toInt()
+                            if (v < 0) (list.size + v).coerceAtLeast(0) else v.coerceAtMost(list.size)
+                        } ?: list.size
+                        var found = -1
+                        for (i in start until stop) {
+                            if (PythonStdlib.pyEquals(list[i], needle, interp)) { found = i; break }
+                        }
+                        if (found == -1) throw PyInterpreterException("ValueError: ${PythonStdlib.formatPyRepr(needle)} is not in deque", 0, "ValueError")
+                        found.toLong()
+                    },
+                    "remove" to PyBuiltin("remove") { args, _ ->
+                        val needle = args.firstOrNull()
+                        val idx = list.indexOfFirst { PythonStdlib.pyEquals(it, needle, interp) }
+                        if (idx == -1) throw PyInterpreterException("ValueError: deque.remove(x): x not in deque", 0, "ValueError")
+                        list.removeAt(idx)
+                        null
+                    },
+                    "insert" to PyBuiltin("insert") { args, _ ->
+                        if (maxlen != null && list.size >= maxlen) {
+                            throw PyInterpreterException("IndexError: deque already at its maximum size", 0, "IndexError")
+                        }
+                        var idx = PythonStdlib.toLong(args.getOrNull(0)).toInt()
+                        if (idx < 0) idx += list.size
+                        idx = idx.coerceIn(0, list.size)
+                        list.add(idx, args.getOrNull(1))
+                        null
+                    },
                     "copy" to PyBuiltin("copy") { _, _ -> makeDeque(list, maxlen) },
                     "__len__" to PyBuiltin("__len__") { _, _ -> list.size.toLong() },
                     "__getitem__" to PyBuiltin("__getitem__") { args, _ ->
@@ -353,39 +461,128 @@ object PythonExtendedStdlib {
     private fun createItertoolsModule(interp: PythonInterpreter): PyModule {
         return PyModule("itertools", linkedMapOf(
             "chain" to PyBuiltin("chain") { args, _ ->
-                val out = mutableListOf<Any?>()
-                args.forEach { out.addAll(PythonStdlib.toIterable(it, 0)) }
-                out
+                val iterators = args.map { PythonStdlib.toIterable(it, 0, interp).iterator() }.iterator()
+                PyGenerator(object : Iterator<Any?> {
+                    var current: Iterator<Any?>? = null
+                    private fun advance(): Boolean {
+                        while (current == null || !current!!.hasNext()) {
+                            if (!iterators.hasNext()) return false
+                            current = iterators.next()
+                        }
+                        return true
+                    }
+                    override fun hasNext(): Boolean = advance()
+                    override fun next(): Any? {
+                        if (!advance()) throw NoSuchElementException("StopIteration")
+                        return current!!.next()
+                    }
+                })
             },
             "repeat" to PyBuiltin("repeat") { args, _ ->
                 val v = args.firstOrNull()
-                val times = args.getOrNull(1)?.let { PythonStdlib.toLong(it).toInt().coerceIn(0, 10_000) } ?: 1
-                MutableList(times) { v }
+                val times = args.getOrNull(1)?.let { PythonStdlib.toLong(it) }
+                PyGenerator(object : Iterator<Any?> {
+                    var remaining = times
+                    override fun hasNext(): Boolean = remaining == null || remaining!! > 0L
+                    override fun next(): Any? {
+                        if (!hasNext()) throw NoSuchElementException("StopIteration")
+                        remaining = remaining?.minus(1L)
+                        return v
+                    }
+                })
             },
             "islice" to PyBuiltin("islice") { args, _ ->
-                val list = PythonStdlib.toIterable(args[0], 0).toList()
-                val start = if (args.size >= 3) PythonStdlib.toLong(args[1]).toInt() else 0
-                val stop = if (args.size == 2) PythonStdlib.toLong(args[1]).toInt() else PythonStdlib.toLong(args[2]).toInt()
-                val step = args.getOrNull(3)?.let { PythonStdlib.toLong(it).toInt().coerceAtLeast(1) } ?: 1
-                val out = mutableListOf<Any?>()
-                var idx = start.coerceIn(0, list.size)
-                val end = stop.coerceIn(0, list.size)
-                while (idx < end) {
-                    out.add(list[idx])
-                    idx += step
+                val iter = PythonStdlib.toIterable(args[0], 0, interp).iterator()
+                val start: Long
+                val stop: Long?
+                val step: Long
+                when (args.size) {
+                    2 -> { start = 0L; stop = args[1]?.let { PythonStdlib.toLong(it) }; step = 1L }
+                    3 -> { start = args[1]?.let { PythonStdlib.toLong(it) } ?: 0L; stop = args[2]?.let { PythonStdlib.toLong(it) }; step = 1L }
+                    else -> {
+                        start = args.getOrNull(1)?.let { PythonStdlib.toLong(it) } ?: 0L
+                        stop = args.getOrNull(2)?.let { PythonStdlib.toLong(it) }
+                        step = args.getOrNull(3)?.let { PythonStdlib.toLong(it) } ?: 1L
+                    }
                 }
-                out
+                if (step <= 0L) throw PyInterpreterException("ValueError: Step for islice() must be a positive integer or None", 0, "ValueError")
+                PyGenerator(object : Iterator<Any?> {
+                    var index = 0L
+                    var nextTarget = start
+                    var prepared = false
+                    var hasNextItem = false
+                    var cached: Any? = null
+
+                    private fun advance() {
+                        if (prepared) return
+                        prepared = true
+                        hasNextItem = false
+                        while (iter.hasNext()) {
+                            interp.checkExecutionLimits(0)
+                            if (stop != null && nextTarget >= stop) return
+                            val item = iter.next()
+                            val cur = index++
+                            if (cur == nextTarget) {
+                                nextTarget += step
+                                cached = item
+                                hasNextItem = true
+                                return
+                            }
+                        }
+                    }
+                    override fun hasNext(): Boolean { advance(); return hasNextItem }
+                    override fun next(): Any? {
+                        advance()
+                        if (!hasNextItem) throw NoSuchElementException("StopIteration")
+                        prepared = false
+                        return cached
+                    }
+                })
             },
             "count" to PyBuiltin("count") { args, _ ->
-                val start = args.getOrNull(0)?.let { PythonStdlib.toLong(it) } ?: 0L
-                val step = args.getOrNull(1)?.let { PythonStdlib.toLong(it) } ?: 1L
-                val items = (0 until 10_000).map { start + it * step }
-                PyGenerator(items)
+                val startD = if (args.getOrNull(0) is Double) (args[0] as Double) else null
+                val stepD = if (args.getOrNull(1) is Double) (args[1] as Double) else null
+                if (startD != null || stepD != null) {
+                    var cur = startD ?: PythonStdlib.toDouble(args.getOrNull(0) ?: 0)
+                    val step = stepD ?: PythonStdlib.toDouble(args.getOrNull(1) ?: 1)
+                    PyGenerator(object : Iterator<Any?> {
+                        override fun hasNext(): Boolean = true
+                        override fun next(): Any { val v = cur; cur += step; return v }
+                    })
+                } else {
+                    var cur = args.getOrNull(0)?.let { PythonStdlib.toLong(it) } ?: 0L
+                    val step = args.getOrNull(1)?.let { PythonStdlib.toLong(it) } ?: 1L
+                    PyGenerator(object : Iterator<Any?> {
+                        override fun hasNext(): Boolean = true
+                        override fun next(): Any { val v = cur; cur += step; return v }
+                    })
+                }
             },
             "cycle" to PyBuiltin("cycle") { args, _ ->
-                val src = PythonStdlib.toIterable(args.firstOrNull(), 0).toList()
-                if (src.isEmpty()) PyGenerator(emptyList())
-                else PyGenerator((0 until 5_000).map { src[it % src.size] })
+                val iter = PythonStdlib.toIterable(args.firstOrNull(), 0, interp).iterator()
+                val saved = mutableListOf<Any?>()
+                var draining = true
+                var idx = 0
+                PyGenerator(object : Iterator<Any?> {
+                    override fun hasNext(): Boolean {
+                        if (draining) {
+                            if (iter.hasNext()) return true
+                            draining = false
+                        }
+                        return saved.isNotEmpty()
+                    }
+                    override fun next(): Any? {
+                        if (!hasNext()) throw NoSuchElementException("StopIteration")
+                        if (draining) {
+                            val item = iter.next()
+                            saved.add(item)
+                            return item
+                        }
+                        val item = saved[idx]
+                        idx = (idx + 1) % saved.size
+                        return item
+                    }
+                })
             },
             "accumulate" to PyBuiltin("accumulate") { args, _ ->
                 val items = PythonStdlib.toIterable(args[0], 0).toList()
@@ -500,38 +697,100 @@ object PythonExtendedStdlib {
             },
             "zip_longest" to PyBuiltin("zip_longest") { args, kwargs ->
                 val fill = kwargs["fillvalue"]
-                val lists = args.map { PythonStdlib.toIterable(it, 0).toList() }
-                val maxLen = lists.maxOfOrNull { it.size } ?: 0
-                (0 until maxLen).map { idx -> PyTuple(lists.map { it.getOrElse(idx) { fill } }) }.toMutableList()
+                val iters = args.map { PythonStdlib.toIterable(it, 0, interp).iterator() }
+                PyGenerator(object : Iterator<Any?> {
+                    override fun hasNext(): Boolean = iters.any { it.hasNext() }
+                    override fun next(): Any {
+                        if (!hasNext()) throw NoSuchElementException("StopIteration")
+                        return PyTuple(iters.map { if (it.hasNext()) it.next() else fill })
+                    }
+                })
             },
             "takewhile" to PyBuiltin("takewhile") { args, _ ->
                 val fn = args[0]
-                val out = mutableListOf<Any?>()
-                for (item in PythonStdlib.toIterable(args[1], 0)) {
-                    if (!PythonStdlib.isTruthy(interp.callCallable(fn, listOf(item), emptyMap(), 0))) break
-                    out.add(item)
-                }
-                out
+                val iter = PythonStdlib.toIterable(args[1], 0, interp).iterator()
+                PyGenerator(object : Iterator<Any?> {
+                    var stopped = false
+                    var prepared = false
+                    var hasNextItem = false
+                    var cached: Any? = null
+                    private fun advance() {
+                        if (prepared || stopped) return
+                        prepared = true
+                        hasNextItem = false
+                        if (iter.hasNext()) {
+                            val item = iter.next()
+                            val keep = PythonStdlib.isTruthy(kotlinx.coroutines.runBlocking {
+                                interp.callCallable(fn, listOf(item), emptyMap(), 0)
+                            })
+                            if (keep) {
+                                cached = item
+                                hasNextItem = true
+                            } else {
+                                stopped = true
+                            }
+                        } else {
+                            stopped = true
+                        }
+                    }
+                    override fun hasNext(): Boolean { advance(); return hasNextItem }
+                    override fun next(): Any? {
+                        advance()
+                        if (!hasNextItem) throw NoSuchElementException("StopIteration")
+                        prepared = false
+                        return cached
+                    }
+                })
             },
             "dropwhile" to PyBuiltin("dropwhile") { args, _ ->
                 val fn = args[0]
-                val out = mutableListOf<Any?>()
-                var dropping = true
-                for (item in PythonStdlib.toIterable(args[1], 0)) {
-                    if (dropping && PythonStdlib.isTruthy(interp.callCallable(fn, listOf(item), emptyMap(), 0))) continue
-                    dropping = false
-                    out.add(item)
-                }
-                out
+                val iter = PythonStdlib.toIterable(args[1], 0, interp).iterator()
+                PyGenerator(object : Iterator<Any?> {
+                    var dropping = true
+                    var prepared = false
+                    var hasNextItem = false
+                    var cached: Any? = null
+                    private fun advance() {
+                        if (prepared) return
+                        prepared = true
+                        hasNextItem = false
+                        while (iter.hasNext()) {
+                            val item = iter.next()
+                            if (dropping) {
+                                val drop = PythonStdlib.isTruthy(kotlinx.coroutines.runBlocking {
+                                    interp.callCallable(fn, listOf(item), emptyMap(), 0)
+                                })
+                                if (drop) continue
+                                dropping = false
+                            }
+                            cached = item
+                            hasNextItem = true
+                            return
+                        }
+                    }
+                    override fun hasNext(): Boolean { advance(); return hasNextItem }
+                    override fun next(): Any? {
+                        advance()
+                        if (!hasNextItem) throw NoSuchElementException("StopIteration")
+                        prepared = false
+                        return cached
+                    }
+                })
             },
             "starmap" to PyBuiltin("starmap") { args, _ ->
                 val fn = args[0]
-                PythonStdlib.toIterable(args[1], 0).map { row ->
-                    interp.callCallable(fn, PythonStdlib.toIterable(row, 0).toList(), emptyMap(), 0)
-                }.toMutableList()
+                val iter = PythonStdlib.toIterable(args[1], 0, interp).iterator()
+                PyGenerator(object : Iterator<Any?> {
+                    override fun hasNext(): Boolean = iter.hasNext()
+                    override fun next(): Any? {
+                        if (!iter.hasNext()) throw NoSuchElementException("StopIteration")
+                        val row = PythonStdlib.toIterable(iter.next(), 0, interp).toList()
+                        return kotlinx.coroutines.runBlocking { interp.callCallable(fn, row, emptyMap(), 0) }
+                    }
+                })
             },
             "groupby" to PyBuiltin("groupby") { args, _ ->
-                val items = PythonStdlib.toIterable(args[0], 0).toList()
+                val items = PythonStdlib.toIterable(args[0], 0, interp).toList()
                 val keyFn = args.getOrNull(1)
                 val out = mutableListOf<PyTuple>()
                 var curKey: Any? = Any()
@@ -539,8 +798,8 @@ object PythonExtendedStdlib {
                 var started = false
                 for (item in items) {
                     val k = if (keyFn != null) interp.callCallable(keyFn, listOf(item), emptyMap(), 0) else item
-                    if (!started || k != curKey) {
-                        if (started) out.add(PyTuple(listOf(curKey, curGroup)))
+                    if (!started || !PythonStdlib.pyEquals(k, curKey, interp)) {
+                        if (started) out.add(PyTuple(listOf(curKey, PyGenerator(curGroup))))
                         curKey = k
                         curGroup = mutableListOf(item)
                         started = true
@@ -548,8 +807,8 @@ object PythonExtendedStdlib {
                         curGroup.add(item)
                     }
                 }
-                if (started) out.add(PyTuple(listOf(curKey, curGroup)))
-                out
+                if (started) out.add(PyTuple(listOf(curKey, PyGenerator(curGroup))))
+                PyGenerator(out)
             }
         ))
     }
@@ -604,6 +863,29 @@ object PythonExtendedStdlib {
             "cache" to makeLruWrapper(),
             "wraps" to PyBuiltin("wraps") { _, _ ->
                 PyBuiltin("identity_decorator") { args, _ -> args.firstOrNull() }
+            },
+            "cmp_to_key" to PyBuiltin("cmp_to_key") { cArgs, _ ->
+                val mycmp = cArgs.firstOrNull()
+                val keyCls = PyClass("K", emptyList(), linkedMapOf())
+                PyBuiltin("key_wrapper") { kArgs, _ ->
+                    val obj = kArgs.firstOrNull()
+                    fun cmpWith(other: Any?): Long {
+                        val otherObj = (other as? PyInstance)?.fields?.get("obj")
+                        val res = kotlinx.coroutines.runBlocking {
+                            interp.callCallable(mycmp, listOf(obj, otherObj), emptyMap(), 0)
+                        }
+                        return PythonStdlib.toLong(res)
+                    }
+                    PyInstance(keyCls, linkedMapOf(
+                        "obj" to obj,
+                        "__lt__" to PyBuiltin("__lt__") { oArgs, _ -> cmpWith(oArgs.firstOrNull()) < 0L },
+                        "__gt__" to PyBuiltin("__gt__") { oArgs, _ -> cmpWith(oArgs.firstOrNull()) > 0L },
+                        "__eq__" to PyBuiltin("__eq__") { oArgs, _ -> cmpWith(oArgs.firstOrNull()) == 0L },
+                        "__le__" to PyBuiltin("__le__") { oArgs, _ -> cmpWith(oArgs.firstOrNull()) <= 0L },
+                        "__ge__" to PyBuiltin("__ge__") { oArgs, _ -> cmpWith(oArgs.firstOrNull()) >= 0L },
+                        "__ne__" to PyBuiltin("__ne__") { oArgs, _ -> cmpWith(oArgs.firstOrNull()) != 0L }
+                    ))
+                }
             }
         ))
     }
@@ -920,33 +1202,107 @@ object PythonExtendedStdlib {
 
     private fun createDecimalModule(): PyModule {
         val decCls = PyClass("Decimal", emptyList(), linkedMapOf())
+        fun toBigDecimalOrNull(v: Any?): BigDecimal? = when (v) {
+            is PyInstance -> v.fields["_bd"] as? BigDecimal
+            is Long -> BigDecimal.valueOf(v)
+            is Int -> BigDecimal.valueOf(v.toLong())
+            is Boolean -> if (v) BigDecimal.ONE else BigDecimal.ZERO
+            is Double -> if (v.isFinite()) BigDecimal(v) else null
+            is Float -> if (v.isFinite()) BigDecimal(v.toDouble()) else null
+            is String -> v.trim().toBigDecimalOrNull()
+            else -> null
+        }
+        fun coerceDecimal(v: Any?): BigDecimal = when (v) {
+            is PyInstance -> (v.fields["_bd"] as? BigDecimal)
+                ?: throw PyInterpreterException("TypeError: unsupported operand type for Decimal", 0, "TypeError")
+            is Long -> BigDecimal.valueOf(v)
+            is Int -> BigDecimal.valueOf(v.toLong())
+            is Boolean -> if (v) BigDecimal.ONE else BigDecimal.ZERO
+            is String -> v.trim().toBigDecimalOrNull()
+                ?: throw PyInterpreterException("ValueError: Invalid literal for Decimal: '$v'", 0, "ValueError")
+            else -> throw PyInterpreterException("TypeError: conversion from ${PythonStdlib.pyTypeName(v)} to Decimal is not supported", 0, "TypeError")
+        }
         fun makeDecimal(bd: BigDecimal): PyInstance = PyInstance(
             decCls,
             linkedMapOf(
                 "_bd" to bd,
                 "__str__" to PyBuiltin("__str__") { _, _ -> bd.toPlainString() },
-                "__add__" to PyBuiltin("__add__") { args, _ ->
-                    val other = (args[0] as? PyInstance)?.fields?.get("_bd") as? BigDecimal ?: BigDecimal(args[0].toString())
-                    makeDecimal(bd.add(other, MathContext.DECIMAL128))
-                },
-                "__sub__" to PyBuiltin("__sub__") { args, _ ->
-                    val other = (args[0] as? PyInstance)?.fields?.get("_bd") as? BigDecimal ?: BigDecimal(args[0].toString())
-                    makeDecimal(bd.subtract(other, MathContext.DECIMAL128))
-                },
-                "__mul__" to PyBuiltin("__mul__") { args, _ ->
-                    val other = (args[0] as? PyInstance)?.fields?.get("_bd") as? BigDecimal ?: BigDecimal(args[0].toString())
-                    makeDecimal(bd.multiply(other, MathContext.DECIMAL128))
-                },
+                "__repr__" to PyBuiltin("__repr__") { _, _ -> "Decimal('${bd.toPlainString()}')" },
+                "__bool__" to PyBuiltin("__bool__") { _, _ -> bd.compareTo(BigDecimal.ZERO) != 0 },
+                "__int__" to PyBuiltin("__int__") { _, _ -> bd.toLong() },
+                "__float__" to PyBuiltin("__float__") { _, _ -> bd.toDouble() },
+                "__neg__" to PyBuiltin("__neg__") { _, _ -> makeDecimal(bd.negate()) },
+                "__pos__" to PyBuiltin("__pos__") { _, _ -> makeDecimal(bd) },
+                "__abs__" to PyBuiltin("__abs__") { _, _ -> makeDecimal(bd.abs()) },
+                "__add__" to PyBuiltin("__add__") { args, _ -> makeDecimal(bd.add(coerceDecimal(args[0]), MathContext.DECIMAL128)) },
+                "__radd__" to PyBuiltin("__radd__") { args, _ -> makeDecimal(coerceDecimal(args[0]).add(bd, MathContext.DECIMAL128)) },
+                "__sub__" to PyBuiltin("__sub__") { args, _ -> makeDecimal(bd.subtract(coerceDecimal(args[0]), MathContext.DECIMAL128)) },
+                "__rsub__" to PyBuiltin("__rsub__") { args, _ -> makeDecimal(coerceDecimal(args[0]).subtract(bd, MathContext.DECIMAL128)) },
+                "__mul__" to PyBuiltin("__mul__") { args, _ -> makeDecimal(bd.multiply(coerceDecimal(args[0]), MathContext.DECIMAL128)) },
+                "__rmul__" to PyBuiltin("__rmul__") { args, _ -> makeDecimal(coerceDecimal(args[0]).multiply(bd, MathContext.DECIMAL128)) },
                 "__truediv__" to PyBuiltin("__truediv__") { args, _ ->
-                    val other = (args[0] as? PyInstance)?.fields?.get("_bd") as? BigDecimal ?: BigDecimal(args[0].toString())
+                    val other = coerceDecimal(args[0])
+                    if (other.compareTo(BigDecimal.ZERO) == 0) throw PyInterpreterException("ZeroDivisionError: division by zero", 0, "ZeroDivisionError")
                     makeDecimal(bd.divide(other, MathContext.DECIMAL128))
+                },
+                "__floordiv__" to PyBuiltin("__floordiv__") { args, _ ->
+                    val other = coerceDecimal(args[0])
+                    if (other.compareTo(BigDecimal.ZERO) == 0) throw PyInterpreterException("ZeroDivisionError: division by zero", 0, "ZeroDivisionError")
+                    makeDecimal(bd.divideToIntegralValue(other, MathContext.DECIMAL128))
+                },
+                "__mod__" to PyBuiltin("__mod__") { args, _ ->
+                    val other = coerceDecimal(args[0])
+                    if (other.compareTo(BigDecimal.ZERO) == 0) throw PyInterpreterException("ZeroDivisionError: division by zero", 0, "ZeroDivisionError")
+                    makeDecimal(bd.remainder(other, MathContext.DECIMAL128))
+                },
+                "__eq__" to PyBuiltin("__eq__") { args, _ ->
+                    val other = toBigDecimalOrNull(args.firstOrNull()) ?: return@PyBuiltin false
+                    bd.compareTo(other) == 0
+                },
+                "__ne__" to PyBuiltin("__ne__") { args, _ ->
+                    val other = toBigDecimalOrNull(args.firstOrNull()) ?: return@PyBuiltin true
+                    bd.compareTo(other) != 0
+                },
+                "__lt__" to PyBuiltin("__lt__") { args, _ ->
+                    val other = toBigDecimalOrNull(args.firstOrNull())
+                        ?: throw PyInterpreterException("TypeError: '<' not supported between Decimal and ${PythonStdlib.pyTypeName(args.firstOrNull())}", 0, "TypeError")
+                    bd.compareTo(other) < 0
+                },
+                "__le__" to PyBuiltin("__le__") { args, _ ->
+                    val other = toBigDecimalOrNull(args.firstOrNull())
+                        ?: throw PyInterpreterException("TypeError: '<=' not supported between Decimal and ${PythonStdlib.pyTypeName(args.firstOrNull())}", 0, "TypeError")
+                    bd.compareTo(other) <= 0
+                },
+                "__gt__" to PyBuiltin("__gt__") { args, _ ->
+                    val other = toBigDecimalOrNull(args.firstOrNull())
+                        ?: throw PyInterpreterException("TypeError: '>' not supported between Decimal and ${PythonStdlib.pyTypeName(args.firstOrNull())}", 0, "TypeError")
+                    bd.compareTo(other) > 0
+                },
+                "__ge__" to PyBuiltin("__ge__") { args, _ ->
+                    val other = toBigDecimalOrNull(args.firstOrNull())
+                        ?: throw PyInterpreterException("TypeError: '>=' not supported between Decimal and ${PythonStdlib.pyTypeName(args.firstOrNull())}", 0, "TypeError")
+                    bd.compareTo(other) >= 0
+                },
+                "normalize" to PyBuiltin("normalize") { _, _ -> makeDecimal(bd.stripTrailingZeros()) },
+                "quantize" to PyBuiltin("quantize") { args, _ ->
+                    val exp = coerceDecimal(args.firstOrNull() ?: "1")
+                    makeDecimal(bd.setScale(exp.scale(), java.math.RoundingMode.HALF_EVEN))
                 }
             )
         )
         return PyModule("decimal", linkedMapOf(
             "Decimal" to PyBuiltin("Decimal") { args, _ ->
-                val txt = args.firstOrNull()?.toString() ?: "0"
-                makeDecimal(BigDecimal(txt))
+                val v = args.firstOrNull()
+                val bd = when (v) {
+                    null -> BigDecimal.ZERO
+                    is PyInstance -> (v.fields["_bd"] as? BigDecimal) ?: BigDecimal(v.toString())
+                    is Double -> BigDecimal(v)
+                    is Float -> BigDecimal(v.toDouble())
+                    is Long -> BigDecimal.valueOf(v)
+                    is Int -> BigDecimal.valueOf(v.toLong())
+                    else -> BigDecimal(v.toString().trim())
+                }
+                makeDecimal(bd)
             },
             "getcontext" to PyBuiltin("getcontext") { _, _ -> linkedMapOf<Any?, Any?>("prec" to 28L) }
         ))
@@ -962,6 +1318,17 @@ object PythonExtendedStdlib {
             return if (x == 0L) 1L else x
         }
         val fracCls = PyClass("Fraction", emptyList(), linkedMapOf())
+        fun extractFracParts(v: Any?): Pair<Long, Long>? = when (v) {
+            is PyInstance -> {
+                val num = (v.fields["numerator"] as? Number)?.toLong()
+                val den = (v.fields["denominator"] as? Number)?.toLong()
+                if (num != null && den != null) num to den else null
+            }
+            is Long -> v to 1L
+            is Int -> v.toLong() to 1L
+            is Boolean -> (if (v) 1L else 0L) to 1L
+            else -> null
+        }
         fun makeFrac(num: Long, den: Long): PyInstance {
             if (den == 0L) throw PyInterpreterException("ZeroDivisionError: Fraction($num, 0)", 0, "ZeroDivisionError")
             val sign = if (den < 0) -1L else 1L
@@ -974,17 +1341,65 @@ object PythonExtendedStdlib {
                     "numerator" to n,
                     "denominator" to d,
                     "__str__" to PyBuiltin("__str__") { _, _ -> if (d == 1L) "$n" else "$n/$d" },
+                    "__repr__" to PyBuiltin("__repr__") { _, _ -> "Fraction($n, $d)" },
+                    "__bool__" to PyBuiltin("__bool__") { _, _ -> n != 0L },
+                    "__int__" to PyBuiltin("__int__") { _, _ -> n / d },
+                    "__float__" to PyBuiltin("__float__") { _, _ -> n.toDouble() / d.toDouble() },
+                    "__neg__" to PyBuiltin("__neg__") { _, _ -> makeFrac(-n, d) },
+                    "__pos__" to PyBuiltin("__pos__") { _, _ -> makeFrac(n, d) },
+                    "__abs__" to PyBuiltin("__abs__") { _, _ -> makeFrac(kotlin.math.abs(n), d) },
                     "__add__" to PyBuiltin("__add__") { args, _ ->
-                        val o = args[0] as? PyInstance
-                        val on = (o?.fields?.get("numerator") as? Number)?.toLong() ?: PythonStdlib.toLong(args[0])
-                        val od = (o?.fields?.get("denominator") as? Number)?.toLong() ?: 1L
+                        val (on, od) = extractFracParts(args[0]) ?: (PythonStdlib.toLong(args[0]) to 1L)
                         makeFrac(n * od + on * d, d * od)
                     },
+                    "__radd__" to PyBuiltin("__radd__") { args, _ ->
+                        val (on, od) = extractFracParts(args[0]) ?: (PythonStdlib.toLong(args[0]) to 1L)
+                        makeFrac(on * d + n * od, d * od)
+                    },
+                    "__sub__" to PyBuiltin("__sub__") { args, _ ->
+                        val (on, od) = extractFracParts(args[0]) ?: (PythonStdlib.toLong(args[0]) to 1L)
+                        makeFrac(n * od - on * d, d * od)
+                    },
+                    "__rsub__" to PyBuiltin("__rsub__") { args, _ ->
+                        val (on, od) = extractFracParts(args[0]) ?: (PythonStdlib.toLong(args[0]) to 1L)
+                        makeFrac(on * d - n * od, d * od)
+                    },
                     "__mul__" to PyBuiltin("__mul__") { args, _ ->
-                        val o = args[0] as? PyInstance
-                        val on = (o?.fields?.get("numerator") as? Number)?.toLong() ?: PythonStdlib.toLong(args[0])
-                        val od = (o?.fields?.get("denominator") as? Number)?.toLong() ?: 1L
+                        val (on, od) = extractFracParts(args[0]) ?: (PythonStdlib.toLong(args[0]) to 1L)
                         makeFrac(n * on, d * od)
+                    },
+                    "__rmul__" to PyBuiltin("__rmul__") { args, _ ->
+                        val (on, od) = extractFracParts(args[0]) ?: (PythonStdlib.toLong(args[0]) to 1L)
+                        makeFrac(on * n, d * od)
+                    },
+                    "__truediv__" to PyBuiltin("__truediv__") { args, _ ->
+                        val (on, od) = extractFracParts(args[0]) ?: (PythonStdlib.toLong(args[0]) to 1L)
+                        makeFrac(n * od, d * on)
+                    },
+                    "__eq__" to PyBuiltin("__eq__") { args, _ ->
+                        val other = args.firstOrNull()
+                        if (other is Double || other is Float) {
+                            (n.toDouble() / d.toDouble()) == (other as Number).toDouble()
+                        } else {
+                            val (on, od) = extractFracParts(other) ?: return@PyBuiltin false
+                            n * od == on * d
+                        }
+                    },
+                    "__lt__" to PyBuiltin("__lt__") { args, _ ->
+                        val (on, od) = extractFracParts(args.firstOrNull()) ?: return@PyBuiltin false
+                        n * od < on * d
+                    },
+                    "__le__" to PyBuiltin("__le__") { args, _ ->
+                        val (on, od) = extractFracParts(args.firstOrNull()) ?: return@PyBuiltin false
+                        n * od <= on * d
+                    },
+                    "__gt__" to PyBuiltin("__gt__") { args, _ ->
+                        val (on, od) = extractFracParts(args.firstOrNull()) ?: return@PyBuiltin false
+                        n * od > on * d
+                    },
+                    "__ge__" to PyBuiltin("__ge__") { args, _ ->
+                        val (on, od) = extractFracParts(args.firstOrNull()) ?: return@PyBuiltin false
+                        n * od >= on * d
                     }
                 )
             )
@@ -999,48 +1414,67 @@ object PythonExtendedStdlib {
     }
 
     private fun createCmathModule(): PyModule {
-        val complexCls = PyClass("complex", emptyList(), linkedMapOf())
-        fun makeComplex(re: Double, im: Double): PyInstance = PyInstance(
-            complexCls,
-            linkedMapOf(
-                "real" to re,
-                "imag" to im,
-                "__str__" to PyBuiltin("__str__") { _, _ -> if (im >= 0) "($re+${im}j)" else "($re${im}j)" },
-                "__add__" to PyBuiltin("__add__") { args, _ ->
-                    val o = args[0] as? PyInstance
-                    val ore = (o?.fields?.get("real") as? Number)?.toDouble() ?: PythonStdlib.toDouble(args[0])
-                    val oim = (o?.fields?.get("imag") as? Number)?.toDouble() ?: 0.0
-                    makeComplex(re + ore, im + oim)
-                }
-            )
-        )
+        fun extractComplexParts(v: Any?): Pair<Double, Double> = when (v) {
+            is PyComplex -> v.real to v.imag
+            is PyInstance -> {
+                val re = (v.fields["real"] as? Number)?.toDouble() ?: 0.0
+                val im = (v.fields["imag"] as? Number)?.toDouble() ?: 0.0
+                re to im
+            }
+            else -> PythonStdlib.toDouble(v) to 0.0
+        }
         return PyModule("cmath", linkedMapOf(
             "pi" to PI,
             "e" to kotlin.math.E,
             "tau" to 2.0 * PI,
+            "inf" to Double.POSITIVE_INFINITY,
+            "nan" to Double.NaN,
+            "infj" to PyComplex(0.0, Double.POSITIVE_INFINITY),
+            "nanj" to PyComplex(0.0, Double.NaN),
             "sqrt" to PyBuiltin("sqrt") { args, _ ->
-                val x = PythonStdlib.toDouble(args.firstOrNull())
-                if (x >= 0) makeComplex(sqrt(x), 0.0) else makeComplex(0.0, sqrt(-x))
+                val (a, b) = extractComplexParts(args.firstOrNull())
+                val r = hypot(a, b)
+                val u = sqrt((r + a) / 2.0)
+                val v = (if (b < 0) -1.0 else 1.0) * sqrt(((r - a) / 2.0).coerceAtLeast(0.0))
+                PyComplex(u, v)
             },
             "phase" to PyBuiltin("phase") { args, _ ->
-                val c = args.firstOrNull() as? PyInstance
-                val re = (c?.fields?.get("real") as? Number)?.toDouble() ?: PythonStdlib.toDouble(args.firstOrNull())
-                val im = (c?.fields?.get("imag") as? Number)?.toDouble() ?: 0.0
+                val (re, im) = extractComplexParts(args.firstOrNull())
                 atan2(im, re)
             },
             "polar" to PyBuiltin("polar") { args, _ ->
-                val c = args.firstOrNull() as? PyInstance
-                val re = (c?.fields?.get("real") as? Number)?.toDouble() ?: PythonStdlib.toDouble(args.firstOrNull())
-                val im = (c?.fields?.get("imag") as? Number)?.toDouble() ?: 0.0
+                val (re, im) = extractComplexParts(args.firstOrNull())
                 PyTuple(listOf(hypot(re, im), atan2(im, re)))
             },
             "rect" to PyBuiltin("rect") { args, _ ->
                 val r = PythonStdlib.toDouble(args.getOrNull(0))
                 val phi = PythonStdlib.toDouble(args.getOrNull(1))
-                makeComplex(r * cos(phi), r * sin(phi))
+                PyComplex(r * cos(phi), r * sin(phi))
             },
-            "exp" to PyBuiltin("exp") { args, _ -> makeComplex(exp(PythonStdlib.toDouble(args.firstOrNull())), 0.0) },
-            "log" to PyBuiltin("log") { args, _ -> makeComplex(ln(PythonStdlib.toDouble(args.firstOrNull())), 0.0) }
+            "exp" to PyBuiltin("exp") { args, _ ->
+                val (re, im) = extractComplexParts(args.firstOrNull())
+                val ex = exp(re)
+                PyComplex(ex * cos(im), ex * sin(im))
+            },
+            "log" to PyBuiltin("log") { args, _ ->
+                val (re, im) = extractComplexParts(args.firstOrNull())
+                val base = args.getOrNull(1)?.let { ln(PythonStdlib.toDouble(it)) }
+                val lre = ln(hypot(re, im))
+                val lim = atan2(im, re)
+                if (base != null) {
+                    PyComplex(lre / base, lim / base)
+                } else {
+                    PyComplex(lre, lim)
+                }
+            },
+            "sin" to PyBuiltin("sin") { args, _ ->
+                val (x, y) = extractComplexParts(args.firstOrNull())
+                PyComplex(sin(x) * cosh(y), cos(x) * sinh(y))
+            },
+            "cos" to PyBuiltin("cos") { args, _ ->
+                val (x, y) = extractComplexParts(args.firstOrNull())
+                PyComplex(cos(x) * cosh(y), -sin(x) * sinh(y))
+            }
         ))
     }
 
@@ -1391,12 +1825,43 @@ object PythonExtendedStdlib {
     }
 
     private fun createTextwrapModule(): PyModule {
+        fun wrapLines(text: String, width: Int): MutableList<Any?> {
+            val w = width.coerceAtLeast(1)
+            val normalized = text.trim().replace(Regex("""\s+"""), " ")
+            if (normalized.isEmpty()) return mutableListOf()
+            val words = normalized.split(" ")
+            val lines = mutableListOf<Any?>()
+            val cur = StringBuilder()
+            for (word in words) {
+                if (cur.isEmpty()) {
+                    cur.append(word)
+                } else if (cur.length + 1 + word.length <= w) {
+                    cur.append(' ').append(word)
+                } else {
+                    lines.add(cur.toString())
+                    cur.clear()
+                    cur.append(word)
+                }
+            }
+            if (cur.isNotEmpty()) lines.add(cur.toString())
+            return lines
+        }
         return PyModule("textwrap", linkedMapOf(
             "dedent" to PyBuiltin("dedent") { args, _ -> (args.firstOrNull()?.toString() ?: "").trimIndent() },
             "indent" to PyBuiltin("indent") { args, _ ->
                 val text = args.getOrNull(0)?.toString() ?: ""
                 val prefix = args.getOrNull(1)?.toString() ?: ""
                 text.lines().joinToString("\n") { if (it.isBlank()) it else "$prefix$it" }
+            },
+            "wrap" to PyBuiltin("wrap") { args, kwargs ->
+                val text = args.getOrNull(0)?.toString() ?: ""
+                val width = (kwargs["width"] ?: args.getOrNull(1))?.let { PythonStdlib.toLong(it).toInt() } ?: 70
+                wrapLines(text, width)
+            },
+            "fill" to PyBuiltin("fill") { args, kwargs ->
+                val text = args.getOrNull(0)?.toString() ?: ""
+                val width = (kwargs["width"] ?: args.getOrNull(1))?.let { PythonStdlib.toLong(it).toInt() } ?: 70
+                wrapLines(text, width).joinToString("\n")
             },
             "shorten" to PyBuiltin("shorten") { args, _ ->
                 val text = args.getOrNull(0)?.toString()?.trim() ?: ""

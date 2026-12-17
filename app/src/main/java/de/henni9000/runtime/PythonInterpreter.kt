@@ -201,22 +201,23 @@ class PythonInterpreter(
                         }
                         val v = evaluator.evalExprTokens(stmt.exprTokens, scope, stmt.line)
                         when (v) {
-                            is PyExceptionValue -> throw PyInterpreterException(v.message, stmt.line, v.typeName)
+                            is PyExceptionValue -> throw PyInterpreterException(v.message, stmt.line, v.typeName, v.pyClass)
                             is PyBuiltinType -> {
                                 val exObj = v.factory(emptyList(), emptyMap())
-                                if (exObj is PyExceptionValue) throw PyInterpreterException(exObj.message, stmt.line, exObj.typeName)
+                                if (exObj is PyExceptionValue) throw PyInterpreterException(exObj.message, stmt.line, exObj.typeName, exObj.pyClass)
                                 throw PyInterpreterException(v.name, stmt.line, v.name)
                             }
-                            is PyClass -> throw PyInterpreterException("", stmt.line, v.name)
+                            is PyClass -> throw PyInterpreterException("", stmt.line, v.name, v)
                             is PyInstance -> {
-                                val msg = (v.fields["args"] as? PyTuple)?.items?.firstOrNull()?.toString() ?: ""
-                                throw PyInterpreterException(msg, stmt.line, v.pyClass.name)
+                                val argsTuple = v.fields["args"] as? PyTuple
+                                val msg = argsTuple?.items?.joinToString(", ") { PythonStdlib.formatPyStr(it) } ?: ""
+                                throw PyInterpreterException(msg, stmt.line, v.pyClass.name, v.pyClass)
                             }
                             else -> throw PyInterpreterException(v?.toString() ?: "Exception raised", stmt.line, "Exception")
                         }
                     }
                     is AssertStmt -> {
-                        if (!PythonStdlib.isTruthy(evaluator.evalExprTokens(stmt.condTokens, scope, stmt.line))) {
+                        if (!PythonStdlib.isTruthy(evaluator.evalExprTokens(stmt.condTokens, scope, stmt.line), this)) {
                             val msg = stmt.msgTokens?.let { evaluator.evalExprTokens(it, scope, stmt.line)?.toString() }
                                 ?: stmt.condTokens.joinToString(" ") { it.text }
                             throw PyInterpreterException("AssertionError: $msg", stmt.line, "AssertionError")
@@ -237,7 +238,7 @@ class PythonInterpreter(
                     is IfStmt -> {
                         var executed = false
                         for (branch in stmt.branches) {
-                            if (PythonStdlib.isTruthy(evaluator.evalExprTokens(branch.condTokens, scope, branch.line))) {
+                            if (PythonStdlib.isTruthy(evaluator.evalExprTokens(branch.condTokens, scope, branch.line), this)) {
                                 executed = true
                                 val sig = execBlock(branch.body, scope, fileName, currentPackage)
                                 if (sig != null) return sig
@@ -267,7 +268,7 @@ class PythonInterpreter(
                     is WhileStmt -> {
                         var guard = 0
                         var broke = false
-                        while (PythonStdlib.isTruthy(evaluator.evalExprTokens(stmt.condTokens, scope, stmt.line))) {
+                        while (PythonStdlib.isTruthy(evaluator.evalExprTokens(stmt.condTokens, scope, stmt.line), this)) {
                             yield()
                             checkExecutionLimits(stmt.line)
                             if (pygameSession?.isWindowOpen != true && ++guard > 100_000) {
@@ -368,14 +369,18 @@ class PythonInterpreter(
 
     private suspend fun execClassDef(stmt: ClassDefStmt, scope: PyScope, fileName: String, currentPackage: String) {
         val bases = mutableListOf<PyClass>()
+        val builtinBases = mutableListOf<String>()
         for (bToks in stmt.baseExprs) {
             val baseVal = runCatching { evaluator.evalSingleTokens(bToks, scope, stmt.line) }.getOrNull()
-            if (baseVal is PyClass) bases.add(baseVal)
+            when (baseVal) {
+                is PyClass -> bases.add(baseVal)
+                is PyBuiltinType -> builtinBases.add(baseVal.name)
+            }
         }
         val classScope = PyScope(parent = scope)
         classScope.locals["__annotations__"] = linkedMapOf<Any?, Any?>()
         execBlock(stmt.body, classScope, fileName, currentPackage)
-        var clsObj: Any? = PyClass(stmt.name, bases, classScope.locals)
+        var clsObj: Any? = PyClass(stmt.name, bases, classScope.locals, builtinBases = builtinBases)
         for (decToks in stmt.decorators.asReversed()) {
             val decFn = runCatching { evaluator.evalSingleTokens(decToks, scope, stmt.line) }.getOrNull()
             if (decFn != null) clsObj = callCallable(decFn, listOf(clsObj), emptyMap(), stmt.line)
@@ -396,7 +401,7 @@ class PythonInterpreter(
                     val enterFn = resolveAttr(mgr, "__enter__", stmt.line)
                     callCallable(enterFn, emptyList(), emptyMap(), stmt.line)
                 }.getOrElse { mgr }
-                if (item.asName != null) scope.set(item.asName, entered)
+                if (item.target != null) evaluator.assignTarget(item.target, entered, scope, stmt.line)
             }
             bodySig = execBlock(stmt.body, scope, fileName, currentPackage)
         } catch (t: Throwable) {
@@ -405,9 +410,10 @@ class PythonInterpreter(
             bodyEx = t
         } finally {
             val exArgs: List<Any?> = if (bodyEx != null) {
-                val errType = (bodyEx as? PyInterpreterException)?.errorType ?: "RuntimeError"
-                val errMsg = (bodyEx as? PyInterpreterException)?.rawMessage ?: (bodyEx.message ?: "Error")
-                listOf(errType, PyExceptionValue(errType, errMsg), null)
+                val pyEx = bodyEx as? PyInterpreterException
+                val errType = pyEx?.errorType ?: "RuntimeError"
+                val errMsg = pyEx?.rawMessage ?: (bodyEx.message ?: "Error")
+                listOf(errType, PyExceptionValue(errType, errMsg, pyEx?.errorClass), null)
             } else {
                 listOf(null, null, null)
             }
@@ -450,6 +456,7 @@ class PythonInterpreter(
     private suspend fun execTry(stmt: TryStmt, scope: PyScope, fileName: String, currentPackage: String): PySignal? {
         var sig: PySignal? = null
         var caught = false
+        var pendingEx: Throwable? = null
         try {
             try {
                 sig = execBlock(stmt.tryBody, scope, fileName, currentPackage)
@@ -457,14 +464,15 @@ class PythonInterpreter(
                 if (e is InterruptedException || e is kotlinx.coroutines.CancellationException) throw e
                 if (e is PyInterpreterException && (e.errorType == "TimeoutError" || e.errorType == "RecursionError")) throw e
                 caught = true
-                val errType = (e as? PyInterpreterException)?.errorType ?: "RuntimeError"
-                val errMsg = (e as? PyInterpreterException)?.rawMessage ?: (e.message ?: "Error")
-                val pyEx = (e as? PyInterpreterException) ?: PyInterpreterException(errMsg, stmt.line, errType)
+                val pyEx = (e as? PyInterpreterException) ?: PyInterpreterException(e.message ?: "Error", stmt.line, "RuntimeError")
+                val errType = pyEx.errorType
+                val errMsg = pyEx.rawMessage
+                val errCls = pyEx.errorClass
                 var handled = false
                 for (exClause in stmt.exceptClauses) {
-                    if (matchesExceptClause(exClause.typeNames, errType)) {
+                    if (matchesExceptClause(exClause.typeNames, errType, errCls, scope)) {
                         handled = true
-                        if (exClause.alias != null) scope.set(exClause.alias, PyExceptionValue(errType, errMsg))
+                        if (exClause.alias != null) scope.set(exClause.alias, PyExceptionValue(errType, errMsg, errCls))
                         activeExceptions.addLast(pyEx)
                         try {
                             sig = execBlock(exClause.body, scope, fileName, currentPackage)
@@ -474,32 +482,49 @@ class PythonInterpreter(
                         break
                     }
                 }
-                if (!handled) throw e
+                if (!handled) {
+                    pendingEx = e
+                }
             }
             if (!caught && sig == null && stmt.elseBody.isNotEmpty()) {
                 sig = execBlock(stmt.elseBody, scope, fileName, currentPackage)
             }
-        } finally {
-            if (stmt.finallyBody.isNotEmpty()) {
-                val fSig = execBlock(stmt.finallyBody, scope, fileName, currentPackage)
-                if (fSig != null) sig = fSig
-            }
+        } catch (t: Throwable) {
+            pendingEx = t
         }
+        if (stmt.finallyBody.isNotEmpty()) {
+            val fSig = execBlock(stmt.finallyBody, scope, fileName, currentPackage)
+            if (fSig != null) return fSig
+        }
+        if (pendingEx != null) throw pendingEx
         return sig
     }
 
-    private fun matchesExceptClause(typeNames: List<String>, errType: String): Boolean {
+    internal fun isClassOrSubclass(cls: PyClass, targetName: String): Boolean {
+        if (cls.name == targetName) return true
+        if (cls.builtinBases.any { PythonStdlib.matchesExceptionTypeName(it, targetName) }) return true
+        return cls.bases.any { isClassOrSubclass(it, targetName) }
+    }
+
+    internal fun isClassSubclassOf(cls: PyClass, targetCls: PyClass): Boolean {
+        if (cls === targetCls) return true
+        return cls.bases.any { isClassSubclassOf(it, targetCls) }
+    }
+
+    private fun matchesExceptClause(
+        typeNames: List<String>,
+        errType: String,
+        errCls: PyClass?,
+        scope: PyScope
+    ): Boolean {
         if (typeNames.isEmpty()) return true
         return typeNames.any { t ->
-            when (t) {
-                errType, "Exception", "BaseException" -> true
-                "LookupError" -> errType in setOf("KeyError", "IndexError")
-                "ArithmeticError" -> errType in setOf("ZeroDivisionError", "OverflowError", "FloatingPointError")
-                "OSError", "IOError" -> errType in setOf("FileNotFoundError", "PermissionError", "IsADirectoryError")
-                "ImportError" -> errType in setOf("ImportError", "ModuleNotFoundError")
-                "ModuleNotFoundError" -> errType == "ImportError"
-                else -> false
+            if (errCls != null) {
+                val targetVal = runCatching { scope.get(t) }.getOrNull()
+                if (targetVal is PyClass && isClassSubclassOf(errCls, targetVal)) return@any true
+                if (isClassOrSubclass(errCls, t)) return@any true
             }
+            PythonStdlib.matchesExceptionTypeName(errType, t)
         }
     }
 
@@ -685,6 +710,11 @@ class PythonInterpreter(
                 when (val initFn = lookupClassMember(target, "__init__")) {
                     is PyFunction -> callCallable(PyBoundMethod(inst, initFn), posArgs, kwArgs, line)
                     is PyBuiltin -> initFn.invoke(listOf(inst) + posArgs, kwArgs)
+                    null -> {
+                        if (isClassOrSubclass(target, "BaseException")) {
+                            inst.fields["args"] = PyTuple(posArgs)
+                        }
+                    }
                 }
                 inst
             }
@@ -785,8 +815,23 @@ class PythonInterpreter(
                 clsStr is PyFunction -> return callCallable(PyBoundMethod(v, clsStr), emptyList(), emptyMap(), line)?.toString() ?: ""
                 clsStr is PyBuiltin -> return clsStr.invoke(if (clsStr.isStatic) emptyList() else listOf(v), emptyMap())?.toString() ?: ""
             }
+            return formatPyReprAsync(v, line)
         }
         return PythonStdlib.formatPyStr(v)
+    }
+
+    internal suspend fun formatPyReprAsync(v: Any?, line: Int): String {
+        if (v is PyInstance) {
+            val instRepr = v.fields["__repr__"]
+            val clsRepr = lookupClassMember(v.pyClass, "__repr__")
+            when {
+                instRepr is PyFunction -> return callCallable(PyBoundMethod(v, instRepr), emptyList(), emptyMap(), line)?.toString() ?: ""
+                instRepr is PyBuiltin -> return instRepr.invoke(emptyList(), emptyMap())?.toString() ?: ""
+                clsRepr is PyFunction -> return callCallable(PyBoundMethod(v, clsRepr), emptyList(), emptyMap(), line)?.toString() ?: ""
+                clsRepr is PyBuiltin -> return clsRepr.invoke(if (clsRepr.isStatic) emptyList() else listOf(v), emptyMap())?.toString() ?: ""
+            }
+        }
+        return PythonStdlib.formatPyRepr(v)
     }
 
     internal fun resolveAttr(target: Any?, attr: String, line: Int): Any? {
@@ -811,7 +856,7 @@ class PythonInterpreter(
         if (target is PyBuiltinType) {
             return when (attr) {
                 "__name__" -> target.name
-                else -> throw PyInterpreterException("AttributeError: type object '${target.name}' has no attribute '$attr'", line, "AttributeError")
+                else -> PythonStdlib.getBuiltinTypeAttr(target.name, attr, this, line)
             }
         }
         if (target is PyBuiltin) {
@@ -858,7 +903,7 @@ class PythonInterpreter(
         if (target is PyExceptionValue) {
             return when (attr) {
                 "args" -> PyTuple(listOf(target.message))
-                "__class__" -> PyBuiltinType(target.typeName) { exArgs, _ ->
+                "__class__" -> target.pyClass ?: PyBuiltinType(target.typeName) { exArgs, _ ->
                     PyExceptionValue(target.typeName, exArgs.joinToString(", ") { PythonStdlib.formatPyStr(it) })
                 }
                 else -> throw PyInterpreterException("AttributeError: '${target.typeName}' object has no attribute '$attr'", line, "AttributeError")
@@ -866,67 +911,6 @@ class PythonInterpreter(
         }
         if (target is PyNdArray) {
             return PythonNumpyModule.resolveAttr(target, attr, line)
-        }
-        if (target is PyBytes) {
-            return when (attr) {
-                "decode" -> PyBuiltin("decode") { args, _ ->
-                    val enc = args.firstOrNull()?.toString() ?: "utf-8"
-                    String(target.bytes, charset(enc))
-                }
-                "hex" -> PyBuiltin("hex") { _, _ ->
-                    target.bytes.joinToString("") { "%02x".format(it) }
-                }
-                "startswith" -> PyBuiltin("startswith") { args, _ ->
-                    val prefix = when (val p = args.firstOrNull()) {
-                        is PyBytes -> p.bytes
-                        is String -> p.toByteArray(Charsets.UTF_8)
-                        else -> ByteArray(0)
-                    }
-                    target.bytes.size >= prefix.size && target.bytes.copyOfRange(0, prefix.size).contentEquals(prefix)
-                }
-                "endswith" -> PyBuiltin("endswith") { args, _ ->
-                    val suffix = when (val p = args.firstOrNull()) {
-                        is PyBytes -> p.bytes
-                        is String -> p.toByteArray(Charsets.UTF_8)
-                        else -> ByteArray(0)
-                    }
-                    target.bytes.size >= suffix.size && target.bytes.copyOfRange(target.bytes.size - suffix.size, target.bytes.size).contentEquals(suffix)
-                }
-                "split" -> PyBuiltin("split") { args, _ ->
-                    val sepArg = args.firstOrNull()
-                    if (sepArg == null) {
-                        val s = String(target.bytes, Charsets.ISO_8859_1)
-                        s.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.map { PyBytes(it.toByteArray(Charsets.ISO_8859_1)) }.toMutableList<Any?>()
-                    } else {
-                        val sepBytes = (sepArg as? PyBytes)?.bytes ?: sepArg.toString().toByteArray(Charsets.ISO_8859_1)
-                        val s = String(target.bytes, Charsets.ISO_8859_1)
-                        val sepStr = String(sepBytes, Charsets.ISO_8859_1)
-                        s.split(sepStr).map { PyBytes(it.toByteArray(Charsets.ISO_8859_1)) }.toMutableList<Any?>()
-                    }
-                }
-                "strip" -> PyBuiltin("strip") { _, _ ->
-                    PyBytes(String(target.bytes, Charsets.ISO_8859_1).trim().toByteArray(Charsets.ISO_8859_1))
-                }
-                "replace" -> PyBuiltin("replace") { args, _ ->
-                    val oldB = (args.getOrNull(0) as? PyBytes)?.bytes ?: ByteArray(0)
-                    val newB = (args.getOrNull(1) as? PyBytes)?.bytes ?: ByteArray(0)
-                    val s = String(target.bytes, Charsets.ISO_8859_1).replace(String(oldB, Charsets.ISO_8859_1), String(newB, Charsets.ISO_8859_1))
-                    PyBytes(s.toByteArray(Charsets.ISO_8859_1))
-                }
-                "join" -> PyBuiltin("join") { args, _ ->
-                    val items = PythonStdlib.toIterable(args.firstOrNull(), line, this)
-                    val out = java.io.ByteArrayOutputStream()
-                    var first = true
-                    for (item in items) {
-                        if (!first) out.write(target.bytes)
-                        first = false
-                        val part = (item as? PyBytes)?.bytes ?: item?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
-                        out.write(part)
-                    }
-                    PyBytes(out.toByteArray())
-                }
-                else -> throw PyInterpreterException("AttributeError: 'bytes' object has no attribute '$attr'", line, "AttributeError")
-            }
         }
         return PythonStdlib.getBuiltinMethod(target, attr, this, line)
     }

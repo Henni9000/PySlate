@@ -158,7 +158,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
             if (!match("if")) throw PyInterpreterException("SyntaxError: expected 'if' in conditional expression", line, "SyntaxError")
             val cond = parseOr()
             if (!match("else")) throw PyInterpreterException("SyntaxError: expected 'else' in conditional expression", line, "SyntaxError")
-            return if (PythonStdlib.isTruthy(cond)) {
+            return if (PythonStdlib.isTruthy(cond, interp)) {
                 skipExpressionUntil(setOf(",", ")", "]", "}", "for", "=", ":=", ":"))
                 ExprParser(trueTokens, scope, line).parseOr()
             } else {
@@ -169,7 +169,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         suspend fun parseOr(): Any? {
             var left = parseAnd()
             while (match("or")) {
-                if (PythonStdlib.isTruthy(left)) {
+                if (PythonStdlib.isTruthy(left, interp)) {
                     skipExpressionUntil(setOf("or", "if", "else", "for", ",", ")", "]", "}", ":", "=", ":="))
                 } else {
                     left = parseAnd()
@@ -181,7 +181,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         suspend fun parseAnd(): Any? {
             var left = parseNot()
             while (match("and")) {
-                if (!PythonStdlib.isTruthy(left)) {
+                if (!PythonStdlib.isTruthy(left, interp)) {
                     skipExpressionUntil(setOf("and", "or", "if", "else", "for", ",", ")", "]", "}", ":", "=", ":="))
                 } else {
                     left = parseNot()
@@ -191,7 +191,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         }
 
         suspend fun parseNot(): Any? {
-            if (match("not")) return !PythonStdlib.isTruthy(parseNot())
+            if (match("not")) return !PythonStdlib.isTruthy(parseNot(), interp)
             return parseComparison()
         }
 
@@ -210,14 +210,11 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                     val stepRes = when (op) {
                         "==" -> pyEquals(left, right)
                         "!=" -> !pyEquals(left, right)
-                        "<" -> PythonStdlib.compareValues(left, right) < 0
-                        "<=" -> PythonStdlib.compareValues(left, right) <= 0
-                        ">" -> PythonStdlib.compareValues(left, right) > 0
-                        ">=" -> PythonStdlib.compareValues(left, right) >= 0
-                        "in" -> PythonStdlib.containsValue(right, left)
+                        "<", "<=", ">", ">=" -> PythonStdlib.compareRelation(op, left, right, interp, line)
+                        "in" -> PythonStdlib.containsValue(right, left, interp)
                         "is" -> {
                             val eq = left === right || (left == null && right == null) ||
-                                (left is Boolean && left == right) ||
+                                (left is Boolean && right is Boolean && left == right) ||
                                 (left is Long && right is Long && left == right)
                             if (negated) !eq else eq
                         }
@@ -230,7 +227,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                     consume(); consume()
                     val right = parseBitOr()
                     hasChain = true
-                    chainResult = chainResult && !PythonStdlib.containsValue(right, left)
+                    chainResult = chainResult && !PythonStdlib.containsValue(right, left, interp)
                     left = right
                 } else break
             }
@@ -240,15 +237,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         suspend fun parseBitOr(): Any? {
             var left = parseBitXor()
             while (match("|")) {
-                val right = parseBitXor()
-                left = when {
-                    left is PySet && right is PySet -> PySet(LinkedHashSet(left.items + right.items))
-                    left is Map<*, *> && right is Map<*, *> -> linkedMapOf<Any?, Any?>().apply {
-                        left.forEach { (k, v) -> put(k, v) }
-                        right.forEach { (k, v) -> put(k, v) }
-                    }
-                    else -> PythonStdlib.toLong(left) or PythonStdlib.toLong(right)
-                }
+                left = applyBinary("|", left, parseBitXor(), line)
             }
             return left
         }
@@ -256,8 +245,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         suspend fun parseBitXor(): Any? {
             var left = parseBitAnd()
             while (match("^")) {
-                val right = parseBitAnd()
-                left = PythonStdlib.toLong(left) xor PythonStdlib.toLong(right)
+                left = applyBinary("^", left, parseBitAnd(), line)
             }
             return left
         }
@@ -265,9 +253,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         suspend fun parseBitAnd(): Any? {
             var left = parseShift()
             while (match("&")) {
-                val right = parseShift()
-                left = if (left is PySet && right is PySet) PySet(LinkedHashSet(left.items.filter { it in right.items }))
-                else PythonStdlib.toLong(left) and PythonStdlib.toLong(right)
+                left = applyBinary("&", left, parseShift(), line)
             }
             return left
         }
@@ -276,8 +262,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
             var left = parseAddSub()
             while (isSym(peek(), "<<") || isSym(peek(), ">>")) {
                 val op = consume().text
-                val right = PythonStdlib.toLong(parseAddSub()).toInt()
-                left = if (op == "<<") PythonStdlib.toLong(left) shl right else PythonStdlib.toLong(left) shr right
+                left = applyBinary(op, left, parseAddSub(), line)
             }
             return left
         }
@@ -309,6 +294,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                     when (v) {
                         is Long -> -v
                         is Int -> -v.toLong()
+                        is PyComplex -> PyComplex(-v.real, -v.imag)
                         is Number -> -v.toDouble()
                         is Boolean -> if (v) -1L else 0L
                         is PyInstance -> {
@@ -325,19 +311,37 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                 match("+") -> {
                     val v = parseUnary()
                     when (v) {
+                        is Long, is Double, is Int, is PyComplex -> v
+                        is Number -> v.toDouble()
                         is Boolean -> if (v) 1L else 0L
                         is PyInstance -> {
                             val posFn = v.fields["__pos__"] ?: interp.lookupClassMember(v.pyClass, "__pos__")
                             when (posFn) {
                                 is PyFunction -> interp.callCallable(PyBoundMethod(v, posFn), emptyList(), emptyMap(), line)
                                 is PyBuiltin -> posFn.invoke(if (posFn.isStatic) emptyList() else listOf(v), emptyMap())
-                                else -> v
+                                else -> throw PyInterpreterException("TypeError: bad operand type for unary +: '${v.pyClass.name}'", line, "TypeError")
                             }
                         }
-                        else -> v
+                        else -> throw PyInterpreterException("TypeError: bad operand type for unary +: '${PythonStdlib.pyTypeName(v)}'", line, "TypeError")
                     }
                 }
-                match("~") -> PythonStdlib.toLong(parseUnary()).inv()
+                match("~") -> {
+                    val v = parseUnary()
+                    when (v) {
+                        is Long -> v.inv()
+                        is Int -> v.toLong().inv()
+                        is Boolean -> if (v) -2L else -1L
+                        is PyInstance -> {
+                            val invFn = v.fields["__invert__"] ?: interp.lookupClassMember(v.pyClass, "__invert__")
+                            when (invFn) {
+                                is PyFunction -> interp.callCallable(PyBoundMethod(v, invFn), emptyList(), emptyMap(), line)
+                                is PyBuiltin -> invFn.invoke(if (invFn.isStatic) emptyList() else listOf(v), emptyMap())
+                                else -> throw PyInterpreterException("TypeError: bad operand type for unary ~: '${v.pyClass.name}'", line, "TypeError")
+                            }
+                        }
+                        else -> throw PyInterpreterException("TypeError: bad operand type for unary ~: '${PythonStdlib.pyTypeName(v)}'", line, "TypeError")
+                    }
+                }
                 match("await") -> parseUnary()
                 else -> parsePower()
             }
@@ -586,14 +590,17 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
             line: Int,
             closing: String
         ): MutableList<Any?> {
-            data class CompClause(val target: PyTarget, val iterTokens: List<PyToken>, val condTokens: List<PyToken>?)
+            data class CompClause(val target: PyTarget, val iterTokens: List<PyToken>, val condTokensList: List<List<PyToken>>)
             val clauses = mutableListOf<CompClause>()
             while (match("for")) {
                 val targetToks = collectUntilTopLevel(listOf("in"))
                 if (!match("in")) throw PyInterpreterException("SyntaxError: expected 'in' in comprehension", line, "SyntaxError")
                 val iterToks = collectUntilTopLevel(listOf("if", "for", closing))
-                val condToks = if (match("if")) collectUntilTopLevel(listOf("for", closing)) else null
-                clauses.add(CompClause(PyParser.parseTarget(targetToks, line), iterToks, condToks))
+                val conds = mutableListOf<List<PyToken>>()
+                while (match("if")) {
+                    conds.add(collectUntilTopLevel(listOf("if", "for", closing)))
+                }
+                clauses.add(CompClause(PyParser.parseTarget(targetToks, line), iterToks, conds))
             }
 
             val results = mutableListOf<Any?>()
@@ -612,9 +619,9 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                     interp.checkExecutionLimits(line)
                     val stepScope = PyScope(parent = curScope)
                     assignTargetLocal(c.target, item, stepScope, line)
-                    val keep = if (c.condTokens != null) {
-                        PythonStdlib.isTruthy(ExprParser(c.condTokens, stepScope, line).parseTernary())
-                    } else true
+                    val keep = c.condTokensList.all { condToks ->
+                        PythonStdlib.isTruthy(ExprParser(condToks, stepScope, line).parseTernary(), interp)
+                    }
                     if (keep) runClause(idx + 1, stepScope)
                 }
             }
@@ -639,16 +646,62 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         }
     }
 
+    private suspend fun evalTargetSubscriptKey(keyTokens: List<PyToken>, scope: PyScope, line: Int): Any? {
+        val colonCount = countTopLevelSymbol(keyTokens, ":")
+        if (colonCount > 0 && countTopLevelSymbol(keyTokens, ",") == 0) {
+            val parts = splitTopLevelSymbol(keyTokens, ":")
+            val start = if (parts.getOrNull(0).isNullOrEmpty()) null else evalExprTokens(parts[0], scope, line)
+            val stop = if (parts.getOrNull(1).isNullOrEmpty()) null else evalExprTokens(parts[1], scope, line)
+            val step = if (parts.size > 2 && !parts[2].isNullOrEmpty()) evalExprTokens(parts[2], scope, line) else null
+            return PySlice(start, stop, step)
+        }
+        return evalExprTokens(keyTokens, scope, line)
+    }
+
+    private fun countTopLevelSymbol(tokens: List<PyToken>, sym: String): Int {
+        var depth = 0
+        var count = 0
+        for (t in tokens) {
+            if (t.type == PyTokenType.SYMBOL) {
+                when (t.text) {
+                    "(", "[", "{" -> depth++
+                    ")", "]", "}" -> depth = (depth - 1).coerceAtLeast(0)
+                    sym -> if (depth == 0) count++
+                }
+            }
+        }
+        return count
+    }
+
+    private fun splitTopLevelSymbol(tokens: List<PyToken>, sym: String): List<List<PyToken>> {
+        val out = mutableListOf<List<PyToken>>()
+        var depth = 0
+        var start = 0
+        for (i in tokens.indices) {
+            val t = tokens[i]
+            if (t.type == PyTokenType.SYMBOL) {
+                when (t.text) {
+                    "(", "[", "{" -> depth++
+                    ")", "]", "}" -> depth = (depth - 1).coerceAtLeast(0)
+                    sym -> if (depth == 0) { out.add(tokens.subList(start, i)); start = i + 1 }
+                }
+            }
+        }
+        out.add(tokens.subList(start, tokens.size))
+        return out
+    }
+
     suspend fun evalTargetCurrentValue(target: PyTarget, scope: PyScope, line: Int): Any? {
         return when (target) {
             is PyTarget.Name -> if (scope.contains(target.name)) scope.get(target.name)
             else throw PyInterpreterException("NameError: name '${target.name}' is not defined", line, "NameError")
             is PyTarget.Attr -> interp.resolveAttr(evalExprTokens(target.objTokens, scope, line), target.attr, line)
-            is PyTarget.Subscript -> indexValue(
-                evalExprTokens(target.objTokens, scope, line),
-                evalExprTokens(target.keyTokens, scope, line),
-                line
-            )
+            is PyTarget.Subscript -> {
+                val container = evalExprTokens(target.objTokens, scope, line)
+                val key = evalTargetSubscriptKey(target.keyTokens, scope, line)
+                if (key is PySlice) sliceValue(container, key.start, key.stop, key.step, line)
+                else indexValue(container, key, line)
+            }
             else -> throw PyInterpreterException("SyntaxError: invalid target for augmented assignment", line, "SyntaxError")
         }
     }
@@ -662,7 +715,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
             }
             is PyTarget.Subscript -> {
                 val container = evalExprTokens(target.objTokens, scope, line)
-                val key = evalExprTokens(target.keyTokens, scope, line)
+                val key = evalTargetSubscriptKey(target.keyTokens, scope, line)
                 when (container) {
                     is MutableMap<*, *> -> {
                         @Suppress("UNCHECKED_CAST")
@@ -671,10 +724,30 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                     is MutableList<*> -> {
                         @Suppress("UNCHECKED_CAST")
                         val list = container as MutableList<Any?>
-                        var idx = PythonStdlib.toLong(key).toInt()
-                        if (idx < 0) idx += list.size
-                        if (idx in list.indices) list[idx] = value
-                        else throw PyInterpreterException("IndexError: list assignment index out of range", line, "IndexError")
+                        if (key is PySlice) {
+                            assignListSlice(list, key, value, line)
+                        } else {
+                            var idx = PythonStdlib.toLong(key).toInt()
+                            if (idx < 0) idx += list.size
+                            if (idx in list.indices) list[idx] = value
+                            else throw PyInterpreterException("IndexError: list assignment index out of range", line, "IndexError")
+                        }
+                    }
+                    is PyByteArray -> {
+                        if (key is PySlice) {
+                            val rep = PythonStdlib.toIterable(value, line, interp).map { (PythonStdlib.toLong(it).toInt() and 0xFF).toByte() }
+                            val asObj = container.bytes.map { it as Any? }.toMutableList()
+                            assignListSlice(asObj, key, rep, line)
+                            container.bytes.clear()
+                            asObj.forEach { container.bytes.add((((it as? Number)?.toInt() ?: 0) and 0xFF).toByte()) }
+                        } else {
+                            var idx = PythonStdlib.toLong(key).toInt()
+                            if (idx < 0) idx += container.bytes.size
+                            if (idx !in container.bytes.indices) throw PyInterpreterException("IndexError: bytearray index out of range", line, "IndexError")
+                            val byteVal = PythonStdlib.toLong(value).toInt()
+                            if (byteVal !in 0..255) throw PyInterpreterException("ValueError: byte must be in range(0, 256)", line, "ValueError")
+                            container.bytes[idx] = byteVal.toByte()
+                        }
                     }
                     is PyInstance -> {
                         val setItemFn = container.fields["__setitem__"] ?: interp.lookupClassMember(container.pyClass, "__setitem__")
@@ -701,33 +774,83 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                 val items = PythonStdlib.toIterable(value, line, interp).toList()
                 val starIdx = target.items.indexOfFirst { it is PyTarget.Starred }
                 if (starIdx == -1) {
+                    if (items.size < target.items.size) {
+                        throw PyInterpreterException("ValueError: not enough values to unpack (expected ${target.items.size}, got ${items.size})", line, "ValueError")
+                    }
+                    if (items.size > target.items.size) {
+                        throw PyInterpreterException("ValueError: too many values to unpack (expected ${target.items.size})", line, "ValueError")
+                    }
                     target.items.forEachIndexed { idx, part ->
-                        val v = items.getOrElse(idx) {
-                            throw PyInterpreterException("ValueError: not enough values to unpack", line, "ValueError")
-                        }
-                        assignTarget(part, v, scope, line)
+                        assignTarget(part, items[idx], scope, line)
                     }
                 } else {
                     val beforeCount = starIdx
                     val afterCount = target.items.size - 1 - starIdx
-                    for (k in 0 until beforeCount) assignTarget(target.items[k], items.getOrNull(k), scope, line)
-                    val starEnd = (items.size - afterCount).coerceAtLeast(beforeCount)
+                    if (items.size < beforeCount + afterCount) {
+                        throw PyInterpreterException("ValueError: not enough values to unpack (expected at least ${beforeCount + afterCount}, got ${items.size})", line, "ValueError")
+                    }
+                    for (k in 0 until beforeCount) assignTarget(target.items[k], items[k], scope, line)
+                    val starEnd = items.size - afterCount
                     val starred = target.items[starIdx] as PyTarget.Starred
                     assignTarget(starred.inner, items.subList(beforeCount, starEnd).toMutableList(), scope, line)
-                    for (k in 0 until afterCount) assignTarget(target.items[starIdx + 1 + k], items.getOrNull(starEnd + k), scope, line)
+                    for (k in 0 until afterCount) assignTarget(target.items[starIdx + 1 + k], items[starEnd + k], scope, line)
                 }
             }
             is PyTarget.Starred -> assignTarget(target.inner, value, scope, line)
         }
     }
 
+    private fun assignListSlice(list: MutableList<Any?>, slice: PySlice, value: Any?, line: Int) {
+        val step = (slice.step as? Number)?.toInt() ?: 1
+        if (step == 0) throw PyInterpreterException("ValueError: slice step cannot be zero", line, "ValueError")
+        val replacement = PythonStdlib.toIterable(value, line, interp).toList()
+        if (slice.step == null || step == 1) {
+            val len = list.size
+            val rawStart = (slice.start as? Number)?.toInt()?.let { if (it < 0) (len + it).coerceAtLeast(0) else it } ?: 0
+            val rawStop = (slice.stop as? Number)?.toInt()?.let { if (it < 0) (len + it).coerceAtLeast(0) else it } ?: len
+            val s = rawStart.coerceIn(0, len)
+            val e = rawStop.coerceIn(s, len)
+            list.subList(s, e).clear()
+            list.addAll(s, replacement)
+        } else {
+            val idxs = sliceIndices(list.size, slice.start, slice.stop, step)
+            if (replacement.size != idxs.size) {
+                throw PyInterpreterException("ValueError: attempt to assign sequence of size ${replacement.size} to extended slice of size ${idxs.size}", line, "ValueError")
+            }
+            for (k in idxs.indices) {
+                list[idxs[k]] = replacement[k]
+            }
+        }
+    }
+
     private fun assignTargetLocal(target: PyTarget, value: Any?, scope: PyScope, line: Int) {
         when (target) {
-            is PyTarget.Name -> scope.setLocal(target.name, value)
+            is PyTarget.Name -> if (target.name != "_") scope.setLocal(target.name, value)
             is PyTarget.Tuple -> {
                 val items = PythonStdlib.toIterable(value, line, interp).toList()
-                target.items.forEachIndexed { idx, part -> assignTargetLocal(part, items.getOrNull(idx), scope, line) }
+                val starIdx = target.items.indexOfFirst { it is PyTarget.Starred }
+                if (starIdx == -1) {
+                    if (items.size < target.items.size) {
+                        throw PyInterpreterException("ValueError: not enough values to unpack (expected ${target.items.size}, got ${items.size})", line, "ValueError")
+                    }
+                    if (items.size > target.items.size) {
+                        throw PyInterpreterException("ValueError: too many values to unpack (expected ${target.items.size})", line, "ValueError")
+                    }
+                    target.items.forEachIndexed { idx, part -> assignTargetLocal(part, items[idx], scope, line) }
+                } else {
+                    val beforeCount = starIdx
+                    val afterCount = target.items.size - 1 - starIdx
+                    if (items.size < beforeCount + afterCount) {
+                        throw PyInterpreterException("ValueError: not enough values to unpack", line, "ValueError")
+                    }
+                    for (k in 0 until beforeCount) assignTargetLocal(target.items[k], items[k], scope, line)
+                    val starEnd = items.size - afterCount
+                    val starred = target.items[starIdx] as PyTarget.Starred
+                    assignTargetLocal(starred.inner, items.subList(beforeCount, starEnd).toMutableList(), scope, line)
+                    for (k in 0 until afterCount) assignTargetLocal(target.items[starIdx + 1 + k], items[starEnd + k], scope, line)
+                }
             }
+            is PyTarget.Starred -> assignTargetLocal(target.inner, value, scope, line)
             else -> runBlocking { assignTarget(target, value, scope, line) }
         }
     }
@@ -751,17 +874,45 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
             }
             is PyTarget.Subscript -> {
                 val container = evalExprTokens(target.objTokens, scope, line)
-                val key = evalExprTokens(target.keyTokens, scope, line)
+                val key = evalTargetSubscriptKey(target.keyTokens, scope, line)
                 when (container) {
                     is MutableMap<*, *> -> {
                         if (!container.containsKey(key)) throw PyInterpreterException("KeyError: $key", line, "KeyError")
                         container.remove(key)
                     }
                     is MutableList<*> -> {
-                        var idx = PythonStdlib.toLong(key).toInt()
-                        if (idx < 0) idx += container.size
-                        if (idx !in container.indices) throw PyInterpreterException("IndexError: list assignment index out of range", line, "IndexError")
-                        container.removeAt(idx)
+                        if (key is PySlice) {
+                            val step = (key.step as? Number)?.toInt() ?: 1
+                            if (step == 0) throw PyInterpreterException("ValueError: slice step cannot be zero", line, "ValueError")
+                            val idxs = sliceIndices(container.size, key.start, key.stop, step).sortedDescending()
+                            idxs.forEach { container.removeAt(it) }
+                        } else {
+                            var idx = PythonStdlib.toLong(key).toInt()
+                            if (idx < 0) idx += container.size
+                            if (idx !in container.indices) throw PyInterpreterException("IndexError: list assignment index out of range", line, "IndexError")
+                            container.removeAt(idx)
+                        }
+                    }
+                    is PyByteArray -> {
+                        if (key is PySlice) {
+                            val step = (key.step as? Number)?.toInt() ?: 1
+                            if (step == 0) throw PyInterpreterException("ValueError: slice step cannot be zero", line, "ValueError")
+                            val idxs = sliceIndices(container.bytes.size, key.start, key.stop, step).sortedDescending()
+                            idxs.forEach { container.bytes.removeAt(it) }
+                        } else {
+                            var idx = PythonStdlib.toLong(key).toInt()
+                            if (idx < 0) idx += container.bytes.size
+                            if (idx !in container.bytes.indices) throw PyInterpreterException("IndexError: bytearray index out of range", line, "IndexError")
+                            container.bytes.removeAt(idx)
+                        }
+                    }
+                    is PyInstance -> {
+                        val delFn = container.fields["__delitem__"] ?: interp.lookupClassMember(container.pyClass, "__delitem__")
+                        when (delFn) {
+                            is PyFunction -> interp.callCallable(PyBoundMethod(container, delFn), listOf(key), emptyMap(), line)
+                            is PyBuiltin -> interp.callCallable(PyBoundBuiltin(container, delFn), listOf(key), emptyMap(), line)
+                            else -> throw PyInterpreterException("TypeError: '${container.pyClass.name}' object does not support item deletion", line, "TypeError")
+                        }
                     }
                 }
             }
@@ -839,10 +990,15 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
     }
 
     fun applyBinary(op: String, left: Any?, right: Any?, line: Int): Any? {
-        if (op == "@" || left is PyNdArray || right is PyNdArray) {
+        if (left is PyNdArray || right is PyNdArray) {
             PythonNumpyModule.applyBinary(op, left, right, line)?.let { return it }
         }
+        if (op == "%" && left is String) {
+            return PythonStdlib.printfFormat(left, right, line)
+        }
         if (op == "+" && left is PyBytes && right is PyBytes) return PyBytes(left.bytes + right.bytes)
+        if (op == "+" && left is PyByteArray && right is PyByteArray) return PyByteArray(left.toByteArray() + right.toByteArray())
+        if (op == "+" && left is PyByteArray && right is PyBytes) return PyByteArray(left.toByteArray() + right.bytes)
         if (op == "*" && left is PyBytes && right is Number) {
             val count = right.toInt().coerceIn(0, 50_000)
             val baos = java.io.ByteArrayOutputStream(left.bytes.size * count)
@@ -865,9 +1021,19 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
             repeat(right.toInt().coerceIn(0, 50_000)) { out.addAll(left.items) }
             return PyTuple(out)
         }
+        if (op == "*" && left is Number && right is PyTuple) {
+            val out = mutableListOf<Any?>()
+            repeat(left.toInt().coerceIn(0, 50_000)) { out.addAll(right.items) }
+            return PyTuple(out)
+        }
         if (op == "*" && left is List<*> && right is Number) {
             val out = mutableListOf<Any?>()
             repeat(right.toInt().coerceIn(0, 50_000)) { out.addAll(left) }
+            return out
+        }
+        if (op == "*" && left is Number && right is List<*>) {
+            val out = mutableListOf<Any?>()
+            repeat(left.toInt().coerceIn(0, 50_000)) { out.addAll(right) }
             return out
         }
         if (op == "/" && left is PyInstance && left.pyClass.name == "Path") {
@@ -878,6 +1044,8 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
             val dunderName = when (op) {
                 "+" -> "__add__"; "-" -> "__sub__"; "*" -> "__mul__"
                 "/" -> "__truediv__"; "//" -> "__floordiv__"; "%" -> "__mod__"; "**" -> "__pow__"
+                "@" -> "__matmul__"; "&" -> "__and__"; "|" -> "__or__"; "^" -> "__xor__"
+                "<<" -> "__lshift__"; ">>" -> "__rshift__"
                 else -> null
             }
             if (dunderName != null) {
@@ -894,7 +1062,8 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         if (right is PyInstance) {
             val rdunder = when (op) {
                 "+" -> "__radd__"; "-" -> "__rsub__"; "*" -> "__rmul__"
-                "/" -> "__rtruediv__"; "//" -> "__rfloordiv__"; "%" -> "__rmod__"
+                "/" -> "__rtruediv__"; "//" -> "__rfloordiv__"; "%" -> "__rmod__"; "**" -> "__rpow__"
+                "@" -> "__rmatmul__"; "&" -> "__rand__"; "|" -> "__ror__"; "^" -> "__rxor__"
                 else -> null
             }
             if (rdunder != null) {
@@ -908,8 +1077,68 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                 }
             }
         }
-        if (op == "-" && left is PySet && right is PySet) {
-            return PySet(LinkedHashSet(left.items.filterNot { it in right.items }))
+        // Set / FrozenSet set operations
+        if ((left is PySet || left is PyFrozenSet) && (right is PySet || right is PyFrozenSet)) {
+            val lItems = if (left is PySet) left.items else (left as PyFrozenSet).items
+            val rItems = if (right is PySet) right.items else (right as PyFrozenSet).items
+            val resItems: LinkedHashSet<Any?>? = when (op) {
+                "|" -> LinkedHashSet(lItems + rItems)
+                "&" -> LinkedHashSet(lItems.filter { it in rItems })
+                "-" -> LinkedHashSet(lItems.filterNot { it in rItems })
+                "^" -> LinkedHashSet(lItems.filterNot { it in rItems } + rItems.filterNot { it in lItems })
+                else -> null
+            }
+            if (resItems != null) {
+                return if (left is PyFrozenSet) PyFrozenSet(resItems) else PySet(resItems)
+            }
+        }
+        if (op == "|" && left is Map<*, *> && right is Map<*, *>) {
+            return linkedMapOf<Any?, Any?>().apply {
+                left.forEach { (k, v) -> put(k, v) }
+                right.forEach { (k, v) -> put(k, v) }
+            }
+        }
+        // Complex arithmetic
+        if (left is PyComplex || right is PyComplex) {
+            val c1 = toComplex(left)
+            val c2 = toComplex(right)
+            return when (op) {
+                "+" -> PyComplex(c1.real + c2.real, c1.imag + c2.imag)
+                "-" -> PyComplex(c1.real - c2.real, c1.imag - c2.imag)
+                "*" -> PyComplex(c1.real * c2.real - c1.imag * c2.imag, c1.real * c2.imag + c1.imag * c2.real)
+                "/" -> {
+                    val denom = c2.real * c2.real + c2.imag * c2.imag
+                    if (denom == 0.0) throw PyInterpreterException("ZeroDivisionError: complex division by zero", line, "ZeroDivisionError")
+                    PyComplex((c1.real * c2.real + c1.imag * c2.imag) / denom, (c1.imag * c2.real - c1.real * c2.imag) / denom)
+                }
+                "**" -> {
+                    val r = kotlin.math.hypot(c1.real, c1.imag)
+                    if (r == 0.0) return if (c2.real == 0.0 && c2.imag == 0.0) PyComplex(1.0, 0.0) else PyComplex(0.0, 0.0)
+                    val theta = kotlin.math.atan2(c1.imag, c1.real)
+                    val logR = kotlin.math.ln(r)
+                    val a = c2.real * logR - c2.imag * theta
+                    val b = c2.imag * logR + c2.real * theta
+                    val expA = kotlin.math.exp(a)
+                    PyComplex(expA * kotlin.math.cos(b), expA * kotlin.math.sin(b))
+                }
+                else -> throw PyInterpreterException("TypeError: unsupported operand type(s) for $op: 'complex'", line, "TypeError")
+            }
+        }
+        if (op in listOf("|", "^", "&", "<<", ">>")) {
+            val a = PythonStdlib.toLong(left)
+            val b = PythonStdlib.toLong(right)
+            if (op == "<<" || op == ">>") {
+                if (b < 0L) throw PyInterpreterException("ValueError: negative shift count", line, "ValueError")
+                return when (op) {
+                    "<<" -> if (b >= 64L) 0L else a shl b.toInt()
+                    else -> if (b >= 64L) (if (a < 0L) -1L else 0L) else a shr b.toInt()
+                }
+            }
+            return when (op) {
+                "|" -> a or b
+                "^" -> a xor b
+                else -> a and b
+            }
         }
         val aDouble = left is Double || left is Float || right is Double || right is Float || op == "/"
         return if (aDouble) {
@@ -941,6 +1170,15 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                 else -> 0L
             }
         }
+    }
+
+    private fun toComplex(v: Any?): PyComplex = when (v) {
+        is PyComplex -> v
+        is Long -> PyComplex(v.toDouble(), 0.0)
+        is Int -> PyComplex(v.toDouble(), 0.0)
+        is Number -> PyComplex(v.toDouble(), 0.0)
+        is Boolean -> PyComplex(if (v) 1.0 else 0.0, 0.0)
+        else -> throw PyInterpreterException("TypeError: expected numeric value, got ${PythonStdlib.pyTypeName(v)}", 0, "TypeError")
     }
 
     private suspend fun interpolateFString(raw: String, scope: PyScope, line: Int): String {
@@ -990,10 +1228,10 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
 
                 val valResult = evalExpr(exprCode, scope, line)
                 val converted: Any? = when (conv) {
-                    'r' -> PythonStdlib.formatPyRepr(valResult)
+                    'r' -> interp.formatPyReprAsync(valResult, line)
                     's' -> interp.formatPyStrAsync(valResult, line)
                     'a' -> PythonStdlib.formatPyAscii(valResult)
-                    else -> if (hasDebugEq && specPart == null) PythonStdlib.formatPyRepr(valResult) else valResult
+                    else -> if (hasDebugEq && specPart == null) interp.formatPyReprAsync(valResult, line) else valResult
                 }
                 val formatted = if (specPart != null) {
                     PythonStdlib.formatSpec(converted, specPart)
@@ -1053,12 +1291,22 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
     }
 
     private fun indexValue(container: Any?, key: Any?, line: Int): Any? {
+        if (key is PySlice) {
+            return sliceValue(container, key.start, key.stop, key.step, line)
+        }
         return when (container) {
             is PyNdArray -> PythonNumpyModule.indexArray(container, key, line)
+            is PyRange -> container.getAt(PythonStdlib.toLong(key), line)
             is PyBytes -> {
                 var idx = PythonStdlib.toLong(key).toInt()
                 if (idx < 0) idx += container.bytes.size
                 if (idx !in container.bytes.indices) throw PyInterpreterException("IndexError: index out of range", line, "IndexError")
+                (container.bytes[idx].toInt() and 0xFF).toLong()
+            }
+            is PyByteArray -> {
+                var idx = PythonStdlib.toLong(key).toInt()
+                if (idx < 0) idx += container.bytes.size
+                if (idx !in container.bytes.indices) throw PyInterpreterException("IndexError: bytearray index out of range", line, "IndexError")
                 (container.bytes[idx].toInt() and 0xFF).toLong()
             }
             is List<*> -> {
@@ -1095,16 +1343,33 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         if (step == 0) throw PyInterpreterException("ValueError: slice step cannot be zero", line, "ValueError")
         return when (container) {
             is PyNdArray -> PythonNumpyModule.sliceArray(container, startVal, stopVal, stepVal, line)
+            is PyRange -> container.sliceRange(startVal, stopVal, stepVal, line)
             is PyBytes -> {
                 val idxs = sliceIndices(container.bytes.size, startVal, stopVal, step)
                 PyBytes(ByteArray(idxs.size) { container.bytes[idxs[it]] })
+            }
+            is PyByteArray -> {
+                val idxs = sliceIndices(container.bytes.size, startVal, stopVal, step)
+                PyByteArray(ByteArray(idxs.size) { container.bytes[idxs[it]] })
             }
             is List<*> -> {
                 val out = sliceIndices(container.size, startVal, stopVal, step).map { container[it] }
                 if (container is PyTuple) PyTuple(out) else out.toMutableList()
             }
             is String -> sliceIndices(container.length, startVal, stopVal, step).map { container[it] }.joinToString("")
-            else -> container
+            is PyInstance -> {
+                val sl = PySlice(startVal, stopVal, stepVal)
+                val instFn = container.fields["__getitem__"]
+                val clsFn = interp.lookupClassMember(container.pyClass, "__getitem__")
+                when {
+                    instFn is PyFunction -> runBlocking { interp.callCallable(PyBoundMethod(container, instFn), listOf(sl), emptyMap(), line) }
+                    instFn is PyBuiltin -> runBlocking { instFn.invoke(listOf(sl), emptyMap()) }
+                    clsFn is PyFunction -> runBlocking { interp.callCallable(PyBoundMethod(container, clsFn), listOf(sl), emptyMap(), line) }
+                    clsFn is PyBuiltin -> runBlocking { clsFn.invoke(if (clsFn.isStatic) listOf(sl) else listOf(container, sl), emptyMap()) }
+                    else -> throw PyInterpreterException("TypeError: '${container.pyClass.name}' object is not subscriptable", line, "TypeError")
+                }
+            }
+            else -> throw PyInterpreterException("TypeError: '${PythonStdlib.pyTypeName(container)}' object is not subscriptable", line, "TypeError")
         }
     }
 
@@ -1129,6 +1394,10 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
 
     private fun parseNumberLiteral(text: String): Any {
         val clean = text.replace("_", "")
+        if (clean.endsWith("j", ignoreCase = true)) {
+            val imag = clean.dropLast(1).toDoubleOrNull() ?: 0.0
+            return PyComplex(0.0, imag)
+        }
         if (clean.startsWith("0x", ignoreCase = true)) return clean.drop(2).toLong(16)
         if (clean.startsWith("0b", ignoreCase = true)) return clean.drop(2).toLong(2)
         if (clean.startsWith("0o", ignoreCase = true)) return clean.drop(2).toLong(8)

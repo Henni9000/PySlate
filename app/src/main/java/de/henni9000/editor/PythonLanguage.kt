@@ -112,7 +112,7 @@ class PythonLanguage(
             "break", "class", "continue", "def", "del", "elif", "else", "except",
             "finally", "for", "from", "global", "if", "import", "in", "is",
             "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try",
-            "while", "with", "yield", "match", "case"
+            "while", "with", "yield", "match", "case", "_"
         )
 
         val PYTHON_BUILTINS = listOf(
@@ -144,7 +144,7 @@ class PythonLanguage(
             "all" to "all(iterable)"
         )
 
-        val BUILTIN_NAMES: Set<String> = PYTHON_BUILTINS.map { it.first }.toSet()
+        val BUILTIN_NAMES: Set<String> = PythonCompletionCatalog.BUILTIN_FUNCTIONS.map { it.name }.toSet()
 
         val PYTHON_STDLIB_MODULES = PythonCompletionCatalog.STDLIB_MODULES
     }
