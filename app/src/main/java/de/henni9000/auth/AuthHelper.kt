@@ -21,7 +21,6 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
-import de.henni9000.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -49,12 +48,12 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-internal fun resolveDefaultWebClientId(context: Context): String? =
-    try {
-        context.getString(R.string.default_web_client_id).trim().takeIf { it.isNotEmpty() }
-    } catch (_: Exception) {
-        null
-    }
+@Suppress("DiscouragedApi")
+internal fun resolveDefaultWebClientId(context: Context): String? {
+    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+    if (resId == 0) return null
+    return runCatching { context.getString(resId).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+}
 
 fun attemptAutoSignIn(
     context: Context,
@@ -127,7 +126,7 @@ fun onGoogleSignInClicked(
     }
     val clientId = resolveDefaultWebClientId(activity)
     if (clientId == null) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
+        onAuthError("Google Sign-In is not configured in this build (google-services.json was missing during APK compilation).")
         return
     }
     val auth = safeFirebaseAuth()
