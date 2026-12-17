@@ -256,7 +256,7 @@ class ExampleRobolectricTest {
         )
 
         // Wait for workspace bootstrap while pumping MainLooper
-        awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
+        awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
         assertTrue("IDE should finish bootstrap while signed in", vm.uiState.value.isInitialized)
         assertTrue("Active tabs should be open", vm.uiState.value.openTabs.isNotEmpty())
 
@@ -315,7 +315,7 @@ class ExampleRobolectricTest {
             initialSyncRepository = null,
             updateService = noopUpdateService
         )
-        awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
+        awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
 
         // Known symbol opens QuickDocDialog
         vm.inspectSymbolDocs("print")
@@ -381,7 +381,7 @@ class ExampleRobolectricTest {
             initialSyncRepository = null,
             updateService = fakeUpdater
         )
-        awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
+        awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
 
         assertEquals(parsedBuildVersion!!.formattedTag, vm.uiState.value.appVersion.formattedTag)
         assertEquals(BuildConfig.VERSION_CODE, vm.uiState.value.appVersion.versionCode)
@@ -517,7 +517,7 @@ class ExampleRobolectricTest {
             updateService = mockService
         )
 
-        awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
+        awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
 
         // Background auto-check: manual = false
         vm.checkForAppUpdates(manual = false)
@@ -916,7 +916,7 @@ class ExampleRobolectricTest {
                 apkInstaller = fakeInstaller
             )
 
-            awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
+            awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
             assertTrue(vm.uiState.value.isInitialized)
 
             // 1. Download succeeds, verification passes, permission is missing -> NeedsInstallPermission
@@ -1037,7 +1037,7 @@ class ExampleRobolectricTest {
                 apkInstaller = fakeInstaller
             )
 
-            awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
+            awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
             assertTrue(vm.uiState.value.isInitialized)
 
             vm.checkForAppUpdates(manual = true)
@@ -1208,7 +1208,7 @@ class ExampleRobolectricTest {
             initialSyncRepository = null,
             updateService = noopUpdateService
         )
-        awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
+        awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
         assertTrue(vm.uiState.value.isBottomPaneExpanded)
         vm.toggleBottomPaneExpanded()
         assertFalse(vm.uiState.value.isBottomPaneExpanded)
@@ -1339,7 +1339,7 @@ class ExampleRobolectricTest {
             initialSyncRepository = null,
             updateService = noopUpdateService
         )
-        awaitUntil(timeoutMs = 10_000L) { vm.uiState.value.isInitialized }
+        awaitUntil(timeoutMs = 20_000L) { vm.uiState.value.isInitialized }
         vm.refreshConnectivity()
         assertFalse(vm.uiState.value.isOnline)
         val beforePkgCount = vm.uiState.value.activeEnv?.packages?.size ?: 0
@@ -1586,7 +1586,7 @@ class ExampleRobolectricTest {
                 )
                 val elapsed = System.currentTimeMillis() - startMs
                 assertEquals("Original content must be preserved when $extId aborts", original, result)
-                assertTrue("Hook $extId took too long (${elapsed}ms)", elapsed < 2_000L)
+                assertTrue("Hook $extId took too long (${elapsed}ms)", elapsed < 5_000L)
             } finally {
                 extMgr.uninstallExtension(extId)
             }

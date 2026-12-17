@@ -28,7 +28,7 @@ class PythonStdlibAndBuiltinsParityTest {
 
     private fun runRealPython3(source: String): String? {
         val bin = python3Binary ?: return null
-        val proc = ProcessBuilder(bin, "-c", source.trimIndent()).redirectErrorStream(true).start()
+        val proc = ProcessBuilder(bin, "-W", "ignore", "-c", source.trimIndent()).redirectErrorStream(true).start()
         val out = proc.inputStream.bufferedReader().readText().trimEnd('\r', '\n')
         val code = proc.waitFor()
         require(code == 0) { "CPython failed ($code): $out" }

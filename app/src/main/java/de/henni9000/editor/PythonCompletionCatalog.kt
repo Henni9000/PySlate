@@ -33,7 +33,7 @@ object PythonCompletionCatalog {
         "break", "case", "class", "continue", "def", "del", "elif", "else", "except",
         "finally", "for", "from", "global", "if", "import", "in", "is",
         "lambda", "match", "nonlocal", "not", "or", "pass", "raise", "return", "try",
-        "while", "with", "yield"
+        "type", "while", "with", "yield"
     )
 
     val BUILTIN_FUNCTIONS: List<CompletionMemberSpec> = listOf(
@@ -154,6 +154,7 @@ object PythonCompletionCatalog {
         CompletionMemberSpec("OverflowError", "OverflowError(*args)", CompletionSuggestionKind.CLASS, "Result too large to represent", "()"),
         CompletionMemberSpec("PermissionError", "PermissionError(*args)", CompletionSuggestionKind.CLASS, "Insufficient permissions", "()"),
         CompletionMemberSpec("ProcessLookupError", "ProcessLookupError(*args)", CompletionSuggestionKind.CLASS, "Process not found", "()"),
+        CompletionMemberSpec("PythonFinalizationError", "PythonFinalizationError(*args)", CompletionSuggestionKind.CLASS, "Operation blocked during interpreter finalization", "()"),
         CompletionMemberSpec("RecursionError", "RecursionError(*args)", CompletionSuggestionKind.CLASS, "Maximum recursion depth exceeded", "()"),
         CompletionMemberSpec("ReferenceError", "ReferenceError(*args)", CompletionSuggestionKind.CLASS, "Weak reference proxy error", "()"),
         CompletionMemberSpec("RuntimeError", "RuntimeError(*args)", CompletionSuggestionKind.CLASS, "Unspecified run-time error", "()"),
@@ -321,6 +322,7 @@ object PythonCompletionCatalog {
             CompletionMemberSpec("denominator", "int.denominator -> int", CompletionSuggestionKind.FIELD, "", ""),
             CompletionMemberSpec("from_bytes", "int.from_bytes(bytes, byteorder='big', *, signed=False) -> int", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("imag", "int.imag -> int", CompletionSuggestionKind.FIELD, "", ""),
+            CompletionMemberSpec("is_integer", "int.is_integer() -> bool", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("numerator", "int.numerator -> int", CompletionSuggestionKind.FIELD, "", ""),
             CompletionMemberSpec("real", "int.real -> int", CompletionSuggestionKind.FIELD, "", ""),
             CompletionMemberSpec("to_bytes", "int.to_bytes(length=1, byteorder='big', *, signed=False) -> bytes", CompletionSuggestionKind.METHOD)

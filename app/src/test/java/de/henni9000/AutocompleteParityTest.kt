@@ -123,7 +123,7 @@ class AutocompleteParityTest {
         assertTrue(labelsAtEnd("{\"a\": 1}.").containsAll(listOf("get", "keys", "items", "popitem")))
         assertTrue(labelsAtEnd("{1, 2, 3}.").containsAll(listOf("add", "union", "issubset", "symmetric_difference")))
         assertTrue(labelsAtEnd("(1, 2).").containsAll(listOf("count", "index")))
-        assertTrue(labelsAtEnd("(42).").containsAll(listOf("bit_length", "to_bytes", "as_integer_ratio")))
+        assertTrue(labelsAtEnd("(42).").containsAll(listOf("bit_length", "to_bytes", "as_integer_ratio", "is_integer")))
         assertTrue(
             labelsAtEnd(
                 """

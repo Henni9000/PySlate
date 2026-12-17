@@ -112,7 +112,7 @@ class PythonLanguage(
             "break", "class", "continue", "def", "del", "elif", "else", "except",
             "finally", "for", "from", "global", "if", "import", "in", "is",
             "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try",
-            "while", "with", "yield", "match", "case", "_"
+            "while", "with", "yield", "match", "case", "type", "_"
         )
 
         val PYTHON_BUILTINS = listOf(

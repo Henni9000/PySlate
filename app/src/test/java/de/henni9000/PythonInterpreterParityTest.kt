@@ -38,7 +38,7 @@ class PythonInterpreterParityTest {
 
     private fun runRealPython3(source: String, workspace: File? = null): String? {
         val bin = python3Binary ?: return null
-        val proc = ProcessBuilder(bin, "-c", source).apply {
+        val proc = ProcessBuilder(bin, "-W", "ignore", "-c", source).apply {
             if (workspace != null) directory(workspace)
             redirectErrorStream(true)
         }.start()

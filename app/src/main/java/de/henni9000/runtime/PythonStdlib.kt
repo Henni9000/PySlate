@@ -2911,6 +2911,7 @@ object PythonStdlib {
                     java.lang.Long.bitCount(if (n < 0) -n else n).toLong()
                 }
                 "as_integer_ratio" -> PyBuiltin("as_integer_ratio") { _, _ -> PyTuple(listOf(n, 1L)) }
+                "is_integer" -> PyBuiltin("is_integer") { _, _ -> true }
                 "to_bytes" -> PyBuiltin("to_bytes") { args, kwargs ->
                     val length = (kwargs["length"] ?: args.getOrNull(0))?.let { toLong(it).toInt() } ?: 1
                     val byteorder = (kwargs["byteorder"] ?: args.getOrNull(1) ?: "big").toString()

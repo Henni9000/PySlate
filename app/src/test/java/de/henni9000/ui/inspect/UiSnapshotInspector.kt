@@ -61,6 +61,8 @@ object UiSnapshotInspector {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
         }
 
+        val bmpWidth = bitmap.width
+        val bmpHeight = bitmap.height
         val findings = mutableListOf<UiAuditFinding>()
         if (isMostlyUniformBitmap(bitmap)) {
             findings.add(
@@ -69,18 +71,19 @@ object UiSnapshotInspector {
                     severity = "WARN",
                     category = "BLANK_RENDER",
                     element = screenName,
-                    detail = "Rendered bitmap has very low color variance (${bitmap.width}x${bitmap.height})"
+                    detail = "Rendered bitmap has very low color variance (${bmpWidth}x${bmpHeight})"
                 )
             )
         }
+        bitmap.recycle()
 
         findings += auditSemanticsTree(screenName, rootNode, density)
 
         return UiSnapshotResult(
             screenName = screenName,
             pngFile = pngFile,
-            widthPx = bitmap.width,
-            heightPx = bitmap.height,
+            widthPx = bmpWidth,
+            heightPx = bmpHeight,
             findings = findings
         )
     }
