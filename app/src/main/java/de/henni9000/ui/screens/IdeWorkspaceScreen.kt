@@ -134,6 +134,8 @@ private enum class ActiveInputModal {
 fun IdeWorkspaceScreen(
     viewModel: IdeViewModel,
     userEmail: String?,
+    isSigningIn: Boolean = false,
+    authErrorMessage: String? = null,
     onGoogleSignInClicked: () -> Unit,
     onSignOutClicked: () -> Unit
 ) {
@@ -780,6 +782,8 @@ fun IdeWorkspaceScreen(
             userEmail = userEmail,
             syncState = state.syncState,
             cloudProjects = state.cloudProjects,
+            isSigningIn = isSigningIn,
+            authErrorMessage = authErrorMessage,
             onSignInClicked = onGoogleSignInClicked,
             onSignOutClicked = onSignOutClicked,
             onSyncNow = viewModel::syncNowWithCloud,

@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
                 var autoAuthChecked by remember { mutableStateOf(firebaseAuth == null || firebaseAuth.currentUser != null) }
                 var allowLocalMode by remember { mutableStateOf(hasActionableIntent(intent)) }
                 var authError by remember { mutableStateOf<String?>(null) }
+                var isSigningIn by remember { mutableStateOf(false) }
 
                 LaunchedEffect(pendingIntent) {
                     if (pendingIntent != null) {
@@ -97,6 +98,7 @@ class MainActivity : ComponentActivity() {
                             scope = scope,
                             onAuthSuccess = {
                                 authError = null
+                                isSigningIn = false
                                 autoAuthChecked = true
                             },
                             onUnauthenticated = {
@@ -121,20 +123,33 @@ class MainActivity : ComponentActivity() {
                     currentUser == null && !allowLocalMode -> {
                         WelcomeGateScreen(
                             authErrorMessage = authError,
+                            isSigningIn = isSigningIn,
                             onGoogleSignInClicked = {
-                                onGoogleSignInClicked(
-                                    context = context,
-                                    credentialManager = credentialManager,
-                                    scope = scope,
-                                    onAuthSuccess = {
-                                        authError = null
-                                        allowLocalMode = false
-                                    },
-                                    onAuthError = { msg -> authError = msg },
-                                    onAuthCancelled = { authError = null }
-                                )
+                                if (!isSigningIn) {
+                                    isSigningIn = true
+                                    authError = null
+                                    onGoogleSignInClicked(
+                                        context = context,
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onAuthSuccess = {
+                                            isSigningIn = false
+                                            authError = null
+                                            allowLocalMode = false
+                                        },
+                                        onAuthError = { msg ->
+                                            isSigningIn = false
+                                            authError = msg
+                                        },
+                                        onAuthCancelled = {
+                                            isSigningIn = false
+                                            authError = null
+                                        }
+                                    )
+                                }
                             },
                             onContinueLocalClicked = {
+                                isSigningIn = false
                                 authError = null
                                 allowLocalMode = true
                             }
@@ -185,20 +200,35 @@ class MainActivity : ComponentActivity() {
                         IdeWorkspaceScreen(
                             viewModel = ideViewModel,
                             userEmail = currentUser?.email ?: currentUser?.displayName,
+                            isSigningIn = isSigningIn,
+                            authErrorMessage = authError,
                             onGoogleSignInClicked = {
-                                onGoogleSignInClicked(
-                                    context = context,
-                                    credentialManager = credentialManager,
-                                    scope = scope,
-                                    onAuthSuccess = { authError = null },
-                                    onAuthError = { msg ->
-                                        authError = msg
-                                        ideViewModel.showInfoSnackbar("Sign-in error: $msg")
-                                    },
-                                    onAuthCancelled = { authError = null }
-                                )
+                                if (!isSigningIn) {
+                                    isSigningIn = true
+                                    authError = null
+                                    onGoogleSignInClicked(
+                                        context = context,
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onAuthSuccess = {
+                                            isSigningIn = false
+                                            authError = null
+                                        },
+                                        onAuthError = { msg ->
+                                            isSigningIn = false
+                                            authError = msg
+                                            ideViewModel.showInfoSnackbar("Sign-in error: $msg")
+                                        },
+                                        onAuthCancelled = {
+                                            isSigningIn = false
+                                            authError = null
+                                        }
+                                    )
+                                }
                             },
                             onSignOutClicked = {
+                                isSigningIn = false
+                                authError = null
                                 allowLocalMode = true
                                 signOut(credentialManager = credentialManager, scope = scope)
                             }

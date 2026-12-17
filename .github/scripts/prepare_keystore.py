@@ -102,7 +102,7 @@ def verify_keystore(keystore_path: str = "debug.keystore", storepass: str = "and
         )
         if proc.returncode == 0:
             for line in proc.stdout.splitlines():
-                if any(k in line for k in ("Alias name:", "Certificate fingerprints:", "SHA256:", "Valid from:")):
+                if any(k in line for k in ("Alias name:", "Certificate fingerprints:", "SHA1:", "SHA-1:", "SHA256:", "SHA-256:", "Valid from:")):
                     print(f"  {line.strip()}")
         else:
             print(f"Warning: keytool inspection returned code {proc.returncode}: {proc.stderr.strip()}", file=sys.stderr)

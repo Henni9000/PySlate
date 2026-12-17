@@ -1422,6 +1422,8 @@ fun SyncCenterDialog(
     userEmail: String?,
     syncState: SyncState,
     cloudProjects: List<CloudProject>,
+    isSigningIn: Boolean = false,
+    authErrorMessage: String? = null,
     onSignInClicked: () -> Unit,
     onSignOutClicked: () -> Unit,
     onSyncNow: () -> Unit,
@@ -1488,15 +1490,24 @@ fun SyncCenterDialog(
                     if (userEmail == null) {
                         Button(
                             onClick = onSignInClicked,
+                            enabled = !isSigningIn,
                             colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .height(48.dp)
                                 .testTag("sync_google_signin_button")
                         ) {
-                            Icon(Icons.Outlined.Login, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Sign In")
+                            if (isSigningIn) {
+                                CircularProgressIndicator(
+                                    color = onAccent,
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(Icons.Outlined.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Sign In")
+                            }
                         }
                     } else {
                         OutlinedButton(
@@ -1510,6 +1521,23 @@ fun SyncCenterDialog(
                             Spacer(Modifier.width(6.dp))
                             Text("Sign Out", color = SlateWhite)
                         }
+                    }
+                }
+
+                if (userEmail == null && !authErrorMessage.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.errorContainer)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = authErrorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.testTag("sync_auth_error_text")
+                        )
                     }
                 }
 

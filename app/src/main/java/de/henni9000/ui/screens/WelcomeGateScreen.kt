@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.Login
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,6 +49,7 @@ import de.henni9000.ui.theme.SlateWhite
 @Composable
 fun WelcomeGateScreen(
     authErrorMessage: String?,
+    isSigningIn: Boolean = false,
     onGoogleSignInClicked: () -> Unit,
     onContinueLocalClicked: () -> Unit
 ) {
@@ -106,16 +108,28 @@ fun WelcomeGateScreen(
             }
 
             if (!authErrorMessage.isNullOrBlank()) {
-                Text(
-                    text = authErrorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SlateLightGray,
-                    textAlign = TextAlign.Center
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = authErrorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("welcome_auth_error_text")
+                    )
+                }
             }
 
             Button(
                 onClick = onGoogleSignInClicked,
+                enabled = !isSigningIn,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
@@ -126,13 +140,24 @@ fun WelcomeGateScreen(
                     .height(50.dp)
                     .testTag("welcome_google_signin_button")
             ) {
-                Icon(Icons.Outlined.Login, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Sign in with Google")
+                if (isSigningIn) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Signing in…")
+                } else {
+                    Icon(Icons.Outlined.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sign in with Google")
+                }
             }
 
             TextButton(
                 onClick = onContinueLocalClicked,
+                enabled = !isSigningIn,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
