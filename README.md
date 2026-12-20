@@ -4,7 +4,7 @@
 
 **A minimalist, adaptive Python IDE & on-device Python-subset runtime built natively for Android.**
 
-[![Version](https://img.shields.io/badge/Version-v0.10.0__a%20%28Pre--1.0%20Dev%29-F59E0B?style=for-the-badge)](https://github.com/Henni9000/PySlate/releases/tag/v0.10.0_a)
+[![Version](https://img.shields.io/badge/Version-v0.11.0__a%20%28Pre--1.0%20Dev%29-F59E0B?style=for-the-badge)](https://github.com/Henni9000/PySlate/releases/tag/v0.11.0_a)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024--36)-3DDC84?style=for-the-badge&logo=android&logoColor=black)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4%20%7C%20Compose%20M3-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
@@ -27,14 +27,25 @@
 ## Latest Release
 
 <!-- LATEST_RELEASE_START -->
-### Latest Release Overview — [v0.10.0_a](https://github.com/Henni9000/PySlate/releases/tag/v0.10.0_a)
+### Latest Release Overview — [v0.11.0_a](https://github.com/Henni9000/PySlate/releases/tag/v0.11.0_a)
 
-> **Version:** `v0.10.0_a` (build `1000`) · **Date:** `2026-12-16` · **Type:** Feature / Minor Release  
-> **APK Artifact:** [`pyslate-v0.10.0_a-build1000.apk`](https://github.com/Henni9000/PySlate/releases/tag/v0.10.0_a) · [**Open Release on GitHub ↗**](https://github.com/Henni9000/PySlate/releases/tag/v0.10.0_a)
+> **Version:** `v0.11.0_a` (build `1100`) · **Date:** `2026-12-20` · **Type:** Feature / Minor Release  
+> **APK Artifact:** [`pyslate-v0.11.0_a-build1100.apk`](https://github.com/Henni9000/PySlate/releases/tag/v0.11.0_a) · [**Open Release on GitHub ↗**](https://github.com/Henni9000/PySlate/releases/tag/v0.11.0_a)
 
 **Features & Improvements**
-- Enhance Python completion and module introspection
-- Expand stdlib completion catalog and optimize engine caching
+- Add calendar Day IntEnum support to Python runtime
+- Expand Python stdlib parity, REPL input, and UI/UX features
+- Support optional Firebase configuration in CI builds
+- Add loading states and improved error handling for sign-in
+- Add Python language features and improve test stability
+- Enhance Python completion engine and AST support
+
+**Bug Fixes**
+- Improve workflow secrets parsing and UI tests
+- Enforce Locale.ROOT for string formatting and UTF-8 encoding
+
+**Maintenance & Docs**
+- Improve test isolation and DataStore configuration
 <!-- LATEST_RELEASE_END -->
 
 ---
@@ -251,7 +262,7 @@ GitHub Releases are built with `:app:assembleRelease` and signed strictly using 
 > Releases prior to private release signing used a public debug key. Existing users upgrading to a privately signed release APK must perform a **one-time uninstall and reinstall** so Android accepts the new signing certificate. Subsequent privately signed updates upgrade in-place seamlessly.
 
 ### Versioning & Smart In-App Updates
-PySlate is in active pre-1.0 development (`v0.10.0_a`, tracked in [`version.properties`](version.properties)). Every release increments `VERSION_CODE` monotonically so Android can upgrade in-place within the same signing/structure epoch.
+PySlate is in active pre-1.0 development (`v0.11.0_a`, tracked in [`version.properties`](version.properties)). Every release increments `VERSION_CODE` monotonically so Android can upgrade in-place within the same signing/structure epoch.
 
 The automated GitHub Actions pipeline uses a **Smart SemVer Resolver** ([`.github/scripts/resolve_version.py`](.github/scripts/resolve_version.py)) alongside [`.github/scripts/update_readme.py`](.github/scripts/update_readme.py) and [`UPDATE_NOTICE.md`](UPDATE_NOTICE.md):
 - **Small Code Changes (`x.x.+1_a`)** — Triggered by commits prefixed with `fix:`, `bugfix:`, `patch:`, `chore:`, `docs:`, etc. (regardless of diff size) or small unprefixed diffs under 8 files and 250 lines, preserving the active epoch letter (`v0.6.0_a` → `v0.6.1_a`).
