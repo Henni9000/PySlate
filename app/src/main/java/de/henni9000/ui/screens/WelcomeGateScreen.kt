@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Login
@@ -66,6 +68,7 @@ fun WelcomeGateScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 420.dp)
+                .verticalScroll(rememberScrollState())
                 .clip(RoundedCornerShape(20.dp))
                 .background(SlateSurface)
                 .padding(24.dp),

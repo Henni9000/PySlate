@@ -16,13 +16,24 @@ class AutocompleteParityTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    private val python3BinaryAndVersion: Pair<String, String>? by lazy {
+        val candidates = listOf("python3", "/usr/bin/python3", "/usr/local/bin/python3")
+        for (bin in candidates) {
+            val ver = runCatching {
+                val proc = ProcessBuilder(bin, "--version").redirectErrorStream(true).start()
+                val out = proc.inputStream.bufferedReader().readText().trim()
+                if (proc.waitFor() == 0) out else null
+            }.getOrNull()
+            if (ver != null) return@lazy bin to ver
+        }
+        null
+    }
+
     private fun runPyJson(script: String): String {
-        val bin = listOf("/usr/bin/python3", "/usr/local/bin/python3", "python3").firstOrNull { b ->
-            runCatching { ProcessBuilder(b, "--version").start().waitFor() == 0 }.getOrDefault(false)
-        } ?: return ""
+        val (bin, _) = python3BinaryAndVersion ?: return ""
         val proc = ProcessBuilder(bin, "-W", "ignore", "-c", script).redirectErrorStream(true).start()
         val out = proc.inputStream.bufferedReader().readText().trim()
-        require(proc.waitFor() == 0) { "python3 probe failed: $out" }
+        require(proc.waitFor() == 0) { "python3 ($bin) probe failed: $out" }
         return out
     }
 
@@ -46,10 +57,11 @@ class AutocompleteParityTest {
         val expected = pyOut.lines().filter { it.isNotBlank() }.toSet()
         val catalogKw = PythonCompletionCatalog.KEYWORDS.toSet()
         val missingCatalog = expected - catalogKw
-        assertEquals("Missing keywords in PythonCompletionCatalog.KEYWORDS: $missingCatalog", emptySet<String>(), missingCatalog)
+        val pyVersion = python3BinaryAndVersion?.second ?: "unknown"
+        assertEquals("Missing keywords in PythonCompletionCatalog.KEYWORDS ($pyVersion): $missingCatalog", emptySet<String>(), missingCatalog)
         val langKw = PythonLanguage.PYTHON_KEYWORDS
         val missingLang = expected - langKw
-        assertEquals("Missing keywords in PythonLanguage.PYTHON_KEYWORDS: $missingLang", emptySet<String>(), missingLang)
+        assertEquals("Missing keywords in PythonLanguage.PYTHON_KEYWORDS ($pyVersion): $missingLang", emptySet<String>(), missingLang)
     }
 
     @Test
@@ -59,7 +71,8 @@ class AutocompleteParityTest {
         val expected = pyOut.lines().filter { it.isNotBlank() && it !in setOf("True", "False", "None") }.toSet()
         val actual = PythonCompletionCatalog.BUILTIN_FUNCTIONS.map { it.name }.toSet()
         val missing = expected - actual
-        assertEquals("Missing builtins in PythonCompletionCatalog.BUILTIN_FUNCTIONS: $missing", emptySet<String>(), missing)
+        val pyVersion = python3BinaryAndVersion?.second ?: "unknown"
+        assertEquals("Missing builtins in PythonCompletionCatalog.BUILTIN_FUNCTIONS ($pyVersion): $missing", emptySet<String>(), missing)
     }
 
     @Test
@@ -84,7 +97,8 @@ class AutocompleteParityTest {
                 mismatches.add("$typeName missing: $missing")
             }
         }
-        assertEquals("Missing TYPE_MEMBERS vs CPython: $mismatches", emptyList<String>(), mismatches)
+        val pyVersion = python3BinaryAndVersion?.second ?: "unknown"
+        assertEquals("Missing TYPE_MEMBERS vs CPython ($pyVersion): $mismatches", emptyList<String>(), mismatches)
     }
 
     @Test

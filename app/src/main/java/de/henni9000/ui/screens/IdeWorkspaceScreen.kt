@@ -581,6 +581,8 @@ fun IdeWorkspaceScreen(
                                     onSelectTab = viewModel::selectBottomPaneTab,
                                     onToggleExpanded = viewModel::toggleBottomPaneExpanded,
                                     onSubmitRepl = viewModel::submitReplCommand,
+                                    onSubmitStdinInput = viewModel::submitStdinInput,
+                                    onSendStdinEof = viewModel::sendStdinEof,
                                     onClearTerminal = viewModel::clearTerminal,
                                     onStopBackground = viewModel::stopBackgroundScript,
                                     onDebugCommand = viewModel::sendDebugCommand,
@@ -632,7 +634,12 @@ fun IdeWorkspaceScreen(
                                     Text(
                                         text = state.activeTab?.relativePath ?: state.activeProjectName,
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = SlateLightGray
+                                        color = SlateLightGray,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 8.dp)
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                         if (state.isScriptRunning) {
@@ -686,6 +693,8 @@ fun IdeWorkspaceScreen(
                                     onSelectTab = viewModel::selectBottomPaneTab,
                                     onToggleExpanded = viewModel::toggleBottomPaneExpanded,
                                     onSubmitRepl = viewModel::submitReplCommand,
+                                    onSubmitStdinInput = viewModel::submitStdinInput,
+                                    onSendStdinEof = viewModel::sendStdinEof,
                                     onClearTerminal = viewModel::clearTerminal,
                                     onStopBackground = viewModel::stopBackgroundScript,
                                     onDebugCommand = viewModel::sendDebugCommand,
@@ -1408,7 +1417,10 @@ private fun EditorTabStrip(
                         Text(
                             text = tab.name,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) SlateWhite else SlateMutedGray
+                            color = if (selected) SlateWhite else SlateMutedGray,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                         IconButton(
                             onClick = { onCloseTab(idx) },

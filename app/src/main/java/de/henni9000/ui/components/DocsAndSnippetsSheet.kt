@@ -326,16 +326,20 @@ private fun DocEntryCard(
             }
         }
 
-        Text(
-            text = item.signature,
-            style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-            color = accent,
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .background(SlateBg)
-                .padding(horizontal = 10.dp, vertical = 7.dp)
-        )
+                .horizontalScroll(rememberScrollState())
+        ) {
+            Text(
+                text = item.signature,
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                color = accent,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+            )
+        }
 
         Text(
             text = item.summary,
@@ -343,16 +347,20 @@ private fun DocEntryCard(
             color = SlateLightGray
         )
 
-        Text(
-            text = item.snippetCode,
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-            color = SlateWhite,
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .background(SlateBg)
-                .padding(10.dp)
-        )
+                .horizontalScroll(rememberScrollState())
+        ) {
+            Text(
+                text = item.snippetCode,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                color = SlateWhite,
+                modifier = Modifier.padding(10.dp)
+            )
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),

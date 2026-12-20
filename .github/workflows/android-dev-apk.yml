@@ -68,9 +68,16 @@ jobs:
           echo "Pruning legacy com.example package sources if present..."
           rm -rf app/src/main/java/com app/src/test/java/com app/src/androidTest/java/com
 
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
       - name: Run Python CI script unit tests
         shell: bash
-        run: python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
+        run: |
+          echo "Using $(command -v python3): $(python3 --version)"
+          python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
 
       - name: Resolve smart app version metadata
         id: version
@@ -275,6 +282,52 @@ jobs:
           -PversionCode="${{ steps.version.outputs.code }}"
           --no-configuration-cache --stacktrace --max-workers=2
           -Dorg.gradle.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+
+      - name: Print failed unit test details
+        if: failure()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          if not files:
+              print("No JUnit XML test result files found.")
+              raise SystemExit(0)
+          summary_lines = ["## Unit & Robolectric Test Summary", ""]
+          total = failed = errors = skipped = 0
+          failures_detail = []
+          for f in files:
+              root = ET.parse(f).getroot()
+              total += int(root.attrib.get("tests", 0))
+              failed += int(root.attrib.get("failures", 0))
+              errors += int(root.attrib.get("errors", 0))
+              skipped += int(root.attrib.get("skipped", 0))
+              for tc in root.findall("testcase"):
+                  for tag in ("failure", "error"):
+                      el = tc.find(tag)
+                      if el is not None:
+                          cls = tc.attrib.get("classname", "")
+                          name = tc.attrib.get("name", "")
+                          msg = (el.attrib.get("message") or "").strip()
+                          body = (el.text or "").strip().splitlines()[:25]
+                          failures_detail.append((cls, name, tag, msg, "\n".join(body)))
+          summary_line = f"Tests: {total}, Failures: {failed}, Errors: {errors}, Skipped: {skipped}"
+          print(summary_line)
+          summary_lines.append(summary_line)
+          for cls, name, tag, msg, body in failures_detail:
+              print(f"\n=== {tag.upper()}: {cls}.{name} ===")
+              if msg:
+                  print(msg)
+              if body:
+                  print(body)
+              summary_lines.append(f"\n### {tag.upper()}: `{cls}.{name}`")
+              if msg:
+                  summary_lines.append(f"```\n{msg}\n```")
+          gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if gh_summary:
+              with open(gh_summary, "a", encoding="utf-8") as sf:
+                  sf.write("\n".join(summary_lines) + "\n")
+          PY
 
       - name: Package versioned APK artifact
         id: apk

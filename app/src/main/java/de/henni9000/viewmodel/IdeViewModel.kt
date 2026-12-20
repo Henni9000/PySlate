@@ -634,6 +634,8 @@ class IdeViewModel(
     fun addWatchExpression(expr: String) = executionCoordinator.addWatchExpression(expr)
     fun stopBackgroundScript() = PythonRunnerService.stopScript(appContext)
     fun submitReplCommand(command: String) = executionCoordinator.submitReplCommand(command)
+    fun submitStdinInput(line: String) = executionCoordinator.submitStdinInput(line)
+    fun sendStdinEof() = executionCoordinator.sendStdinEof()
     fun clearTerminal() = executionCoordinator.clearTerminal()
 
     // Environments, Packages & Extensions

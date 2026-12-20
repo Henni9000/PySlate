@@ -239,7 +239,7 @@ fun AppUpdateDialog(
                         }
                     }
                     Text(
-                        text = notes.take(360),
+                        text = if (notes.length > 360) notes.take(360).trimEnd() + "…" else notes,
                         style = MaterialTheme.typography.bodySmall,
                         color = SlateLightGray
                     )

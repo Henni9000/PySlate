@@ -2,6 +2,7 @@ package de.henni9000.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -89,6 +91,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -167,7 +170,7 @@ fun SidebarDrawerContent(
         // Minimalist vertical activity rail with active indicator strip
         Column(
             modifier = Modifier
-                .width(46.dp)
+                .width(48.dp)
                 .fillMaxHeight()
                 .background(SlateBg)
                 .padding(vertical = 8.dp),
@@ -746,7 +749,7 @@ private fun FilesPanel(
                             text = compactSizeLabel(node.sizeBytes),
                             style = MaterialTheme.typography.labelSmall,
                             color = SlateDimGray,
-                            modifier = Modifier.padding(end = 2.dp)
+                            modifier = Modifier.padding(start = 6.dp, end = 2.dp)
                         )
                     }
 
@@ -921,7 +924,8 @@ fun ProjectManagerDialog(
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (isActive) accent else SlateWhite,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                     if (isActive) {
                                         Text(
@@ -977,7 +981,7 @@ fun ProjectManagerDialog(
                             onNewProject()
                         },
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Outlined.Add, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -989,7 +993,7 @@ fun ProjectManagerDialog(
                             onImportFolderAsProject()
                         },
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Outlined.DriveFolderUpload, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -1001,7 +1005,7 @@ fun ProjectManagerDialog(
                             onImportZipAsProject()
                         },
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Outlined.Archive, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -1015,11 +1019,11 @@ fun ProjectManagerDialog(
                         onOpenSafFolder()
                     },
                     shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = SlateLightGray, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Open External SAF Folder In-Place", color = SlateLightGray)
+                    Text("Open External SAF Folder In-Place", color = SlateLightGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -1215,7 +1219,7 @@ private fun EnvironmentsPanel(
                             innerTextField()
                         }
                     },
-                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 )
                 Box(
                     modifier = Modifier
@@ -1307,7 +1311,7 @@ private fun EnvironmentsPanel(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("pip_package_input")
                 )
                 Box(
@@ -1375,7 +1379,14 @@ private fun EnvironmentsPanel(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text(pkg.name, style = MaterialTheme.typography.labelLarge, color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            pkg.name,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = SlateWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
                         Text(pkg.version, style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = accent)
                         Text(
                             if (pkg.isPurePython) "pure" else "arm64",
@@ -1498,7 +1509,7 @@ private fun GitPanel(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Branch: ${git.currentBranch}", style = MaterialTheme.typography.titleSmall, color = SlateWhite)
+                        Text("Branch: ${git.currentBranch}", style = MaterialTheme.typography.titleSmall, color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         git.statusMessage?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = SlateMutedGray)
                         }
@@ -1592,7 +1603,7 @@ private fun GitPanel(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(ch.path, style = MaterialTheme.typography.bodySmall, color = SlateWhite, modifier = Modifier.weight(1f))
+                        Text(ch.path, style = MaterialTheme.typography.bodySmall, color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 6.dp))
                         Text(ch.changeType.name.take(1), style = MaterialTheme.typography.labelSmall, color = SlateLightGray)
                     }
                     if (selected && ch.diffLines.isNotEmpty()) {
@@ -1725,7 +1736,7 @@ private fun HistoryPanel(
                         innerTextField()
                     }
                 },
-                modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("checkpoint_label_input")
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("checkpoint_label_input")
             )
             Box(
                 modifier = Modifier
@@ -1768,8 +1779,13 @@ private fun HistoryPanel(
         Spacer(Modifier.height(6.dp))
 
         if (checkpoints.isEmpty()) {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text("No checkpoints yet. Save or run a file to record history.", style = MaterialTheme.typography.labelSmall, color = SlateDimGray)
+            Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    "No checkpoints yet. Save or run a file to record history.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateDimGray,
+                    textAlign = TextAlign.Center
+                )
             }
         } else {
             LazyColumn(
@@ -2008,6 +2024,7 @@ private fun ExtensionsPanel(
                             )
                             Spacer(Modifier.height(4.dp))
                             Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -2095,11 +2112,12 @@ private fun ExtensionsPanel(
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = accent)
                 }
             } else if (communityExtensions.isEmpty()) {
-                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
                     Text(
                         text = if (isOnline) "Tap refresh to load community extensions." else "Offline: Showing bundled catalog only.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = SlateDimGray
+                        color = SlateDimGray,
+                        textAlign = TextAlign.Center
                     )
                 }
             } else {
@@ -2152,7 +2170,10 @@ private fun ExtensionsPanel(
                             }
                             Text(ext.description, style = MaterialTheme.typography.labelSmall, color = SlateLightGray, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             if (ext.capabilities.isNotEmpty()) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
                                     ext.capabilities.forEach { cap ->
                                         Text(
                                             cap.name.lowercase(),

@@ -22,7 +22,8 @@ class PythonInterpreter(
     val sitePackagesDir: File? = null,
     val appContext: android.content.Context? = null,
     val sandboxedExtensionMode: Boolean = false,
-    val maxExecutionTimeMs: Long? = null
+    val maxExecutionTimeMs: Long? = null,
+    private val onInputRequest: (suspend (String) -> String?)? = null
 ) {
     private val executionDeadlineNanos: Long = maxExecutionTimeMs?.let {
         System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(it.coerceAtLeast(1L))
@@ -37,9 +38,10 @@ class PythonInterpreter(
     private val moduleCache = linkedMapOf<String, PyModule>()
     private val queuedInputs = ArrayDeque<String>()
     private val activeExceptions = ArrayDeque<PyInterpreterException>()
+    internal val activeMethodClassStack = mutableListOf<PyClass?>()
     private var stepCounter = 0
     internal var activeScope: PyScope = globalScope
-    private val evaluator = PyExprEvaluator(this)
+    internal val evaluator = PyExprEvaluator(this)
 
     init {
         PythonStdlib.registerBuiltins(this, globalScope)
@@ -49,12 +51,25 @@ class PythonInterpreter(
         queuedInputs.addLast(line)
     }
 
+    internal val hasInteractiveInput: Boolean
+        get() = onInputRequest != null
+
     internal suspend fun emitPrint(text: String, isError: Boolean) {
         onPrint(text, isError)
     }
 
-    internal fun consumeInputLine(): String =
-        if (queuedInputs.isNotEmpty()) queuedInputs.removeFirst() else ""
+    internal suspend fun consumeInputLine(prompt: String = ""): String {
+        if (queuedInputs.isNotEmpty()) {
+            return queuedInputs.removeFirst().trimEnd('\r', '\n')
+        }
+        val callback = onInputRequest
+        if (callback != null) {
+            val line = callback(prompt)
+                ?: throw PyInterpreterException("EOFError: EOF when reading a line", 0, "EOFError")
+            return line.trimEnd('\r', '\n')
+        }
+        throw PyInterpreterException("EOFError: EOF when reading a line", 0, "EOFError")
+    }
 
     internal fun remainingTimeBudgetMs(): Long? {
         if (executionDeadlineNanos <= 0L) return null
@@ -150,7 +165,7 @@ class PythonInterpreter(
     internal suspend fun evalExpr(expr: String, scope: PyScope, line: Int): Any? =
         evaluator.evalExpr(expr, scope, line)
 
-    private suspend fun execBlock(
+    internal suspend fun execBlock(
         stmts: List<PyAstStmt>,
         scope: PyScope,
         fileName: String,
@@ -335,6 +350,9 @@ class PythonInterpreter(
             }
         }
 
+        val fnDoc = (stmt.body.firstOrNull() as? ExprStmt)?.exprTokens
+            ?.takeIf { it.size == 1 && it[0].type == PyTokenType.STRING }
+            ?.get(0)?.text
         val rawFn = PyFunction(
             name = stmt.name,
             params = stmt.params,
@@ -345,7 +363,8 @@ class PythonInterpreter(
             isClassMethod = isClassMethod,
             isGenerator = stmt.isGenerator,
             packageContext = currentPackage,
-            evaluatedDefaults = evaluatedDefaults
+            evaluatedDefaults = evaluatedDefaults,
+            doc = fnDoc
         )
         var fnObj: Any? = when {
             hasPropertyDec -> PyProperty(getter = rawFn)
@@ -380,7 +399,74 @@ class PythonInterpreter(
         val classScope = PyScope(parent = scope)
         classScope.locals["__annotations__"] = linkedMapOf<Any?, Any?>()
         execBlock(stmt.body, classScope, fileName, currentPackage)
-        var clsObj: Any? = PyClass(stmt.name, bases, classScope.locals, builtinBases = builtinBases)
+        val clsDoc = (stmt.body.firstOrNull() as? ExprStmt)?.exprTokens
+            ?.takeIf { it.size == 1 && it[0].type == PyTokenType.STRING }
+            ?.get(0)?.text
+        val rawClass = PyClass(stmt.name, bases, classScope.locals, doc = clsDoc, builtinBases = builtinBases)
+        // Stamp definingClass on every method/property declared directly in this class body for proper C3 MRO super()
+        classScope.locals.values.forEach { member ->
+            when (member) {
+                is PyFunction -> member.definingClass = rawClass
+                is PyProperty -> {
+                    member.getter.definingClass = rawClass
+                    member.setter?.definingClass = rawClass
+                }
+            }
+        }
+        val isEnumClass = isClassOrSubclass(rawClass, "Enum")
+        val isIntEnumClass = isClassOrSubclass(rawClass, "IntEnum")
+        if (isEnumClass) {
+            val valueToMember = linkedMapOf<Any?, PyInstance>()
+            val memberList = mutableListOf<PyInstance>()
+            val memberKeys = classScope.locals.keys.toList()
+            for (k in memberKeys) {
+                if (k.startsWith("__") && k.endsWith("__")) continue
+                val v = classScope.locals[k]
+                if (v is PyFunction || v is PyBuiltin || v is PyProperty || v is PyClass) continue
+                val fields = linkedMapOf<String, Any?>(
+                    "name" to k,
+                    "value" to v,
+                    "_is_int_enum" to isIntEnumClass,
+                    "__str__" to PyBuiltin("__str__") { _, _ -> if (isIntEnumClass) PythonStdlib.formatPyStr(v) else "${stmt.name}.$k" },
+                    "__repr__" to PyBuiltin("__repr__") { _, _ -> "<${stmt.name}.$k: ${PythonStdlib.formatPyRepr(v)}>" }
+                )
+                lateinit var memberInst: PyInstance
+                fields["__eq__"] = PyBuiltin("__eq__") { eqArgs, _ ->
+                    val other = eqArgs.firstOrNull()
+                    when {
+                        other === memberInst -> true
+                        isIntEnumClass && (other is Number || other is Boolean) -> PythonStdlib.pyEquals(v, other, this)
+                        isIntEnumClass && other is PyInstance && other.fields["_is_int_enum"] == true ->
+                            PythonStdlib.pyEquals(v, other.fields["value"], this)
+                        else -> false
+                    }
+                }
+                if (isIntEnumClass) {
+                    fields["__add__"] = PyBuiltin("__add__") { a, _ -> PythonStdlib.toLong(v) + PythonStdlib.toLong(a.firstOrNull()) }
+                    fields["__radd__"] = PyBuiltin("__radd__") { a, _ -> PythonStdlib.toLong(a.firstOrNull()) + PythonStdlib.toLong(v) }
+                    fields["__sub__"] = PyBuiltin("__sub__") { a, _ -> PythonStdlib.toLong(v) - PythonStdlib.toLong(a.firstOrNull()) }
+                    fields["__rsub__"] = PyBuiltin("__rsub__") { a, _ -> PythonStdlib.toLong(a.firstOrNull()) - PythonStdlib.toLong(v) }
+                    fields["__mul__"] = PyBuiltin("__mul__") { a, _ -> PythonStdlib.toLong(v) * PythonStdlib.toLong(a.firstOrNull()) }
+                    fields["__rmul__"] = PyBuiltin("__rmul__") { a, _ -> PythonStdlib.toLong(a.firstOrNull()) * PythonStdlib.toLong(v) }
+                    fields["__int__"] = PyBuiltin("__int__") { _, _ -> PythonStdlib.toLong(v) }
+                }
+                memberInst = PyInstance(rawClass, fields)
+                classScope.locals[k] = memberInst
+                valueToMember[v] = memberInst
+                memberList.add(memberInst)
+            }
+            rawClass.members["__members__"] = LinkedHashMap<Any?, Any?>().apply {
+                memberList.forEach { m -> put(m.fields["name"], m) }
+            }
+            rawClass.members["__call_override__"] = PyBuiltin(stmt.name) { cArgs, _ ->
+                val targetVal = cArgs.firstOrNull()
+                if (targetVal is PyInstance && targetVal.pyClass === rawClass) return@PyBuiltin targetVal
+                valueToMember[targetVal]
+                    ?: valueToMember.entries.firstOrNull { PythonStdlib.pyEquals(it.key, targetVal, this) }?.value
+                    ?: throw PyInterpreterException("ValueError: ${PythonStdlib.formatPyRepr(targetVal)} is not a valid ${stmt.name}", stmt.line, "ValueError")
+            }
+        }
+        var clsObj: Any? = rawClass
         for (decToks in stmt.decorators.asReversed()) {
             val decFn = runCatching { evaluator.evalSingleTokens(decToks, scope, stmt.line) }.getOrNull()
             if (decFn != null) clsObj = callCallable(decFn, listOf(clsObj), emptyMap(), stmt.line)
@@ -548,7 +634,19 @@ class PythonInterpreter(
         for (item in stmt.items) {
             val targetName = item.alias ?: item.name
             if (item.name == "*") {
-                mod.members.forEach { (k, v) -> if (!k.startsWith("__")) scope.set(k, v) }
+                val allAttr = mod.members["__all__"]
+                if (allAttr is List<*> || allAttr is PyTuple) {
+                    val names = if (allAttr is PyTuple) allAttr.items else allAttr
+                    for (rawName in names) {
+                        val name = rawName as? String ?: continue
+                        val member = mod.members[name]
+                            ?: runCatching { loadModulePath("$resolvedModName.$name", stmt.line, currentPackage) }.getOrNull()
+                            ?: throw PyInterpreterException("AttributeError: module '$resolvedModName' has no attribute '$name'", stmt.line, "AttributeError")
+                        scope.set(name, member)
+                    }
+                } else {
+                    mod.members.forEach { (k, v) -> if (!k.startsWith("_")) scope.set(k, v) }
+                }
             } else {
                 val member = mod.members[item.name]
                     ?: runCatching { loadModulePath("$resolvedModName.${item.name}", stmt.line, currentPackage) }.getOrNull()
@@ -782,6 +880,7 @@ class PythonInterpreter(
                 }
 
                 callStack.add(DebugFrame(target.name, callStack.lastOrNull()?.fileName ?: "<module>", line))
+                activeMethodClassStack.add(target.definingClass)
                 try {
                     val sig = execBlock(target.body, fnScope, callStack.last().fileName, target.packageContext)
                     when {
@@ -790,6 +889,7 @@ class PythonInterpreter(
                         else -> null
                     }
                 } finally {
+                    if (activeMethodClassStack.isNotEmpty()) activeMethodClassStack.removeAt(activeMethodClassStack.lastIndex)
                     if (callStack.isNotEmpty()) callStack.removeAt(callStack.lastIndex)
                 }
             }
@@ -797,10 +897,29 @@ class PythonInterpreter(
         }
     }
 
+    internal fun computeMro(cls: PyClass): List<PyClass> {
+        if (cls.bases.isEmpty()) return listOf(cls)
+        val seqs = cls.bases.map { computeMro(it).toMutableList() }.toMutableList()
+        seqs.add(cls.bases.toMutableList())
+        val result = mutableListOf(cls)
+        while (seqs.any { it.isNotEmpty() }) {
+            seqs.removeAll { it.isEmpty() }
+            val candidate = seqs.firstOrNull { seq ->
+                val head = seq.first()
+                seqs.none { other -> other !== seq && other.drop(1).any { it === head } }
+            }?.first()
+                ?: seqs.first().first() // fallback if inconsistent hierarchy
+            if (result.none { it === candidate }) result.add(candidate)
+            for (seq in seqs) {
+                if (seq.isNotEmpty() && seq.first() === candidate) seq.removeAt(0)
+            }
+        }
+        return result
+    }
+
     internal fun lookupClassMember(cls: PyClass, name: String): Any? {
-        cls.members[name]?.let { return it }
-        for (base in cls.bases) {
-            lookupClassMember(base, name)?.let { return it }
+        for (c in computeMro(cls)) {
+            c.members[name]?.let { return it }
         }
         return null
     }
@@ -866,6 +985,7 @@ class PythonInterpreter(
             }
         }
         if (target is PyFunction) {
+            if (target.customAttrs.containsKey(attr)) return target.customAttrs[attr]
             return when (attr) {
                 "__name__" -> target.name
                 "__doc__" -> target.doc
@@ -873,11 +993,13 @@ class PythonInterpreter(
             }
         }
         if (target is PySuper) {
-            val m = lookupClassMember(target.targetClass, attr)
+            val searchOrder = if (target.mroAfter.isNotEmpty()) target.mroAfter else computeMro(target.targetClass)
+            val m = searchOrder.firstNotNullOfOrNull { it.members[attr] }
                 ?: throw PyInterpreterException("AttributeError: 'super' object has no attribute '$attr'", line, "AttributeError")
             return when (m) {
                 is PyFunction -> if (m.isClassMethod) PyBoundClassMethod(target.instance.pyClass, m) else PyBoundMethod(target.instance, m)
                 is PyBuiltin -> if (m.isStatic) m else PyBoundBuiltin(target.instance, m)
+                is PyProperty -> runBlocking { callCallable(PyBoundMethod(target.instance, m.getter), emptyList(), emptyMap(), line) }
                 else -> m
             }
         }

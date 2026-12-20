@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -209,7 +210,7 @@ fun DeviceFileExplorerDialog(
                     ) {
                         IconButton(
                             onClick = { showHidden = !showHidden },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = if (showHidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
@@ -220,7 +221,7 @@ fun DeviceFileExplorerDialog(
                         }
                         IconButton(
                             onClick = { reloadNonce++ },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Refresh,
@@ -232,7 +233,7 @@ fun DeviceFileExplorerDialog(
                         IconButton(
                             onClick = onDismiss,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(48.dp)
                                 .testTag("close_device_explorer_button")
                         ) {
                             Icon(
@@ -255,27 +256,43 @@ fun DeviceFileExplorerDialog(
                 ) {
                     quickLocations.forEach { loc ->
                         val selected = currentPath == loc.path
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { currentPath = loc.path },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = loc.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else SlateLightGray,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) accent else SlateSurfaceContainer)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { launchSafDocumentPicker() },
+                        contentAlignment = Alignment.Center
+                    ) {
                         Text(
-                            text = loc.label,
+                            text = "Pick via SAF",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary else SlateLightGray,
+                            color = accent,
+                            maxLines = 1,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (selected) accent else SlateSurfaceContainer)
-                                .clickable { currentPath = loc.path }
+                                .background(accent.copy(alpha = 0.14f))
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
-                    Text(
-                        text = "Pick via SAF",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(accent.copy(alpha = 0.14f))
-                            .clickable { launchSafDocumentPicker() }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
                 }
 
                 // Breadcrumbs & Up button
@@ -290,17 +307,22 @@ fun DeviceFileExplorerDialog(
                     IconButton(
                         onClick = { if (parent != null) currentPath = parent.absolutePath },
                         enabled = parent != null,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(SlateSurfaceContainer)
+                        modifier = Modifier.size(48.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "Parent directory",
-                            tint = if (parent != null) SlateWhite else SlateDimGray,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SlateSurfaceContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "Parent directory",
+                                tint = if (parent != null) SlateWhite else SlateDimGray,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                     Text(
                         text = currentPath,
@@ -324,24 +346,31 @@ fun DeviceFileExplorerDialog(
                     if (canImportCurDir) {
                         var dirImportMenu by remember { mutableStateOf(false) }
                         Box {
-                            Row(
+                            Box(
                                 modifier = Modifier
-                                    .height(34.dp)
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(accent.copy(alpha = 0.14f))
                                     .clickable { dirImportMenu = true }
-                                    .padding(horizontal = 8.dp)
                                     .testTag("device_import_current_dir_button"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.DriveFolderUpload,
-                                    contentDescription = "Import current directory",
-                                    tint = accent,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text("Import Dir", style = MaterialTheme.typography.labelSmall, color = accent)
+                                Row(
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(accent.copy(alpha = 0.14f))
+                                        .padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DriveFolderUpload,
+                                        contentDescription = "Import current directory",
+                                        tint = accent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text("Import Dir", style = MaterialTheme.typography.labelSmall, color = accent, maxLines = 1)
+                                }
                             }
                             DropdownMenu(
                                 expanded = dirImportMenu,
@@ -407,23 +436,30 @@ fun DeviceFileExplorerDialog(
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        Row(
+                        Box(
                             modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(accent)
                                 .clickable {
                                     val pkgUri = Uri.parse("package:${context.packageName}")
                                     val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri)
                                     val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
                                     runCatching { context.startActivity(intent) }
                                         .onFailure { runCatching { context.startActivity(fallback) } }
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Outlined.LockOpen, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
-                            Text("Grant", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimary)
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(accent)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Outlined.LockOpen, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
+                                Text("Grant", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimary, maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -542,7 +578,7 @@ fun DeviceFileExplorerDialog(
                                                     onImportDeviceEntry(File(entry.path), false)
                                                 }
                                             },
-                                            modifier = Modifier.size(40.dp)
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
                                                 imageVector = if (entry.isDirectory) Icons.Outlined.DriveFolderUpload else Icons.Outlined.Download,
@@ -594,6 +630,7 @@ fun BinaryFileInspectDialog(
     val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
     var hexDump by remember(file.absolutePath) { mutableStateOf("Loading hex preview...") }
+    var openError by remember(file.absolutePath) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(file.absolutePath) {
         hexDump = deviceFileRepo.readHexDump(file)
@@ -645,6 +682,15 @@ fun BinaryFileInspectDialog(
                     )
                 }
 
+                openError?.let { err ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
                 Spacer(Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -653,14 +699,17 @@ fun BinaryFileInspectDialog(
                     OutlinedButton(
                         onClick = onForceOpenAsText,
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) {
-                        Text("View as Text", color = SlateLightGray)
+                        Text("View as Text", color = SlateLightGray, maxLines = 1)
                     }
                     Button(
                         onClick = {
+                            openError = null
                             runCatching {
                                 context.startActivity(deviceFileRepo.createExternalOpenIntent(file))
+                            }.onFailure {
+                                openError = "No external app found to open this file."
                             }
                         },
                         colors = ButtonDefaults.buttonColors(
@@ -668,11 +717,11 @@ fun BinaryFileInspectDialog(
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Open With")
+                        Text("Open With", maxLines = 1)
                     }
                 }
             }

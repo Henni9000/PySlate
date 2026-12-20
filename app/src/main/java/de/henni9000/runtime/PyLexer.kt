@@ -35,9 +35,10 @@ object PyLexer {
         "==", "!=", "<=", ">=", "//", "**", "<<", ">>", "->", ":=",
         "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "@="
     )
+    private val ZERO_WIDTH_CHARS = setOf('\uFEFF', '\u200B', '\u200C', '\u200D', '\u2060')
 
     fun splitLogicalLines(source: String): List<PyLogicalLine> {
-        val rawLines = source.replace("\r\n", "\n").replace("\r", "\n").lines()
+        val rawLines = source.removePrefix("\uFEFF").replace("\r\n", "\n").replace("\r", "\n").lines()
         val logicalLines = mutableListOf<PyLogicalLine>()
 
         var inTriple: String? = null
@@ -89,6 +90,11 @@ object PyLexer {
                     } else if (c == '"' || c == '\'') {
                         singleQuote = c
                         sb.append(c)
+                        j++
+                    } else if (c in ZERO_WIDTH_CHARS) {
+                        j++
+                    } else if (c == '\u00A0') {
+                        sb.append(' ')
                         j++
                     } else {
                         if (c == '(' || c == '[' || c == '{') bracketDepth++
@@ -155,7 +161,7 @@ object PyLexer {
         var i = 0
         while (i < input.length) {
             val c = input[i]
-            if (c.isWhitespace()) {
+            if (c.isWhitespace() || c == '\u00A0' || c in ZERO_WIDTH_CHARS) {
                 i++
                 continue
             }

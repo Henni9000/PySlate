@@ -8,7 +8,7 @@ import org.junit.Test
 class PythonStdlibAndBuiltinsParityTest {
 
     private val python3Binary: String? by lazy {
-        listOf("/usr/bin/python3", "/usr/local/bin/python3", "python3").firstOrNull { bin ->
+        listOf("python3", "/usr/bin/python3", "/usr/local/bin/python3").firstOrNull { bin ->
             runCatching {
                 ProcessBuilder(bin, "--version").redirectErrorStream(true).start().waitFor() == 0
             }.getOrDefault(false)
@@ -243,6 +243,56 @@ class PythonStdlibAndBuiltinsParityTest {
             root = ET.fromstring("<root><item>val</item></root>")
             print(root.tag, root.find("item").text)
             """
+        )
+    }
+
+    @Test
+    fun python_314_core_type_methods_runtime() {
+        val out = runPySlate(
+            """
+            print(float.from_number(3), float.from_number(2.5), float.from_number(True))
+            try:
+                float.from_number("3.5")
+                print("FLOAT_STR_NO_ERROR")
+            except TypeError:
+                print("FLOAT_STR_TYPEERROR")
+            try:
+                float.from_number(1 + 2j)
+                print("FLOAT_CPLX_NO_ERROR")
+            except TypeError:
+                print("FLOAT_CPLX_TYPEERROR")
+
+            print(complex.from_number(3), complex.from_number(2.5), complex.from_number(1 + 2j), complex.from_number(False))
+            try:
+                complex.from_number("1+2j")
+                print("CPLX_STR_NO_ERROR")
+            except TypeError:
+                print("CPLX_STR_TYPEERROR")
+
+            ba = bytearray(b"abc")
+            ba.resize(5)
+            print(len(ba), list(ba))
+            ba.resize(2)
+            print(len(ba), ba.decode())
+            try:
+                ba.resize(-1)
+                print("RESIZE_NEG_NO_ERROR")
+            except ValueError:
+                print("RESIZE_NEG_VALUEERROR")
+            """
+        )
+        assertEquals(
+            listOf(
+                "3.0 2.5 1.0",
+                "FLOAT_STR_TYPEERROR",
+                "FLOAT_CPLX_TYPEERROR",
+                "(3+0j) (2.5+0j) (1+2j) 0j",
+                "CPLX_STR_TYPEERROR",
+                "5 [97, 98, 99, 0, 0]",
+                "2 ab",
+                "RESIZE_NEG_VALUEERROR"
+            ).joinToString("\n"),
+            out
         )
     }
 }

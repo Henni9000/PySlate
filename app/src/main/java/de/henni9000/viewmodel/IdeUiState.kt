@@ -49,6 +49,7 @@ data class IdeUiState(
         )
     ),
     val isScriptRunning: Boolean = false,
+    val pendingInputPrompt: String? = null,
     val debuggerState: DebuggerState = DebuggerState(),
     val environments: List<PythonEnvironment> = emptyList(),
     val activeEnvId: String = "base-py313",

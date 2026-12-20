@@ -360,7 +360,8 @@ data class PygameFrameState(
     val fps: Float = 0f,
     val frameCount: Long = 0L,
     val iconBitmap: Bitmap? = null,
-    val isStaticPlot: Boolean = false
+    val isStaticPlot: Boolean = false,
+    val sourceLabel: String = "Pygame"
 )
 
 class PygameSession {
@@ -460,7 +461,11 @@ class PygameSession {
         }
     }
 
-    fun showStaticSurface(surface: PySurfaceData, title: String = "Figure 1") {
+    fun showStaticSurface(
+        surface: PySurfaceData,
+        title: String = "Figure 1",
+        sourceLabel: String = "Matplotlib Figure"
+    ) {
         quitRequested = false
         windowTitle = title
         windowIcon = null
@@ -477,8 +482,45 @@ class PygameSession {
             fps = 0f,
             frameCount = _frameState.value.frameCount + 1L,
             iconBitmap = null,
-            isStaticPlot = true
+            isStaticPlot = true,
+            sourceLabel = sourceLabel
         )
+    }
+
+    fun showInteractiveSurface(
+        surface: PySurfaceData,
+        title: String = "Window",
+        sourceLabel: String = "GUI Window",
+        keepOpen: Boolean = true
+    ) {
+        quitRequested = false
+        windowTitle = title
+        windowIcon = null
+        activeScreen = surface
+        isWindowOpen = true
+        keepWindowOpenAfterExit = keepOpen
+        _frameState.value = PygameFrameState(
+            isOpen = true,
+            title = title,
+            width = surface.width,
+            height = surface.height,
+            bgColorArgb = surface.bgColorArgb,
+            ops = surface.ops.toList(),
+            fps = 0f,
+            frameCount = _frameState.value.frameCount + 1L,
+            iconBitmap = null,
+            isStaticPlot = false,
+            sourceLabel = sourceLabel
+        )
+    }
+
+    fun pollEvents(): List<PyInstance> {
+        val out = mutableListOf<PyInstance>()
+        while (true) {
+            val ev = eventQueue.poll() ?: break
+            out.add(ev)
+        }
+        return out
     }
 
     fun requestQuit() {

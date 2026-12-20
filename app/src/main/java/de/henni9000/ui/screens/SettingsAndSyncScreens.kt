@@ -239,10 +239,12 @@ fun SettingsScreen(
                 val isSelected = selectedTab == tab
                 Column(
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
                         .clickable { selectedTab = tab }
                         .padding(horizontal = 9.dp, vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
                     Text(
                         text = tab.label,
@@ -535,7 +537,11 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    "Customize keys shown above your keyboard",
+                                    text = if (settings.toolbarKeyIds.size <= 1) {
+                                        "Customize keys above your keyboard (at least 1 must stay active)"
+                                    } else {
+                                        "Customize keys shown above your keyboard"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SlateMutedGray,
                                     modifier = Modifier.weight(1f)
@@ -626,8 +632,10 @@ fun SettingsScreen(
                                                 )
                                             }
                                         }
+                                        val isLastActive = enabled && activeIds.size <= 1
                                         Switch(
                                             checked = enabled,
+                                            enabled = !isLastActive,
                                             onCheckedChange = { checked ->
                                                 val nextIds = if (checked) {
                                                     (activeIds + key.id).distinct()
@@ -782,7 +790,7 @@ fun SettingsScreen(
                                             ),
                                             shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier
-                                                .height(42.dp)
+                                                .heightIn(min = 48.dp)
                                                 .testTag("check_updates_button")
                                         ) {
                                             if (isChecking) {
@@ -868,7 +876,11 @@ fun SettingsScreen(
                                                 }
                                                 if (rel.changelog.isNotBlank()) {
                                                     Text(
-                                                        text = rel.changelog.take(260),
+                                                        text = if (rel.changelog.length > 260) {
+                                                            rel.changelog.take(260).trimEnd() + "…"
+                                                        } else {
+                                                            rel.changelog
+                                                        },
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = SlateLightGray
                                                     )
@@ -882,7 +894,7 @@ fun SettingsScreen(
                                                     shape = RoundedCornerShape(8.dp),
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .height(42.dp)
+                                                        .heightIn(min = 48.dp)
                                                         .testTag("open_update_download_button")
                                                 ) {
                                                     Icon(
@@ -911,7 +923,7 @@ fun SettingsScreen(
                                                         shape = RoundedCornerShape(8.dp),
                                                         modifier = Modifier
                                                             .fillMaxWidth()
-                                                            .height(38.dp)
+                                                            .heightIn(min = 48.dp)
                                                     ) {
                                                         Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                                                         Spacer(Modifier.width(6.dp))
@@ -1634,7 +1646,16 @@ fun SyncCenterDialog(
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text(proj.name, style = MaterialTheme.typography.bodySmall, color = SlateWhite)
+                                    Text(
+                                        proj.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SlateWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 8.dp)
+                                    )
                                     Text("${proj.fileCount} files · py${proj.pythonVersion}", style = MaterialTheme.typography.labelSmall, color = SlateMutedGray)
                                 }
                             }
@@ -1668,24 +1689,24 @@ private fun ConflictCard(
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedButton(
                 onClick = { onResolve(conflict, ConflictResolutionChoice.KEEP_LOCAL) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 shape = RoundedCornerShape(6.dp)
             ) {
-                Text("Local", style = MaterialTheme.typography.labelSmall, color = SlateWhite)
+                Text("Local", style = MaterialTheme.typography.labelSmall, color = SlateWhite, maxLines = 1)
             }
             OutlinedButton(
                 onClick = { onResolve(conflict, ConflictResolutionChoice.KEEP_CLOUD) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 shape = RoundedCornerShape(6.dp)
             ) {
-                Text("Cloud", style = MaterialTheme.typography.labelSmall, color = SlateWhite)
+                Text("Cloud", style = MaterialTheme.typography.labelSmall, color = SlateWhite, maxLines = 1)
             }
             OutlinedButton(
                 onClick = { onResolve(conflict, ConflictResolutionChoice.KEEP_BOTH) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 shape = RoundedCornerShape(6.dp)
             ) {
-                Text("Both", style = MaterialTheme.typography.labelSmall, color = SlateWhite)
+                Text("Both", style = MaterialTheme.typography.labelSmall, color = SlateWhite, maxLines = 1)
             }
         }
     }
@@ -1770,28 +1791,36 @@ fun QuickDocDialog(
         title = { Text(doc.symbol, style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFontFamily)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    doc.signature,
-                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                    color = MaterialTheme.colorScheme.primary,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
                         .background(SlateBg)
+                        .horizontalScroll(rememberScrollState())
                         .padding(10.dp)
-                )
+                ) {
+                    Text(
+                        doc.signature,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 Text(doc.summary, style = MaterialTheme.typography.bodyMedium, color = SlateLightGray)
                 if (doc.example.isNotBlank()) {
-                    Text(
-                        doc.example,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = SlateWhite,
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .background(SlateBg)
+                            .horizontalScroll(rememberScrollState())
                             .padding(10.dp)
-                    )
+                    ) {
+                        Text(
+                            doc.example,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = SlateWhite
+                        )
+                    }
                 }
             }
         },
@@ -1885,6 +1914,7 @@ fun CommandPaletteModal(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
                                     .clickable {
@@ -1895,7 +1925,7 @@ fun CommandPaletteModal(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Go to line $gotoLine", style = MaterialTheme.typography.bodyMedium, color = SlateWhite)
+                                Text("Go to line $gotoLine", style = MaterialTheme.typography.bodyMedium, color = SlateWhite, modifier = Modifier.weight(1f).padding(end = 8.dp))
                                 Text(":$gotoLine", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = MaterialTheme.colorScheme.primary)
                             }
                         }
@@ -1904,6 +1934,7 @@ fun CommandPaletteModal(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(SlateBg)
                                 .clickable {
@@ -1914,7 +1945,7 @@ fun CommandPaletteModal(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(cmd.title, style = MaterialTheme.typography.bodyMedium, color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(cmd.title, style = MaterialTheme.typography.bodyMedium, color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp))
                             if (cmd.shortcut.isNotBlank()) {
                                 Text(cmd.shortcut, style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = MaterialTheme.colorScheme.primary)
                             }

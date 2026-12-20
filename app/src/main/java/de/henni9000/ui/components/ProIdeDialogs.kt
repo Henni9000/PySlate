@@ -2,6 +2,7 @@ package de.henni9000.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +17,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Close
@@ -102,9 +105,14 @@ fun CheckpointDiffDialog(
                         Column {
                             Text(checkpoint.label, style = MaterialTheme.typography.titleSmall, color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "${checkpoint.targetFileRelativePath ?: ""} · ${checkpoint.timestampLabel}",
+                                listOfNotNull(
+                                    checkpoint.targetFileRelativePath?.takeIf { it.isNotBlank() },
+                                    checkpoint.timestampLabel
+                                ).joinToString(" · "),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SlateMutedGray
+                                color = SlateMutedGray,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -120,9 +128,10 @@ fun CheckpointDiffDialog(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(300.dp)
+                        .heightIn(max = 320.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(SlateBg)
+                        .horizontalScroll(rememberScrollState())
                         .padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
@@ -201,9 +210,19 @@ fun PackageVersionPickerDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    ) {
                         Icon(Icons.Outlined.Inventory2, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
-                        Text("Select $packageName Version", style = MaterialTheme.typography.titleSmall, color = SlateWhite)
+                        Text(
+                            "Select $packageName Version",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = SlateWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.Close, contentDescription = "Close version picker", tint = SlateWhite, modifier = Modifier.size(18.dp))
@@ -253,6 +272,7 @@ fun PackageVersionPickerDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(7.dp))
                                     .background(SlateSurfaceContainer)
                                     .clickable { onInstallVersion(rel.version) }
@@ -336,7 +356,11 @@ fun SymbolOutlineDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    ) {
                         Icon(Icons.Outlined.AccountTree, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
                         Text("Outline · $fileName", style = MaterialTheme.typography.titleSmall, color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -368,6 +392,7 @@ fun SymbolOutlineDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .padding(start = indent)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(SlateSurfaceContainer)
@@ -431,7 +456,13 @@ fun RunConfigurationDialog(
             shape = RoundedCornerShape(14.dp),
             color = SlateSurface
         ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

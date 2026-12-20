@@ -54,11 +54,18 @@ object PythonStdlib {
         })
 
         scope.setLocal("input", PyBuiltin("input") { args, _ ->
-            val prompt = args.firstOrNull()?.let { interp.formatPyStrAsync(it, 0) }
-            if (!prompt.isNullOrEmpty()) {
+            if (args.size > 1) {
+                throw PyInterpreterException(
+                    "TypeError: input expected at most 1 argument, got ${args.size}",
+                    0,
+                    "TypeError"
+                )
+            }
+            val prompt = args.firstOrNull()?.let { interp.formatPyStrAsync(it, 0) } ?: ""
+            if (prompt.isNotEmpty() && !interp.hasInteractiveInput) {
                 interp.emitPrint(prompt, false)
             }
-            interp.consumeInputLine()
+            interp.consumeInputLine(prompt)
         })
 
         scope.setLocal("len", PyBuiltin("len") { args, _ ->
@@ -248,22 +255,23 @@ object PythonStdlib {
             val a = args.getOrNull(0)
             val b = args.getOrNull(1)
             val mod = args.getOrNull(2)
-            if (mod != null && a is Number && b is Number && mod is Number) {
-                val m = mod.toLong()
-                if (m == 0L) throw PyInterpreterException("ValueError: pow() 3rd argument cannot be 0", 0, "ValueError")
-                var base = Math.floorMod(a.toLong(), m)
-                var expVal = b.toLong()
-                var res = Math.floorMod(1L, m)
-                while (expVal > 0) {
-                    if ((expVal and 1L) == 1L) res = Math.floorMod(res * base, m)
-                    base = Math.floorMod(base * base, m)
-                    expVal = expVal shr 1
+            if (mod != null && (a is Long || a is Int || a is Boolean || a is java.math.BigInteger) &&
+                (b is Long || b is Int || b is Boolean || b is java.math.BigInteger) &&
+                (mod is Long || mod is Int || mod is Boolean || mod is java.math.BigInteger)
+            ) {
+                val bigM = toBigInteger(mod)
+                if (bigM == java.math.BigInteger.ZERO) {
+                    throw PyInterpreterException("ValueError: pow() 3rd argument cannot be 0", 0, "ValueError")
                 }
-                res
+                val bigA = toBigInteger(a)
+                val bigB = toBigInteger(b)
+                val res = bigA.modPow(bigB, bigM.abs())
+                val adjusted = if (bigM < java.math.BigInteger.ZERO && res != java.math.BigInteger.ZERO) res + bigM else res
+                narrowBigInt(adjusted)
             } else if (a is Double || a is Float || b is Double || b is Float || toLong(b) < 0L) {
                 toDouble(a).pow(toDouble(b))
             } else {
-                intPow(toLong(a), toLong(b))
+                intPowAny(toBigInteger(a), toLong(b))
             }
         })
 
@@ -470,6 +478,15 @@ object PythonStdlib {
                 x is String -> parsePyInt(x, base)
                 x is PyBytes -> parsePyInt(String(x.bytes, Charsets.ISO_8859_1), base)
                 x is PyByteArray -> parsePyInt(String(x.toByteArray(), Charsets.ISO_8859_1), base)
+                x is PyInstance -> {
+                    val intFn = x.fields["__int__"] ?: x.pyClass.members["__int__"]
+                    if (intFn != null) {
+                        val res = interp.callCallable(intFn, if (intFn is PyFunction) listOf(x) else emptyList(), emptyMap(), 0)
+                        toLong(res)
+                    } else {
+                        throw PyInterpreterException("TypeError: int() argument must be a string, a bytes-like object or a real number, not '${x.pyClass.name}'", 0, "TypeError")
+                    }
+                }
                 else -> 0L
             }
         })
@@ -733,7 +750,7 @@ object PythonStdlib {
                     is PySet -> names.addAll(SET_DIR_NAMES)
                     is PyFrozenSet -> names.addAll(FROZENSET_DIR_NAMES)
                     is PyRange -> names.addAll(listOf("start", "stop", "step", "index", "count"))
-                    is PyComplex -> names.addAll(listOf("real", "imag", "conjugate"))
+                    is PyComplex -> names.addAll(listOf("real", "imag", "conjugate", "from_number"))
                 }
                 names.sorted().toMutableList()
             }
@@ -856,10 +873,12 @@ object PythonStdlib {
             val explicitCls = args.getOrNull(0) as? PyClass
             val selfObj = (args.getOrNull(1) ?: interp.activeScope.get("self")) as? PyInstance
                 ?: throw PyInterpreterException("RuntimeError: super(): no arguments / self not found", 0, "RuntimeError")
-            val curCls = explicitCls ?: selfObj.pyClass
-            val base = curCls.bases.firstOrNull()
-                ?: PyClass("object", emptyList(), linkedMapOf())
-            PySuper(base, selfObj)
+            val curCls = explicitCls ?: interp.activeMethodClassStack.lastOrNull() ?: selfObj.pyClass
+            val mro = interp.computeMro(selfObj.pyClass)
+            val curIdx = mro.indexOfFirst { it === curCls }
+            val mroAfter = if (curIdx != -1) mro.drop(curIdx + 1) else curCls.bases
+            val base = mroAfter.firstOrNull() ?: PyClass("object", emptyList(), linkedMapOf())
+            PySuper(base, selfObj, mroAfter = mroAfter)
         })
 
         scope.setLocal("__import__", PyBuiltin("__import__") { args, _ ->
@@ -870,18 +889,59 @@ object PythonStdlib {
             interp.loadModulePath(modName, 0)
         })
 
-        scope.setLocal("eval", PyBuiltin("eval") { _, _ ->
+        scope.setLocal("eval", PyBuiltin("eval") { args, _ ->
             if (interp.sandboxedExtensionMode) {
                 throw PyInterpreterException("PermissionError: eval() is disabled in sandbox mode", 0, "PermissionError")
             }
-            throw PyInterpreterException("NotImplementedError: eval()", 0, "NotImplementedError")
+            val src = args.getOrNull(0)?.toString()
+                ?: throw PyInterpreterException("TypeError: eval() arg 1 must be a string", 0, "TypeError")
+            val customGlobals = args.getOrNull(1) as? MutableMap<*, *>
+            val customLocals = args.getOrNull(2) as? MutableMap<*, *>
+            val evalScope = if (customGlobals != null || customLocals != null) {
+                @Suppress("UNCHECKED_CAST")
+                val gScope = if (customGlobals != null) {
+                    PyScope(locals = customGlobals as MutableMap<String, Any?>, parent = null)
+                } else {
+                    interp.activeScope.root()
+                }
+                if (customLocals != null && customLocals !== customGlobals) {
+                    @Suppress("UNCHECKED_CAST")
+                    PyScope(locals = customLocals as MutableMap<String, Any?>, parent = gScope)
+                } else gScope
+            } else {
+                interp.activeScope
+            }
+            val lines = PyLexer.splitLogicalLines(src)
+            if (lines.isEmpty()) throw PyInterpreterException("SyntaxError: invalid syntax in eval()", 0, "SyntaxError")
+            val tokens = lines.flatMap { it.tokens }
+            interp.evaluator.evalExprTokens(tokens, evalScope, 0)
         })
 
-        scope.setLocal("exec", PyBuiltin("exec") { _, _ ->
+        scope.setLocal("exec", PyBuiltin("exec") { args, _ ->
             if (interp.sandboxedExtensionMode) {
                 throw PyInterpreterException("PermissionError: exec() is disabled in sandbox mode", 0, "PermissionError")
             }
-            throw PyInterpreterException("NotImplementedError: exec()", 0, "NotImplementedError")
+            val src = args.getOrNull(0)?.toString()
+                ?: throw PyInterpreterException("TypeError: exec() arg 1 must be a string", 0, "TypeError")
+            val customGlobals = args.getOrNull(1) as? MutableMap<*, *>
+            val customLocals = args.getOrNull(2) as? MutableMap<*, *>
+            val execScope = if (customGlobals != null || customLocals != null) {
+                @Suppress("UNCHECKED_CAST")
+                val gScope = if (customGlobals != null) {
+                    PyScope(locals = customGlobals as MutableMap<String, Any?>, parent = interp.activeScope.root())
+                } else {
+                    interp.activeScope
+                }
+                if (customLocals != null && customLocals !== customGlobals) {
+                    @Suppress("UNCHECKED_CAST")
+                    PyScope(locals = customLocals as MutableMap<String, Any?>, parent = gScope)
+                } else gScope
+            } else {
+                interp.activeScope
+            }
+            val stmts = PyParser.parse(src)
+            interp.execBlock(stmts, execScope, "<string>", "")
+            null
         })
 
         scope.setLocal("Ellipsis", PyEllipsis)
@@ -1035,6 +1095,39 @@ object PythonStdlib {
     private fun matchesType(obj: Any?, targetType: Any?): Boolean {
         if (targetType is PyClass) {
             if (targetType.name == "object") return true
+            when (targetType.name) {
+                "Iterable" -> return obj is String || obj is List<*> || obj is Map<*, *> || obj is PySet ||
+                    obj is PyFrozenSet || obj is PyRange || obj is PyBytes || obj is PyByteArray || obj is PyGenerator ||
+                    (obj is PyInstance && (obj.fields.containsKey("__iter__") || obj.pyClass.members.containsKey("__iter__")))
+                "Iterator" -> return obj is PyGenerator ||
+                    (obj is PyInstance && (obj.fields.containsKey("__next__") || obj.pyClass.members.containsKey("__next__")))
+                "Sequence" -> return obj is String || obj is List<*> || obj is PyTuple || obj is PyRange || obj is PyBytes || obj is PyByteArray
+                "MutableSequence" -> return (obj is MutableList<*> && obj !is PyTuple) || obj is PyByteArray
+                "Mapping" -> return obj is Map<*, *>
+                "MutableMapping" -> return obj is MutableMap<*, *>
+                "Set" -> return obj is PySet || obj is PyFrozenSet
+                "MutableSet" -> return obj is PySet
+                "Collection" -> return obj is String || obj is List<*> || obj is Map<*, *> || obj is PySet ||
+                    obj is PyFrozenSet || obj is PyRange || obj is PyBytes || obj is PyByteArray
+                "Sized" -> return obj is String || obj is List<*> || obj is Map<*, *> || obj is PySet ||
+                    obj is PyFrozenSet || obj is PyRange || obj is PyBytes || obj is PyByteArray ||
+                    (obj is PyInstance && (obj.fields.containsKey("__len__") || obj.pyClass.members.containsKey("__len__")))
+                "Container" -> return obj is String || obj is List<*> || obj is Map<*, *> || obj is PySet ||
+                    obj is PyFrozenSet || obj is PyRange || obj is PyBytes || obj is PyByteArray ||
+                    (obj is PyInstance && (obj.fields.containsKey("__contains__") || obj.pyClass.members.containsKey("__contains__")))
+                "Callable" -> return obj is PyFunction || obj is PyBuiltin || obj is PyBuiltinType || obj is PyClass ||
+                    obj is PyBoundMethod || obj is PyBoundClassMethod || obj is PyBoundBuiltin ||
+                    (obj is PyInstance && (obj.fields.containsKey("__call__") || obj.pyClass.members.containsKey("__call__")))
+                "Hashable" -> return obj == null || obj is Boolean || obj is Number || obj is String ||
+                    obj is PyBytes || obj is PyFrozenSet || obj is PyRange || obj is PyComplex ||
+                    (obj is PyTuple && obj.items.all { matchesType(it, targetType) })
+                "ByteString" -> return obj is PyBytes || obj is PyByteArray
+                "Number" -> return obj is Long || obj is Int || obj is Double || obj is Float || obj is Boolean || obj is PyComplex || obj is java.math.BigInteger
+                "Complex" -> return obj is Long || obj is Int || obj is Double || obj is Float || obj is Boolean || obj is PyComplex || obj is java.math.BigInteger
+                "Real" -> return obj is Long || obj is Int || obj is Double || obj is Float || obj is Boolean || obj is java.math.BigInteger
+                "Rational" -> return obj is Long || obj is Int || obj is Boolean || obj is java.math.BigInteger || (obj is PyInstance && obj.pyClass.name == "Fraction")
+                "Integral" -> return obj is Long || obj is Int || obj is Boolean || obj is java.math.BigInteger
+            }
             if (obj is PyExceptionValue && obj.pyClass != null) {
                 return isSubclassOf(obj.pyClass, targetType)
             }
@@ -1225,10 +1318,11 @@ object PythonStdlib {
                 "dumps" to PyBuiltin("dumps") { args, kwargs ->
                     val indent = (kwargs["indent"] as? Number)?.toInt()
                     val sortKeys = isTruthy(kwargs["sort_keys"])
+                    val ensureAscii = if (kwargs.containsKey("ensure_ascii")) isTruthy(kwargs["ensure_ascii"]) else true
                     val sepTuple = kwargs["separators"] as? List<*>
                     val itemSep = sepTuple?.getOrNull(0)?.toString() ?: ", "
                     val keySep = sepTuple?.getOrNull(1)?.toString() ?: ": "
-                    toJsonText(args.firstOrNull(), indent, sortKeys, itemSep, keySep)
+                    toJsonText(args.firstOrNull(), indent, sortKeys, itemSep, keySep, 0, ensureAscii)
                 },
                 "loads" to PyBuiltin("loads") { args, _ ->
                     parseJsonText(args.firstOrNull()?.toString() ?: "null")
@@ -1238,7 +1332,8 @@ object PythonStdlib {
                     val fp = args.getOrNull(1)
                     val indent = (kwargs["indent"] as? Number)?.toInt()
                     val sortKeys = isTruthy(kwargs["sort_keys"])
-                    val text = toJsonText(obj, indent, sortKeys)
+                    val ensureAscii = if (kwargs.containsKey("ensure_ascii")) isTruthy(kwargs["ensure_ascii"]) else true
+                    val text = toJsonText(obj, indent, sortKeys, ensureAscii = ensureAscii)
                     when (fp) {
                         is PyFile -> fp.writeText(text)
                         is PyInstance -> {
@@ -1315,16 +1410,52 @@ object PythonStdlib {
             ))
 
             "datetime" -> createDatetimeModule()
-            "re" -> createReModule()
-            "string" -> PyModule("string", linkedMapOf(
-                "ascii_lowercase" to "abcdefghijklmnopqrstuvwxyz",
-                "ascii_uppercase" to "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-                "ascii_letters" to "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
-                "digits" to "0123456789",
-                "hexdigits" to "0123456789abcdefABCDEF",
-                "punctuation" to "!\"#\$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
-                "whitespace" to " \t\n\r"
-            ))
+            "re" -> createReModule(interp)
+            "string" -> {
+                val templateCls = PyClass("Template", emptyList(), linkedMapOf())
+                val tplRegex = Regex("""\$(\$|(?:\{([_A-Za-z][_A-Za-z0-9]*)\})|([_A-Za-z][_A-Za-z0-9]*))""")
+                templateCls.members["__call_override__"] = PyBuiltin("Template") { args, _ ->
+                    val tplStr = args.firstOrNull()?.toString() ?: ""
+                    fun render(mArgs: List<Any?>, mKwargs: Map<String, Any?>, safe: Boolean): String {
+                        val mapping = LinkedHashMap<String, Any?>()
+                        (mArgs.firstOrNull() as? Map<*, *>)?.forEach { (k, v) -> mapping[k.toString()] = v }
+                        mKwargs.forEach { (k, v) -> mapping[k] = v }
+                        return tplRegex.replace(tplStr) { m ->
+                            val raw = m.groupValues[1]
+                            if (raw == "$") "$"
+                            else {
+                                val key = m.groupValues[2].ifEmpty { m.groupValues[3] }
+                                if (mapping.containsKey(key)) formatPyStr(mapping[key])
+                                else if (safe) m.value
+                                else throw PyInterpreterException("KeyError: '$key'", 0, "KeyError")
+                            }
+                        }
+                    }
+                    PyInstance(templateCls, linkedMapOf(
+                        "template" to tplStr,
+                        "substitute" to PyBuiltin("substitute") { mArgs, mKwargs -> render(mArgs, mKwargs, safe = false) },
+                        "safe_substitute" to PyBuiltin("safe_substitute") { mArgs, mKwargs -> render(mArgs, mKwargs, safe = true) }
+                    ))
+                }
+                PyModule("string", linkedMapOf(
+                    "ascii_lowercase" to "abcdefghijklmnopqrstuvwxyz",
+                    "ascii_uppercase" to "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                    "ascii_letters" to "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                    "digits" to "0123456789",
+                    "hexdigits" to "0123456789abcdefABCDEF",
+                    "punctuation" to "!\"#\$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
+                    "whitespace" to " \t\n\r",
+                    "Template" to templateCls,
+                    "capwords" to PyBuiltin("capwords") { args, _ ->
+                        val s = args.firstOrNull()?.toString() ?: ""
+                        val sep = args.getOrNull(1)?.toString()
+                        val parts = if (sep == null) s.trim().split(Regex("\\s+")).filter { it.isNotEmpty() } else s.split(sep)
+                        parts.joinToString(sep ?: " ") { w ->
+                            if (w.isEmpty()) w else w[0].uppercaseChar() + w.substring(1).lowercase()
+                        }
+                    }
+                ))
+            }
 
             "hashlib" -> PyModule("hashlib", linkedMapOf(
                 "md5" to PyBuiltin("md5") { args, _ -> hashInstance("MD5", args.firstOrNull()) },
@@ -1365,19 +1496,140 @@ object PythonStdlib {
                         else -> arg?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
                     }
                     PyBytes(Base64.getUrlDecoder().decode(raw))
+                },
+                "b16encode" to PyBuiltin("b16encode") { args, _ ->
+                    val raw = when (val arg = args.firstOrNull()) {
+                        is PyBytes -> arg.bytes
+                        is PyByteArray -> arg.toByteArray()
+                        else -> arg?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+                    }
+                    PyBytes(raw.joinToString("") { "%02X".format(it) }.toByteArray(Charsets.US_ASCII))
+                },
+                "b16decode" to PyBuiltin("b16decode") { args, kwargs ->
+                    val casefold = isTruthy(kwargs["casefold"] ?: args.getOrNull(1))
+                    val rawStr = when (val arg = args.firstOrNull()) {
+                        is PyBytes -> String(arg.bytes, Charsets.US_ASCII)
+                        is PyByteArray -> String(arg.toByteArray(), Charsets.US_ASCII)
+                        else -> arg?.toString() ?: ""
+                    }.let { if (casefold) it.uppercase() else it }
+                    val out = ByteArray(rawStr.length / 2) { i ->
+                        rawStr.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+                    }
+                    PyBytes(out)
+                },
+                "b32encode" to PyBuiltin("b32encode") { args, _ ->
+                    val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+                    val raw = when (val arg = args.firstOrNull()) {
+                        is PyBytes -> arg.bytes
+                        is PyByteArray -> arg.toByteArray()
+                        else -> arg?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+                    }
+                    val sb = StringBuilder()
+                    var i = 0
+                    while (i < raw.size) {
+                        val b0 = raw[i].toInt() and 0xFF
+                        val b1 = if (i + 1 < raw.size) raw[i + 1].toInt() and 0xFF else 0
+                        val b2 = if (i + 2 < raw.size) raw[i + 2].toInt() and 0xFF else 0
+                        val b3 = if (i + 3 < raw.size) raw[i + 3].toInt() and 0xFF else 0
+                        val b4 = if (i + 4 < raw.size) raw[i + 4].toInt() and 0xFF else 0
+                        val rem = raw.size - i
+                        sb.append(alphabet[(b0 ushr 3) and 0x1F])
+                        sb.append(alphabet[((b0 shl 2) or (b1 ushr 6)) and 0x1F])
+                        sb.append(if (rem >= 2) alphabet[(b1 ushr 1) and 0x1F] else '=')
+                        sb.append(if (rem >= 2) alphabet[((b1 shl 4) or (b2 ushr 4)) and 0x1F] else '=')
+                        sb.append(if (rem >= 3) alphabet[((b2 shl 1) or (b3 ushr 7)) and 0x1F] else '=')
+                        sb.append(if (rem >= 4) alphabet[(b3 ushr 2) and 0x1F] else '=')
+                        sb.append(if (rem >= 4) alphabet[((b3 shl 3) or (b4 ushr 5)) and 0x1F] else '=')
+                        sb.append(if (rem >= 5) alphabet[b4 and 0x1F] else '=')
+                        i += 5
+                    }
+                    PyBytes(sb.toString().toByteArray(Charsets.US_ASCII))
+                },
+                "b32decode" to PyBuiltin("b32decode") { args, kwargs ->
+                    val casefold = isTruthy(kwargs["casefold"] ?: args.getOrNull(1))
+                    val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+                    val rawStr = when (val arg = args.firstOrNull()) {
+                        is PyBytes -> String(arg.bytes, Charsets.US_ASCII)
+                        is PyByteArray -> String(arg.toByteArray(), Charsets.US_ASCII)
+                        else -> arg?.toString() ?: ""
+                    }.let { if (casefold) it.uppercase() else it }.trimEnd('=')
+                    val out = java.io.ByteArrayOutputStream()
+                    var buffer = 0
+                    var bitsLeft = 0
+                    for (c in rawStr) {
+                        val idx = alphabet.indexOf(c)
+                        if (idx < 0) continue
+                        buffer = (buffer shl 5) or idx
+                        bitsLeft += 5
+                        if (bitsLeft >= 8) {
+                            bitsLeft -= 8
+                            out.write((buffer ushr bitsLeft) and 0xFF)
+                        }
+                    }
+                    PyBytes(out.toByteArray())
                 }
             ))
 
-            "sys" -> PyModule("sys", linkedMapOf(
-                "version" to "3.x-subset (PySlate Kotlin Engine, Android)",
-                "platform" to "android",
-                "argv" to mutableListOf(workspaceDir?.let { File(it, "main.py").name } ?: "script.py"),
-                "path" to mutableListOf(workspaceDir?.absolutePath ?: "."),
-                "exit" to PyBuiltin("exit") { args, _ ->
-                    val code = args.firstOrNull()?.toString() ?: "0"
-                    throw InterruptedException("sys.exit($code)")
-                }
-            ))
+            "sys" -> {
+                val stdinObj = PyInstance(PyClass("TextIOWrapper", emptyList(), linkedMapOf()), linkedMapOf(
+                    "readline" to PyBuiltin("readline") { args, _ ->
+                        val size = args.firstOrNull()?.let { toLong(it).toInt() } ?: -1
+                        val line = runCatching { interp.consumeInputLine("") }.getOrElse { return@PyBuiltin "" }
+                        val full = "$line\n"
+                        if (size in 0 until full.length) full.substring(0, size) else full
+                    },
+                    "read" to PyBuiltin("read") { _, _ ->
+                        val lines = mutableListOf<String>()
+                        while (true) {
+                            val next = runCatching { interp.consumeInputLine("") }.getOrNull() ?: break
+                            lines.add("$next\n")
+                        }
+                        lines.joinToString("")
+                    },
+                    "readlines" to PyBuiltin("readlines") { _, _ ->
+                        val lines = mutableListOf<Any?>()
+                        while (true) {
+                            val next = runCatching { interp.consumeInputLine("") }.getOrNull() ?: break
+                            lines.add("$next\n")
+                        }
+                        lines
+                    },
+                    "isatty" to PyBuiltin("isatty") { _, _ -> interp.hasInteractiveInput }
+                ))
+                val stdoutObj = PyInstance(PyClass("TextIOWrapper", emptyList(), linkedMapOf()), linkedMapOf(
+                    "write" to PyBuiltin("write") { args, _ ->
+                        val s = args.firstOrNull()?.toString() ?: ""
+                        if (s.isNotEmpty()) interp.emitPrint(s.removeSuffix("\n"), false)
+                        s.length.toLong()
+                    },
+                    "flush" to PyBuiltin("flush") { _, _ -> null },
+                    "isatty" to PyBuiltin("isatty") { _, _ -> interp.hasInteractiveInput }
+                ))
+                val stderrObj = PyInstance(PyClass("TextIOWrapper", emptyList(), linkedMapOf()), linkedMapOf(
+                    "write" to PyBuiltin("write") { args, _ ->
+                        val s = args.firstOrNull()?.toString() ?: ""
+                        if (s.isNotEmpty()) interp.emitPrint(s.removeSuffix("\n"), true)
+                        s.length.toLong()
+                    },
+                    "flush" to PyBuiltin("flush") { _, _ -> null },
+                    "isatty" to PyBuiltin("isatty") { _, _ -> false }
+                ))
+                PyModule("sys", linkedMapOf(
+                    "version" to "3.11-subset (PySlate Kotlin Engine, Android)",
+                    "platform" to "android",
+                    "byteorder" to if (java.nio.ByteOrder.nativeOrder() == java.nio.ByteOrder.LITTLE_ENDIAN) "little" else "big",
+                    "maxsize" to Long.MAX_VALUE,
+                    "stdin" to stdinObj,
+                    "stdout" to stdoutObj,
+                    "stderr" to stderrObj,
+                    "argv" to mutableListOf(workspaceDir?.let { File(it, "main.py").name } ?: "script.py"),
+                    "path" to mutableListOf(workspaceDir?.absolutePath ?: "."),
+                    "exit" to PyBuiltin("exit") { args, _ ->
+                        val code = args.firstOrNull()?.toString() ?: "0"
+                        throw InterruptedException("sys.exit($code)")
+                    }
+                ))
+            }
 
             "os" -> {
                 val sandboxed = interp.sandboxedExtensionMode
@@ -1442,14 +1694,24 @@ object PythonStdlib {
 
             "statistics" -> PyModule("statistics", linkedMapOf(
                 "mean" to PyBuiltin("mean") { args, _ ->
-                    val nums = toIterable(args.firstOrNull(), 0).map { toDouble(it) }
-                    if (nums.isEmpty()) 0.0 else nums.sum() / nums.size
+                    val raw = toIterable(args.firstOrNull(), 0).toList()
+                    if (raw.isEmpty()) throw PyInterpreterException("StatisticsError: mean requires at least one data point", 0, "ValueError")
+                    if (raw.all { it is Long || it is Int || it is Boolean }) {
+                        val sum = raw.sumOf { toLong(it) }
+                        val n = raw.size.toLong()
+                        if (sum % n == 0L) sum / n else sum.toDouble() / n.toDouble()
+                    } else {
+                        raw.sumOf { toDouble(it) } / raw.size
+                    }
                 },
                 "median" to PyBuiltin("median") { args, _ ->
-                    val nums = toIterable(args.firstOrNull(), 0).map { toDouble(it) }.sorted()
-                    if (nums.isEmpty()) 0.0
-                    else if (nums.size % 2 == 1) nums[nums.size / 2]
-                    else (nums[nums.size / 2 - 1] + nums[nums.size / 2]) / 2.0
+                    val raw = toIterable(args.firstOrNull(), 0).toList()
+                    if (raw.isEmpty()) throw PyInterpreterException("StatisticsError: no median for empty data", 0, "ValueError")
+                    val allInts = raw.all { it is Long || it is Int || it is Boolean }
+                    val sorted = raw.map { toDouble(it) }.sorted()
+                    val mid = sorted.size / 2
+                    val res = if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2.0
+                    if (allInts && sorted.size % 2 == 1) res.toLong() else res
                 },
                 "variance" to PyBuiltin("variance") { args, _ ->
                     val nums = toIterable(args.firstOrNull(), 0).map { toDouble(it) }
@@ -1498,11 +1760,56 @@ object PythonStdlib {
                     "unquote" to PyBuiltin("unquote") { args, _ ->
                         java.net.URLDecoder.decode(args.firstOrNull()?.toString() ?: "", "UTF-8")
                     },
+                    "quote_plus" to PyBuiltin("quote_plus") { args, _ ->
+                        java.net.URLEncoder.encode(args.firstOrNull()?.toString() ?: "", "UTF-8")
+                    },
+                    "unquote_plus" to PyBuiltin("unquote_plus") { args, _ ->
+                        java.net.URLDecoder.decode(args.firstOrNull()?.toString() ?: "", "UTF-8")
+                    },
                     "urlencode" to PyBuiltin("urlencode") { args, _ ->
                         val map = args.firstOrNull() as? Map<*, *> ?: emptyMap<Any?, Any?>()
                         map.entries.joinToString("&") { (k, v) ->
                             "${java.net.URLEncoder.encode(k.toString(), "UTF-8")}=${java.net.URLEncoder.encode(v.toString(), "UTF-8")}"
                         }
+                    },
+                    "urljoin" to PyBuiltin("urljoin") { args, _ ->
+                        val base = args.getOrNull(0)?.toString() ?: ""
+                        val ref = args.getOrNull(1)?.toString() ?: ""
+                        runCatching { java.net.URI(base).resolve(ref).toString() }.getOrDefault(ref)
+                    },
+                    "parse_qs" to PyBuiltin("parse_qs") { args, kwargs ->
+                        val qs = args.firstOrNull()?.toString() ?: ""
+                        val keepBlank = isTruthy(kwargs["keep_blank_values"] ?: args.getOrNull(1))
+                        val out = linkedMapOf<Any?, Any?>()
+                        if (qs.isNotEmpty()) {
+                            for (pair in qs.split('&')) {
+                                if (pair.isEmpty()) continue
+                                val eq = pair.indexOf('=')
+                                val k = java.net.URLDecoder.decode(if (eq >= 0) pair.substring(0, eq) else pair, "UTF-8")
+                                val v = java.net.URLDecoder.decode(if (eq >= 0) pair.substring(eq + 1) else "", "UTF-8")
+                                if (v.isEmpty() && !keepBlank) continue
+                                @Suppress("UNCHECKED_CAST")
+                                val list = out.getOrPut(k) { mutableListOf<Any?>() } as MutableList<Any?>
+                                list.add(v)
+                            }
+                        }
+                        out
+                    },
+                    "parse_qsl" to PyBuiltin("parse_qsl") { args, kwargs ->
+                        val qs = args.firstOrNull()?.toString() ?: ""
+                        val keepBlank = isTruthy(kwargs["keep_blank_values"] ?: args.getOrNull(1))
+                        val out = mutableListOf<Any?>()
+                        if (qs.isNotEmpty()) {
+                            for (pair in qs.split('&')) {
+                                if (pair.isEmpty()) continue
+                                val eq = pair.indexOf('=')
+                                val k = java.net.URLDecoder.decode(if (eq >= 0) pair.substring(0, eq) else pair, "UTF-8")
+                                val v = java.net.URLDecoder.decode(if (eq >= 0) pair.substring(eq + 1) else "", "UTF-8")
+                                if (v.isEmpty() && !keepBlank) continue
+                                out.add(PyTuple(listOf(k, v)))
+                            }
+                        }
+                        out
                     },
                     "urlparse" to PyBuiltin("urlparse") { args, _ ->
                         val uri = java.net.URI(args.firstOrNull()?.toString() ?: "")
@@ -1527,6 +1834,8 @@ object PythonStdlib {
 
             else -> PythonExtendedStdlib.createModule(name, workspaceDir, interp)
                 ?: PythonExtraModules.createModule(name, workspaceDir, interp)
+                ?: PythonNicheModules.createModule(name, workspaceDir, interp)
+                ?: PythonNicheModules2.createModule(name, workspaceDir, interp)
                 ?: PythonNumpyModule.createModule(name, interp)
         }
     }
@@ -1658,6 +1967,13 @@ object PythonStdlib {
                         .replace("%S", "ss")
                     fmtPattern(javaFmt)
                 },
+                "weekday" to PyBuiltin("weekday") { _, _ ->
+                    // Calendar: SUNDAY=1, MONDAY=2 ... SATURDAY=7 -> Python: Monday=0 ... Sunday=6
+                    ((cal.get(Calendar.DAY_OF_WEEK) + 5) % 7).toLong()
+                },
+                "isoweekday" to PyBuiltin("isoweekday") { _, _ ->
+                    (((cal.get(Calendar.DAY_OF_WEEK) + 5) % 7) + 1).toLong()
+                },
                 "__add__" to PyBuiltin("__add__") { args, _ ->
                     val td = args.firstOrNull() as? PyInstance
                     val tdMicros = (td?.fields?.get("_total_micros") as? Number)?.toLong()
@@ -1691,8 +2007,96 @@ object PythonStdlib {
             return PyInstance(dtClass, fields)
         }
 
+        val dateClass = PyClass("date", emptyList(), linkedMapOf())
+        fun makeDateInstance(cal: Calendar): PyInstance {
+            val tz = cal.timeZone
+            fun fmtPattern(pat: String): String = SimpleDateFormat(pat, Locale.US).apply { timeZone = tz }.format(cal.time)
+            return PyInstance(dateClass, linkedMapOf(
+                "_epoch_ms" to cal.timeInMillis,
+                "year" to cal.get(Calendar.YEAR).toLong(),
+                "month" to (cal.get(Calendar.MONTH) + 1).toLong(),
+                "day" to cal.get(Calendar.DAY_OF_MONTH).toLong(),
+                "isoformat" to PyBuiltin("isoformat") { _, _ -> fmtPattern("yyyy-MM-dd") },
+                "weekday" to PyBuiltin("weekday") { _, _ -> ((cal.get(Calendar.DAY_OF_WEEK) + 5) % 7).toLong() },
+                "isoweekday" to PyBuiltin("isoweekday") { _, _ -> (((cal.get(Calendar.DAY_OF_WEEK) + 5) % 7) + 1).toLong() },
+                "strftime" to PyBuiltin("strftime") { args, _ ->
+                    val pyFmt = args.firstOrNull()?.toString() ?: "%Y-%m-%d"
+                    val javaFmt = pyFmt
+                        .replace("%Y", "yyyy")
+                        .replace("%m", "MM")
+                        .replace("%d", "dd")
+                        .replace("%H", "HH")
+                        .replace("%M", "mm")
+                        .replace("%S", "ss")
+                    fmtPattern(javaFmt)
+                },
+                "__add__" to PyBuiltin("__add__") { args, _ ->
+                    val td = args.firstOrNull() as? PyInstance
+                    val tdMicros = (td?.fields?.get("_total_micros") as? Number)?.toLong() ?: 0L
+                    val days = Math.floorDiv(tdMicros, 86_400_000_000L)
+                    val nextCal = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, days.toInt()) }
+                    makeDateInstance(nextCal)
+                },
+                "__sub__" to PyBuiltin("__sub__") { args, _ ->
+                    val other = args.firstOrNull() as? PyInstance
+                    when {
+                        other?.fields?.containsKey("_total_micros") == true -> {
+                            val tdMicros = (other.fields["_total_micros"] as Number).toLong()
+                            val days = Math.floorDiv(tdMicros, 86_400_000_000L)
+                            val nextCal = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, -days.toInt()) }
+                            makeDateInstance(nextCal)
+                        }
+                        other?.fields?.containsKey("_epoch_ms") == true -> {
+                            val otherMs = (other.fields["_epoch_ms"] as Number).toLong()
+                            makeTimedeltaInstance((cal.timeInMillis - otherMs) * 1000L)
+                        }
+                        else -> throw PyInterpreterException("TypeError: unsupported operand type(s) for -", 0, "TypeError")
+                    }
+                },
+                "__str__" to PyBuiltin("__str__") { _, _ -> fmtPattern("yyyy-MM-dd") }
+            ))
+        }
+        dateClass.members["today"] = PyBuiltin("today", isStatic = true) { _, _ ->
+            val now = Calendar.getInstance()
+            val clean = Calendar.getInstance(utcTz).apply {
+                clear()
+                set(now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH))
+            }
+            makeDateInstance(clean)
+        }
+        dateClass.members["__call_override__"] = PyBuiltin("date") { args, _ ->
+            val cal = Calendar.getInstance(utcTz).apply {
+                clear()
+                set(
+                    toLong(args.getOrNull(0)).toInt(),
+                    (toLong(args.getOrNull(1)).toInt() - 1).coerceAtLeast(0),
+                    toLong(args.getOrNull(2)).toInt().coerceAtLeast(1)
+                )
+            }
+            makeDateInstance(cal)
+        }
+
         dtClass.members["now"] = PyBuiltin("now", isStatic = true) { _, _ -> makeDatetimeInstance(Calendar.getInstance()) }
         dtClass.members["today"] = PyBuiltin("today", isStatic = true) { _, _ -> makeDatetimeInstance(Calendar.getInstance()) }
+        dtClass.members["strptime"] = PyBuiltin("strptime", isStatic = true) { args, _ ->
+            val raw = args.getOrNull(0)?.toString() ?: ""
+            val pyFmt = args.getOrNull(1)?.toString() ?: "%Y-%m-%d %H:%M:%S"
+            val javaFmt = pyFmt
+                .replace("%Y", "yyyy")
+                .replace("%m", "MM")
+                .replace("%d", "dd")
+                .replace("%H", "HH")
+                .replace("%M", "mm")
+                .replace("%S", "ss")
+            val sdf = SimpleDateFormat(javaFmt, Locale.US).apply {
+                timeZone = utcTz
+                isLenient = false
+            }
+            val parsedDate = runCatching { sdf.parse(raw) }.getOrNull()
+                ?: throw PyInterpreterException("ValueError: time data '$raw' does not match format '$pyFmt'", 0, "ValueError")
+            val cal = Calendar.getInstance(utcTz).apply { time = parsedDate }
+            makeDatetimeInstance(cal)
+        }
         dtClass.members["__call_override__"] = PyBuiltin("datetime") { args, _ ->
             val cal = Calendar.getInstance(utcTz).apply {
                 clear()
@@ -1722,11 +2126,7 @@ object PythonStdlib {
         return PyModule("datetime", linkedMapOf(
             "datetime" to dtClass,
             "timedelta" to tdClass,
-            "date" to PyModule("date", linkedMapOf(
-                "today" to PyBuiltin("today") { _, _ ->
-                    SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                }
-            ))
+            "date" to dateClass
         ))
     }
 
@@ -1781,7 +2181,7 @@ object PythonStdlib {
         return sb.toString() to groupNames
     }
 
-    private fun createReModule(): PyModule {
+    private fun createReModule(interp: PythonInterpreter): PyModule {
         val matchCls = PyClass("Match", emptyList(), linkedMapOf())
         val patternCls = PyClass("Pattern", emptyList(), linkedMapOf())
         fun toMatchObj(m: MatchResult?, groupNames: List<String?>): PyInstance? {
@@ -1830,20 +2230,46 @@ object PythonStdlib {
             val (translated, groupNames) = translatePythonRegex(pattern)
             return Regex(translated, opts) to groupNames
         }
-        fun regexSub(regex: Regex, repl: String, text: String, count: Int): String {
-            if (count <= 0) return regex.replace(text, repl)
+        suspend fun regexSub(regex: Regex, groupNames: List<String?>, repl: Any?, text: String, count: Int): String {
+            val isCallable = repl is PyFunction || repl is PyBuiltin || repl is PyBoundMethod || repl is PyBoundBuiltin || repl is PyClass
+            if (!isCallable && count <= 0) return regex.replace(text, repl?.toString() ?: "")
             val sb = StringBuilder()
             var last = 0
             var done = 0
             for (m in regex.findAll(text)) {
-                if (done >= count) break
+                if (count > 0 && done >= count) break
                 sb.append(text, last, m.range.first)
-                sb.append(repl)
+                if (isCallable) {
+                    val matchObj = toMatchObj(m, groupNames)
+                    sb.append(interp.callCallable(repl, listOf(matchObj), emptyMap(), 0)?.toString() ?: "")
+                } else {
+                    sb.append(repl?.toString() ?: "")
+                }
                 last = m.range.last + 1
                 done++
             }
             sb.append(text, last, text.length)
             return sb.toString()
+        }
+        suspend fun regexSubCount(regex: Regex, groupNames: List<String?>, repl: Any?, text: String, count: Int): Pair<String, Long> {
+            val isCallable = repl is PyFunction || repl is PyBuiltin || repl is PyBoundMethod || repl is PyBoundBuiltin || repl is PyClass
+            val sb = StringBuilder()
+            var last = 0
+            var done = 0
+            for (m in regex.findAll(text)) {
+                if (count > 0 && done >= count) break
+                sb.append(text, last, m.range.first)
+                if (isCallable) {
+                    val matchObj = toMatchObj(m, groupNames)
+                    sb.append(interp.callCallable(repl, listOf(matchObj), emptyMap(), 0)?.toString() ?: "")
+                } else {
+                    sb.append(repl?.toString() ?: "")
+                }
+                last = m.range.last + 1
+                done++
+            }
+            sb.append(text, last, text.length)
+            return sb.toString() to done.toLong()
         }
         fun makePattern(pat: String, flags: Long): PyInstance {
             val (regex, groupNames) = buildRegex(pat, flags)
@@ -1860,11 +2286,21 @@ object PythonStdlib {
                         } else m.value
                     }.toMutableList()
                 },
+                "finditer" to PyBuiltin("finditer") { args, _ ->
+                    PyGenerator(regex.findAll(args[0].toString()).map { m -> toMatchObj(m, groupNames) }.toList())
+                },
                 "sub" to PyBuiltin("sub") { args, kwargs ->
-                    val repl = args[0].toString()
+                    val repl = args[0]
                     val text = args[1].toString()
                     val count = (kwargs["count"] ?: args.getOrNull(2))?.let { toLong(it).toInt() } ?: 0
-                    regexSub(regex, repl, text, count)
+                    regexSub(regex, groupNames, repl, text, count)
+                },
+                "subn" to PyBuiltin("subn") { args, kwargs ->
+                    val repl = args[0]
+                    val text = args[1].toString()
+                    val count = (kwargs["count"] ?: args.getOrNull(2))?.let { toLong(it).toInt() } ?: 0
+                    val (res, n) = regexSubCount(regex, groupNames, repl, text, count)
+                    PyTuple(listOf(res, n))
                 },
                 "split" to PyBuiltin("split") { args, _ -> regex.split(args[0].toString()).toMutableList() }
             ))
@@ -1912,19 +2348,47 @@ object PythonStdlib {
                     } else m.value
                 }.toMutableList()
             },
+            "finditer" to PyBuiltin("finditer") { args, kwargs ->
+                val pat = args[0].toString()
+                val text = args[1].toString()
+                val flags = (kwargs["flags"] ?: args.getOrNull(2))?.let { toLong(it) } ?: 0L
+                val (rx, gn) = buildRegex(pat, flags)
+                PyGenerator(rx.findAll(text).map { m -> toMatchObj(m, gn) }.toList())
+            },
             "sub" to PyBuiltin("sub") { args, kwargs ->
                 val pat = args[0].toString()
-                val repl = args[1].toString()
+                val repl = args[1]
                 val text = args[2].toString()
                 val count = (kwargs["count"] ?: args.getOrNull(3))?.let { toLong(it).toInt() } ?: 0
                 val flags = (kwargs["flags"] ?: args.getOrNull(4))?.let { toLong(it) } ?: 0L
-                regexSub(buildRegex(pat, flags).first, repl, text, count)
+                val (rx, gn) = buildRegex(pat, flags)
+                regexSub(rx, gn, repl, text, count)
+            },
+            "subn" to PyBuiltin("subn") { args, kwargs ->
+                val pat = args[0].toString()
+                val repl = args[1]
+                val text = args[2].toString()
+                val count = (kwargs["count"] ?: args.getOrNull(3))?.let { toLong(it).toInt() } ?: 0
+                val flags = (kwargs["flags"] ?: args.getOrNull(4))?.let { toLong(it) } ?: 0L
+                val (rx, gn) = buildRegex(pat, flags)
+                val (res, n) = regexSubCount(rx, gn, repl, text, count)
+                PyTuple(listOf(res, n))
             },
             "split" to PyBuiltin("split") { args, kwargs ->
                 val pat = args[0].toString()
                 val text = args[1].toString()
                 val flags = (kwargs["flags"] ?: args.getOrNull(2))?.let { toLong(it) } ?: 0L
                 buildRegex(pat, flags).first.split(text).toMutableList()
+            },
+            "escape" to PyBuiltin("escape") { args, _ ->
+                val pattern = args.firstOrNull()?.toString() ?: ""
+                val special = "()[]{}?*+-|^$\\.&~# \t\n\r\u000B\u000C"
+                buildString(pattern.length * 2) {
+                    for (c in pattern) {
+                        if (c in special) append('\\')
+                        append(c)
+                    }
+                }
             }
         ))
     }
@@ -2130,25 +2594,34 @@ object PythonStdlib {
                     val joined = (listOf(rawPath.trimEnd('/')) + jArgs.map { it.toString().trim('/') }).joinToString("/")
                     makePathInstance(joined)
                 },
-                "__str__" to PyBuiltin("__str__") { _, _ -> file.path }
+                "as_posix" to PyBuiltin("as_posix") { _, _ -> rawPath.replace('\\', '/') },
+                "__str__" to PyBuiltin("__str__") { _, _ -> rawPath }
             )
             fields["_lazy_parent"] = PyLazyProperty {
-                val canonFile = file.canonicalFile
-                val p = canonFile.parentFile
-                if (p == null || p == canonFile) {
-                    makePathInstance(canonFile.path)
+                val isRel = !File(rawPath).isAbsolute
+                if (isRel) {
+                    val clean = rawPath.replace('\\', '/').trimEnd('/')
+                    val lastSlash = clean.lastIndexOf('/')
+                    val parentRel = if (lastSlash <= 0) "." else clean.substring(0, lastSlash)
+                    makePathInstance(parentRel)
                 } else {
-                    val wsCanon = workspaceDir?.canonicalFile
-                    val rel = if (wsCanon != null && p.path.startsWith(wsCanon.path + File.separator)) {
-                        p.relativeTo(wsCanon).path
-                    } else if (wsCanon != null && p == wsCanon) {
-                        "."
-                    } else if (sandboxed) {
-                        "."
+                    val canonFile = file.canonicalFile
+                    val p = canonFile.parentFile
+                    if (p == null || p == canonFile) {
+                        makePathInstance(canonFile.path)
                     } else {
-                        p.path
+                        val wsCanon = workspaceDir?.canonicalFile
+                        val rel = if (wsCanon != null && p.path.startsWith(wsCanon.path + File.separator)) {
+                            p.relativeTo(wsCanon).path
+                        } else if (wsCanon != null && p == wsCanon) {
+                            "."
+                        } else if (sandboxed) {
+                            "."
+                        } else {
+                            p.path
+                        }
+                        makePathInstance(rel)
                     }
-                    makePathInstance(rel)
                 }
             }
             return PyInstance(pathCls, fields)
@@ -2235,7 +2708,7 @@ object PythonStdlib {
         "strip", "swapcase", "title", "translate", "upper", "zfill"
     )
     private val BYTEARRAY_DIR_NAMES = (BYTES_DIR_NAMES + listOf(
-        "append", "clear", "copy", "extend", "insert", "pop", "remove", "reverse"
+        "append", "clear", "copy", "extend", "insert", "pop", "remove", "resize", "reverse"
     )).sorted()
     private val LIST_DIR_NAMES = listOf(
         "append", "clear", "copy", "count", "extend", "index", "insert", "pop", "remove", "reverse", "sort"
@@ -2389,7 +2862,43 @@ object PythonStdlib {
                         }
                     }
                 }
+                "from_number" -> PyBuiltin("from_number") { args, kwargs ->
+                    if (kwargs.isNotEmpty()) {
+                        throw PyInterpreterException("TypeError: float.from_number() takes no keyword arguments", line, "TypeError")
+                    }
+                    if (args.size != 1) {
+                        throw PyInterpreterException("TypeError: float.from_number() takes exactly one argument (${args.size} given)", line, "TypeError")
+                    }
+                    when (val x = args[0]) {
+                        is Double -> x
+                        is Float -> x.toDouble()
+                        is Long -> x.toDouble()
+                        is Int -> x.toDouble()
+                        is Boolean -> if (x) 1.0 else 0.0
+                        else -> throw PyInterpreterException("TypeError: must be real number, not ${pyTypeName(x)}", line, "TypeError")
+                    }
+                }
                 else -> throw PyInterpreterException("AttributeError: type object 'float' has no attribute '$attr'", line, "AttributeError")
+            }
+            "complex" -> when (attr) {
+                "from_number" -> PyBuiltin("from_number") { args, kwargs ->
+                    if (kwargs.isNotEmpty()) {
+                        throw PyInterpreterException("TypeError: complex.from_number() takes no keyword arguments", line, "TypeError")
+                    }
+                    if (args.size != 1) {
+                        throw PyInterpreterException("TypeError: complex.from_number() takes exactly one argument (${args.size} given)", line, "TypeError")
+                    }
+                    when (val x = args[0]) {
+                        is PyComplex -> x
+                        is Double -> PyComplex(x, 0.0)
+                        is Float -> PyComplex(x.toDouble(), 0.0)
+                        is Long -> PyComplex(x.toDouble(), 0.0)
+                        is Int -> PyComplex(x.toDouble(), 0.0)
+                        is Boolean -> PyComplex(if (x) 1.0 else 0.0, 0.0)
+                        else -> throw PyInterpreterException("TypeError: must be real number or complex, not ${pyTypeName(x)}", line, "TypeError")
+                    }
+                }
+                else -> throw PyInterpreterException("AttributeError: type object 'complex' has no attribute '$attr'", line, "AttributeError")
             }
             else -> throw PyInterpreterException("AttributeError: type object '$typeName' has no attribute '$attr'", line, "AttributeError")
         }
@@ -2460,6 +2969,35 @@ object PythonStdlib {
                     val idx = mutableTarget.bytes.indexOf(targetByte)
                     if (idx == -1) throw PyInterpreterException("ValueError: value not found in bytearray", line, "ValueError")
                     mutableTarget.bytes.removeAt(idx)
+                    null
+                }
+                "resize" -> return PyBuiltin("resize") { args, kwargs ->
+                    if (kwargs.isNotEmpty()) {
+                        throw PyInterpreterException("TypeError: bytearray.resize() takes no keyword arguments", line, "TypeError")
+                    }
+                    if (args.size != 1) {
+                        throw PyInterpreterException("TypeError: bytearray.resize() takes exactly one argument (${args.size} given)", line, "TypeError")
+                    }
+                    val sizeArg = args[0]
+                    val newSizeLong = when (sizeArg) {
+                        is Long -> sizeArg
+                        is Int -> sizeArg.toLong()
+                        is Boolean -> if (sizeArg) 1L else 0L
+                        else -> throw PyInterpreterException("TypeError: '${pyTypeName(sizeArg)}' object cannot be interpreted as an integer", line, "TypeError")
+                    }
+                    if (newSizeLong < 0L) {
+                        throw PyInterpreterException("ValueError: negative size value $newSizeLong", line, "ValueError")
+                    }
+                    if (newSizeLong > Int.MAX_VALUE.toLong()) {
+                        throw PyInterpreterException("OverflowError: cannot resize bytearray to $newSizeLong", line, "OverflowError")
+                    }
+                    val newSize = newSizeLong.toInt()
+                    val current = mutableTarget.bytes.size
+                    if (newSize < current) {
+                        mutableTarget.bytes.subList(newSize, current).clear()
+                    } else if (newSize > current) {
+                        repeat(newSize - current) { mutableTarget.bytes.add(0.toByte()) }
+                    }
                     null
                 }
                 "reverse" -> return PyBuiltin("reverse") { _, _ -> mutableTarget.bytes.reverse(); null }
@@ -2889,6 +3427,7 @@ object PythonStdlib {
                 "conjugate" -> PyBuiltin("conjugate") { _, _ ->
                     PyComplex(target.real, if (target.imag == 0.0) target.imag else -target.imag)
                 }
+                "from_number" -> getBuiltinTypeAttr("complex", "from_number", interp, line)
                 else -> throw PyInterpreterException("AttributeError: 'complex' object has no attribute '$attr'", line, "AttributeError")
             }
         }
@@ -2965,6 +3504,7 @@ object PythonStdlib {
                 }
                 "hex" -> PyBuiltin("hex") { _, _ -> java.lang.Double.toHexString(d) }
                 "fromhex" -> getBuiltinTypeAttr("float", "fromhex", interp, line)
+                "from_number" -> getBuiltinTypeAttr("float", "from_number", interp, line)
                 else -> throw PyInterpreterException("AttributeError: 'float' object has no attribute '$attr'", line, "AttributeError")
             }
         }
@@ -3255,7 +3795,27 @@ object PythonStdlib {
                 }
                 "fromkeys" -> getBuiltinTypeAttr("dict", "fromkeys", interp, line)
                 "clear" -> PyBuiltin("clear") { _, _ -> map.clear(); null }
-                "copy" -> PyBuiltin("copy") { _, _ -> LinkedHashMap(map) }
+                "copy" -> PyBuiltin("copy") { _, _ -> if (map is PyOrderedDict) PyOrderedDict().apply { putAll(map) } else LinkedHashMap(map) }
+                "move_to_end" -> {
+                    if (map !is PyOrderedDict) {
+                        throw PyInterpreterException("AttributeError: 'dict' has no attribute 'move_to_end'", line, "AttributeError")
+                    }
+                    PyBuiltin("move_to_end") { args, kwargs ->
+                        val key = args.firstOrNull()
+                        if (!map.containsKey(key)) throw PyInterpreterException("KeyError: ${formatPyRepr(key)}", line, "KeyError")
+                        val last = if (kwargs.containsKey("last")) isTruthy(kwargs["last"]) else if (args.size > 1) isTruthy(args[1]) else true
+                        val value = map.remove(key)
+                        if (last) {
+                            map[key] = value
+                        } else {
+                            val existing = map.entries.map { it.key to it.value }
+                            map.clear()
+                            map[key] = value
+                            existing.forEach { (k, v) -> map[k] = v }
+                        }
+                        null
+                    }
+                }
                 else -> throw PyInterpreterException("AttributeError: 'dict' has no attribute '$attr'", line, "AttributeError")
             }
         }
@@ -3615,6 +4175,11 @@ object PythonStdlib {
                 "save" -> PyBuiltin("save") { args, _ ->
                     val path = args.firstOrNull()?.toString() ?: "image.png"
                     target.saveToFile(resolveFile(interp.workspaceDir, path, interp.sandboxedExtensionMode))
+                    null
+                }
+                "show" -> PyBuiltin("show") { args, kwargs ->
+                    val title = (kwargs["title"] ?: args.firstOrNull())?.toString() ?: "PIL Image"
+                    interp.pygameSession?.showStaticSurface(target.copySurface(), title, sourceLabel = "PIL Image")
                     null
                 }
                 "width" -> target.width.toLong()
@@ -4059,11 +4624,7 @@ object PythonStdlib {
                 val fieldKey = if (bangIdx != -1) leftPart.substring(0, bangIdx) else leftPart
                 val conv = if (bangIdx != -1 && bangIdx + 1 < leftPart.length) leftPart[bangIdx + 1] else null
 
-                val value: Any? = when {
-                    fieldKey.isEmpty() -> args.getOrNull(autoIdx++)
-                    fieldKey.toIntOrNull() != null -> args.getOrNull(fieldKey.toInt())
-                    else -> kwargs[fieldKey]
-                }
+                val value: Any? = resolveFormatField(fieldKey, args, kwargs, { autoIdx++ })
                 val converted: Any? = when (conv) {
                     'r' -> formatPyRepr(value)
                     's' -> formatPyStr(value)
@@ -4120,6 +4681,76 @@ object PythonStdlib {
                 ?: throw PyInterpreterException("ValueError: could not convert string to float: '$raw'", 0, "ValueError")
         }
     }
+
+    private fun resolveFormatField(
+        rawKey: String,
+        args: List<Any?>,
+        kwargs: Map<String, Any?>,
+        nextAutoIdx: () -> Int
+    ): Any? {
+        if (rawKey.isEmpty()) return args.getOrNull(nextAutoIdx())
+        val firstDelim = rawKey.indexOfFirst { it == '.' || it == '[' }
+        val rootKey = if (firstDelim == -1) rawKey else rawKey.substring(0, firstDelim)
+        var current: Any? = when {
+            rootKey.isEmpty() -> args.getOrNull(nextAutoIdx())
+            rootKey.toIntOrNull() != null -> args.getOrNull(rootKey.toInt())
+            else -> kwargs[rootKey]
+        }
+        var p = if (firstDelim == -1) rawKey.length else firstDelim
+        while (p < rawKey.length && current != null) {
+            when (rawKey[p]) {
+                '.' -> {
+                    val start = p + 1
+                    var end = start
+                    while (end < rawKey.length && rawKey[end] != '.' && rawKey[end] != '[') end++
+                    val attr = rawKey.substring(start, end)
+                    current = when (current) {
+                        is PyInstance -> current.fields[attr]
+                        is Map<*, *> -> current[attr]
+                        else -> null
+                    }
+                    p = end
+                }
+                '[' -> {
+                    val close = rawKey.indexOf(']', p + 1)
+                    if (close == -1) break
+                    val idxKey = rawKey.substring(p + 1, close)
+                    current = when (current) {
+                        is Map<*, *> -> current[idxKey] ?: idxKey.toLongOrNull()?.let { current[it] }
+                        is PyTuple -> idxKey.toIntOrNull()?.let { current.items.getOrNull(it) }
+                        is List<*> -> idxKey.toIntOrNull()?.let { current.getOrNull(it) }
+                        is String -> idxKey.toIntOrNull()?.let { current.getOrNull(it)?.toString() }
+                        else -> null
+                    }
+                    p = close + 1
+                }
+                else -> p++
+            }
+        }
+        return current
+    }
+
+    private fun toBigInteger(v: Any?): java.math.BigInteger = when (v) {
+        is java.math.BigInteger -> v
+        is Long -> java.math.BigInteger.valueOf(v)
+        is Int -> java.math.BigInteger.valueOf(v.toLong())
+        is Boolean -> if (v) java.math.BigInteger.ONE else java.math.BigInteger.ZERO
+        else -> java.math.BigInteger.valueOf(toLong(v))
+    }
+
+    private fun narrowBigInt(bi: java.math.BigInteger): Any =
+        if (bi >= java.math.BigInteger.valueOf(Long.MIN_VALUE) && bi <= java.math.BigInteger.valueOf(Long.MAX_VALUE)) {
+            bi.toLong()
+        } else {
+            bi
+        }
+
+    fun intPowAny(base: java.math.BigInteger, exp: Long): Any {
+        if (exp == 0L) return 1L
+        return narrowBigInt(base.pow(exp.toInt()))
+    }
+
+    fun intPowAny(base: Long, exp: Long): Any = intPowAny(java.math.BigInteger.valueOf(base), exp)
 
     fun intPow(base: Long, exp: Long): Long {
         if (exp == 0L) return 1L
@@ -4287,14 +4918,15 @@ object PythonStdlib {
         sortKeys: Boolean = false,
         itemSep: String = ", ",
         keySep: String = ": ",
-        depth: Int = 0
+        depth: Int = 0,
+        ensureAscii: Boolean = true
     ): String {
         return when (value) {
             null -> "null"
             is Boolean -> if (value) "true" else "false"
-            is Long, is Int -> value.toString()
+            is Long, is Int, is java.math.BigInteger -> value.toString()
             is Number -> formatPyDouble(value.toDouble())
-            is String -> quoteJsonString(value)
+            is String -> quoteJsonString(value, ensureAscii)
             is Map<*, *> -> {
                 if (value.isEmpty()) return "{}"
                 val entries = if (sortKeys) value.entries.sortedBy { it.key.toString() } else value.entries.toList()
@@ -4302,12 +4934,12 @@ object PythonStdlib {
                     val pad = " ".repeat((depth + 1) * indent)
                     val closePad = " ".repeat(depth * indent)
                     val body = entries.joinToString(",\n") { (k, v) ->
-                        "$pad${quoteJsonString(k.toString())}$keySep${toJsonText(v, indent, sortKeys, itemSep, keySep, depth + 1)}"
+                        "$pad${quoteJsonString(k.toString(), ensureAscii)}$keySep${toJsonText(v, indent, sortKeys, itemSep, keySep, depth + 1, ensureAscii)}"
                     }
                     "{\n$body\n$closePad}"
                 } else {
                     entries.joinToString(itemSep, prefix = "{", postfix = "}") { (k, v) ->
-                        "${quoteJsonString(k.toString())}$keySep${toJsonText(v, null, sortKeys, itemSep, keySep, depth + 1)}"
+                        "${quoteJsonString(k.toString(), ensureAscii)}$keySep${toJsonText(v, null, sortKeys, itemSep, keySep, depth + 1, ensureAscii)}"
                     }
                 }
             }
@@ -4318,20 +4950,20 @@ object PythonStdlib {
                     val pad = " ".repeat((depth + 1) * indent)
                     val closePad = " ".repeat(depth * indent)
                     val body = list.joinToString(",\n") { item ->
-                        "$pad${toJsonText(item, indent, sortKeys, itemSep, keySep, depth + 1)}"
+                        "$pad${toJsonText(item, indent, sortKeys, itemSep, keySep, depth + 1, ensureAscii)}"
                     }
                     "[\n$body\n$closePad]"
                 } else {
                     list.joinToString(itemSep, prefix = "[", postfix = "]") { item ->
-                        toJsonText(item, null, sortKeys, itemSep, keySep, depth + 1)
+                        toJsonText(item, null, sortKeys, itemSep, keySep, depth + 1, ensureAscii)
                     }
                 }
             }
-            else -> quoteJsonString(formatPyStr(value))
+            else -> quoteJsonString(formatPyStr(value), ensureAscii)
         }
     }
 
-    private fun quoteJsonString(s: String): String {
+    private fun quoteJsonString(s: String, ensureAscii: Boolean = true): String {
         val sb = StringBuilder(s.length + 2)
         sb.append('"')
         for (c in s) {
@@ -4343,7 +4975,11 @@ object PythonStdlib {
                 '\n' -> sb.append("\\n")
                 '\r' -> sb.append("\\r")
                 '\t' -> sb.append("\\t")
-                else -> if (c.code < 0x20) sb.append("\\u%04x".format(c.code)) else sb.append(c)
+                else -> when {
+                    c.code < 0x20 -> sb.append("\\u%04x".format(c.code))
+                    ensureAscii && c.code > 0x7F -> sb.append("\\u%04x".format(c.code))
+                    else -> sb.append(c)
+                }
             }
         }
         sb.append('"')
@@ -4702,6 +5338,12 @@ object PythonStdlib {
             }
             return lc.real == rc.real && lc.imag == rc.imag
         }
+        if ((left is java.math.BigInteger || right is java.math.BigInteger) &&
+            (left is Long || left is Int || left is Boolean || left is java.math.BigInteger) &&
+            (right is Long || right is Int || right is Boolean || right is java.math.BigInteger)
+        ) {
+            return toBigInteger(left) == toBigInteger(right)
+        }
         val ld = asNumericDouble(left)
         val rd = asNumericDouble(right)
         if (ld != null && rd != null) {
@@ -5055,7 +5697,7 @@ object PythonStdlib {
     fun pyTypeName(v: Any?): String = when (v) {
         null -> "NoneType"
         is Boolean -> "bool"
-        is Long, is Int -> "int"
+        is Long, is Int, is java.math.BigInteger -> "int"
         is Double, is Float -> "float"
         is PyComplex -> "complex"
         is String -> "str"

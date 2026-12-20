@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,9 +20,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -104,20 +107,12 @@ fun PygameWindowDialog(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(12.dp),
+                .safeDrawingPadding()
+                .padding(8.dp),
             contentAlignment = Alignment.Center
         ) {
-            val dialogMaxWidthDp = (maxWidth.value * 0.96f).coerceAtMost(900f)
-            val dialogMaxHeightDp = (maxHeight.value * 0.94f).coerceAtLeast(240f)
-            val chromeReserveDp = if (showGamepad) 128f else 102f
-            val canvasAvailWidthDp = (dialogMaxWidthDp - 16f).coerceAtLeast(120f)
-            val canvasAvailHeightDp = (dialogMaxHeightDp - chromeReserveDp).coerceAtLeast(120f)
-            val (fittedW, fittedH) = computeFittedCanvasSize(
-                contentWidthPx = frameState.width,
-                contentHeightPx = frameState.height,
-                maxWidthDp = canvasAvailWidthDp,
-                maxHeightDp = canvasAvailHeightDp
-            )
+            val dialogMaxWidthDp = (maxWidth.value * 0.98f).coerceAtMost(1000f).coerceAtLeast(180f)
+            val dialogMaxHeightDp = (maxHeight.value * 0.96f).coerceAtLeast(180f)
 
             Surface(
                 modifier = Modifier
@@ -165,7 +160,8 @@ fun PygameWindowDialog(
                                 style = MaterialTheme.typography.titleSmall,
                                 color = SlateWhite,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             if (frameState.fps > 0f) {
                                 Text(
@@ -219,14 +215,21 @@ fun PygameWindowDialog(
 
                     HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
 
-                    // Uniform aspect-preserving Pygame Viewport Canvas
-                    Box(
+                    // Uniform aspect-preserving viewport canvas sized from actual remaining space
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .weight(1f, fill = false)
                             .background(Color.Black)
                             .padding(8.dp),
                         contentAlignment = Alignment.Center
                     ) {
+                        val (fittedW, fittedH) = computeFittedCanvasSize(
+                            contentWidthPx = frameState.width,
+                            contentHeightPx = frameState.height,
+                            maxWidthDp = maxWidth.value.coerceAtLeast(1f),
+                            maxHeightDp = maxHeight.value.coerceAtLeast(1f)
+                        )
                         Canvas(
                             modifier = Modifier
                                 .size(width = fittedW.dp, height = fittedH.dp)
@@ -281,8 +284,9 @@ fun PygameWindowDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(SlateBg)
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -326,12 +330,14 @@ fun PygameWindowDialog(
                     ) {
                         Text(
                             text = if (frameState.isStaticPlot) {
-                                "${frameState.width}×${frameState.height} · Matplotlib Figure"
+                                "${frameState.width}×${frameState.height} · ${frameState.sourceLabel}"
                             } else {
-                                "${frameState.width}×${frameState.height} · Touch canvas or toggle gamepad"
+                                "${frameState.width}×${frameState.height} · ${frameState.sourceLabel} · Touch or gamepad"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = SlateMutedGray,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         Box(
@@ -352,8 +358,8 @@ fun PygameWindowDialog(
                 }
             }
         }
-        }
     }
+}
 }
 
 @Composable
@@ -365,8 +371,7 @@ private fun VirtualKeyButton(
 ) {
     Box(
         modifier = Modifier
-            .height(42.dp)
-            .widthIn(min = 42.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(SlateSurfaceHigh)
             .pointerInput(Unit) {
@@ -408,55 +413,75 @@ fun ImagePreviewDialog(
         }.getOrNull()
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        BoxWithConstraints(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 560.dp)
-                .testTag("image_preview_dialog"),
-            shape = RoundedCornerShape(16.dp),
-            color = SlateSurface
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .padding(12.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(imageFile.name, style = MaterialTheme.typography.titleSmall, color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (bitmap != null) {
-                            Text(
-                                "${bitmap.width}×${bitmap.height} · ${imageFile.length() / 1024} KB",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SlateMutedGray
-                            )
+            val dialogMaxW = (maxWidth.value * 0.96f).coerceAtMost(840f).coerceAtLeast(180f)
+            val dialogMaxH = (maxHeight.value * 0.94f).coerceAtLeast(180f)
+            Surface(
+                modifier = Modifier
+                    .widthIn(max = dialogMaxW.dp)
+                    .heightIn(max = dialogMaxH.dp)
+                    .fillMaxWidth()
+                    .testTag("image_preview_dialog"),
+                shape = RoundedCornerShape(16.dp),
+                color = SlateSurface
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(imageFile.name, style = MaterialTheme.typography.titleSmall, color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (bitmap != null) {
+                                Text(
+                                    "${bitmap.width}×${bitmap.height} · ${imageFile.length() / 1024} KB",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateMutedGray
+                                )
+                            }
+                        }
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Close preview", tint = SlateWhite)
                         }
                     }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close preview", tint = SlateWhite)
-                    }
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 200.dp, max = 440.dp)
-                        .background(SlateSurfaceContainer)
-                        .padding(12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (bitmap != null) {
-                        Image(
-                            bitmap = bitmap.asImageBitmap(),
-                            contentDescription = imageFile.name,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Text("Unable to decode image file.", style = MaterialTheme.typography.bodySmall, color = SlateMutedGray)
+                    HorizontalDivider(thickness = 0.5.dp, color = SlateBorder)
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .background(SlateSurfaceContainer)
+                            .padding(12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (bitmap != null) {
+                            val (fw, fh) = computeFittedCanvasSize(
+                                contentWidthPx = bitmap.width,
+                                contentHeightPx = bitmap.height,
+                                maxWidthDp = maxWidth.value.coerceAtLeast(1f),
+                                maxHeightDp = maxHeight.value.coerceAtLeast(1f)
+                            )
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = imageFile.name,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.size(width = fw.dp, height = fh.dp)
+                            )
+                        } else {
+                            Text("Unable to decode image file.", style = MaterialTheme.typography.bodySmall, color = SlateMutedGray)
+                        }
                     }
                 }
             }

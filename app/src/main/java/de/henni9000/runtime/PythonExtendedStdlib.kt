@@ -402,8 +402,19 @@ object PythonExtendedStdlib {
                 makeDefaultDict(args.firstOrNull())
             },
             "OrderedDict" to PyBuiltin("OrderedDict") { args, kwargs ->
-                val map = linkedMapOf<Any?, Any?>()
-                (args.firstOrNull() as? Map<*, *>)?.forEach { (k, v) -> map[k] = v }
+                val map = PyOrderedDict()
+                val first = args.firstOrNull()
+                when (first) {
+                    is Map<*, *> -> first.forEach { (k, v) -> map[k] = v }
+                    null -> {}
+                    else -> for (entry in PythonStdlib.toIterable(first, 0, interp)) {
+                        val pair = PythonStdlib.toIterable(entry, 0, interp).toList()
+                        if (pair.size != 2) {
+                            throw PyInterpreterException("ValueError: dictionary update sequence element has length ${pair.size}; 2 is required", 0, "ValueError")
+                        }
+                        map[pair[0]] = pair[1]
+                    }
+                }
                 kwargs.forEach { (k, v) -> map[k] = v }
                 map
             },
@@ -459,22 +470,88 @@ object PythonExtendedStdlib {
     }
 
     private fun createItertoolsModule(interp: PythonInterpreter): PyModule {
-        return PyModule("itertools", linkedMapOf(
-            "chain" to PyBuiltin("chain") { args, _ ->
-                val iterators = args.map { PythonStdlib.toIterable(it, 0, interp).iterator() }.iterator()
-                PyGenerator(object : Iterator<Any?> {
-                    var current: Iterator<Any?>? = null
-                    private fun advance(): Boolean {
-                        while (current == null || !current!!.hasNext()) {
-                            if (!iterators.hasNext()) return false
-                            current = iterators.next()
-                        }
-                        return true
+        val chainCls = PyClass("chain", emptyList(), linkedMapOf())
+        fun chainFromIterators(iterables: List<Any?>): PyGenerator {
+            val iterators = iterables.map { PythonStdlib.toIterable(it, 0, interp).iterator() }.iterator()
+            return PyGenerator(object : Iterator<Any?> {
+                var current: Iterator<Any?>? = null
+                private fun advance(): Boolean {
+                    while (current == null || !current!!.hasNext()) {
+                        if (!iterators.hasNext()) return false
+                        current = iterators.next()
                     }
-                    override fun hasNext(): Boolean = advance()
+                    return true
+                }
+                override fun hasNext(): Boolean = advance()
+                override fun next(): Any? {
+                    if (!advance()) throw NoSuchElementException("StopIteration")
+                    return current!!.next()
+                }
+            })
+        }
+        chainCls.members["__call_override__"] = PyBuiltin("chain") { args, _ -> chainFromIterators(args) }
+        chainCls.members["from_iterable"] = PyBuiltin("from_iterable") { args, _ ->
+            val outer = PythonStdlib.toIterable(args.firstOrNull(), 0, interp).iterator()
+            PyGenerator(object : Iterator<Any?> {
+                var current: Iterator<Any?>? = null
+                private fun advance(): Boolean {
+                    while (current == null || !current!!.hasNext()) {
+                        if (!outer.hasNext()) return false
+                        current = PythonStdlib.toIterable(outer.next(), 0, interp).iterator()
+                    }
+                    return true
+                }
+                override fun hasNext(): Boolean = advance()
+                override fun next(): Any? {
+                    if (!advance()) throw NoSuchElementException("StopIteration")
+                    return current!!.next()
+                }
+            })
+        }
+        return PyModule("itertools", linkedMapOf(
+            "chain" to chainCls,
+            "pairwise" to PyBuiltin("pairwise") { args, _ ->
+                val it = PythonStdlib.toIterable(args.firstOrNull(), 0, interp).iterator()
+                PyGenerator(object : Iterator<Any?> {
+                    var hasPrev = it.hasNext()
+                    var prev: Any? = if (hasPrev) it.next() else null
+                    override fun hasNext(): Boolean = hasPrev && it.hasNext()
+                    override fun next(): Any {
+                        if (!hasNext()) throw NoSuchElementException("StopIteration")
+                        val cur = it.next()
+                        val pair = PyTuple(listOf(prev, cur))
+                        prev = cur
+                        return pair
+                    }
+                })
+            },
+            "compress" to PyBuiltin("compress") { args, _ ->
+                val data = PythonStdlib.toIterable(args.getOrNull(0), 0, interp).iterator()
+                val selectors = PythonStdlib.toIterable(args.getOrNull(1), 0, interp).iterator()
+                PyGenerator(object : Iterator<Any?> {
+                    var prepared = false
+                    var hasNextItem = false
+                    var cached: Any? = null
+                    private fun advance() {
+                        if (prepared) return
+                        prepared = true
+                        hasNextItem = false
+                        while (data.hasNext() && selectors.hasNext()) {
+                            val d = data.next()
+                            val s = selectors.next()
+                            if (PythonStdlib.isTruthy(s)) {
+                                cached = d
+                                hasNextItem = true
+                                return
+                            }
+                        }
+                    }
+                    override fun hasNext(): Boolean { advance(); return hasNextItem }
                     override fun next(): Any? {
-                        if (!advance()) throw NoSuchElementException("StopIteration")
-                        return current!!.next()
+                        advance()
+                        if (!hasNextItem) throw NoSuchElementException("StopIteration")
+                        prepared = false
+                        return cached
                     }
                 })
             },
@@ -861,8 +938,24 @@ object PythonExtendedStdlib {
             },
             "lru_cache" to makeLruWrapper(),
             "cache" to makeLruWrapper(),
-            "wraps" to PyBuiltin("wraps") { _, _ ->
-                PyBuiltin("identity_decorator") { args, _ -> args.firstOrNull() }
+            "wraps" to PyBuiltin("wraps") { args, _ ->
+                val wrapped = args.firstOrNull()
+                PyBuiltin("wraps_decorator") { dArgs, _ ->
+                    val wrapper = dArgs.firstOrNull()
+                    if (wrapper is PyFunction && wrapped != null) {
+                        when (wrapped) {
+                            is PyFunction -> {
+                                wrapper.customAttrs["__name__"] = wrapped.customAttrs["__name__"] ?: wrapped.name
+                                wrapper.customAttrs["__doc__"] = wrapped.customAttrs["__doc__"] ?: wrapped.doc
+                            }
+                            is PyBuiltin -> {
+                                wrapper.customAttrs["__name__"] = wrapped.name
+                            }
+                        }
+                        wrapper.customAttrs["__wrapped__"] = wrapped
+                    }
+                    wrapper
+                }
             },
             "cmp_to_key" to PyBuiltin("cmp_to_key") { cArgs, _ ->
                 val mycmp = cArgs.firstOrNull()
@@ -944,6 +1037,17 @@ object PythonExtendedStdlib {
                             "${pyCls.name}($pairs)"
                         }
                     }
+                    if (!pyCls.members.containsKey("__eq__")) {
+                        val fieldNames = orderedFields.map { it.first }
+                        pyCls.members["__eq__"] = PyBuiltin("__eq__") { eqArgs, _ ->
+                            val self = eqArgs.getOrNull(0) as? PyInstance ?: return@PyBuiltin false
+                            val other = eqArgs.getOrNull(1) as? PyInstance ?: return@PyBuiltin false
+                            if (self.pyClass !== other.pyClass) return@PyBuiltin false
+                            fieldNames.all { fname ->
+                                PythonStdlib.pyEquals(self.fields[fname], other.fields[fname], interp)
+                            }
+                        }
+                    }
                 }
                 return pyCls
             }
@@ -1019,6 +1123,24 @@ object PythonExtendedStdlib {
                     "__exit__" to PyBuiltin("__exit__") { _, _ -> false }
                 ))
             },
+            "closing" to PyBuiltin("closing") { args, _ ->
+                val thing = args.firstOrNull()
+                PyInstance(suppressCls, linkedMapOf(
+                    "__enter__" to PyBuiltin("__enter__") { _, _ -> thing },
+                    "__exit__" to PyBuiltin("__exit__") { _, _ ->
+                        val closeFn = when (thing) {
+                            is PyInstance -> thing.fields["close"] ?: thing.pyClass.members["close"]
+                            is PyModule -> thing.members["close"]
+                            else -> null
+                        }
+                        if (closeFn != null) {
+                            val callArgs = if (closeFn is PyFunction && thing is PyInstance) listOf(thing) else emptyList()
+                            interp.callCallable(closeFn, callArgs, emptyMap(), 0)
+                        }
+                        false
+                    }
+                ))
+            },
             "contextmanager" to PyBuiltin("contextmanager") { args, _ ->
                 val fn = args.firstOrNull()
                 PyBuiltin("cm_factory") { cArgs, cKw ->
@@ -1042,15 +1164,46 @@ object PythonExtendedStdlib {
                 PyInstance(sioCls, linkedMapOf(
                     "write" to PyBuiltin("write") { wArgs, _ ->
                         val s = wArgs.firstOrNull()?.toString() ?: ""
-                        sb.append(s)
-                        pos = sb.length
+                        if (pos >= sb.length) {
+                            sb.append(s)
+                            pos = sb.length
+                        } else {
+                            val end = (pos + s.length).coerceAtMost(sb.length)
+                            sb.replace(pos, end, s.substring(0, (end - pos).coerceAtMost(s.length)))
+                            if (pos + s.length > sb.length) sb.append(s.substring(end - pos))
+                            pos += s.length
+                        }
                         s.length.toLong()
                     },
                     "getvalue" to PyBuiltin("getvalue") { _, _ -> sb.toString() },
-                    "read" to PyBuiltin("read") { _, _ ->
-                        val rest = if (pos < sb.length) sb.substring(pos) else ""
-                        pos = sb.length
+                    "tell" to PyBuiltin("tell") { _, _ -> pos.toLong() },
+                    "read" to PyBuiltin("read") { rArgs, _ ->
+                        val size = rArgs.firstOrNull()?.let { PythonStdlib.toLong(it).toInt() } ?: -1
+                        val rest = when {
+                            pos >= sb.length -> ""
+                            size < 0 -> sb.substring(pos).also { pos = sb.length }
+                            else -> {
+                                val end = (pos + size).coerceAtMost(sb.length)
+                                sb.substring(pos, end).also { pos = end }
+                            }
+                        }
                         rest
+                    },
+                    "readline" to PyBuiltin("readline") { _, _ ->
+                        if (pos >= sb.length) return@PyBuiltin ""
+                        val nlIdx = sb.indexOf("\n", pos)
+                        val end = if (nlIdx == -1) sb.length else nlIdx + 1
+                        sb.substring(pos, end).also { pos = end }
+                    },
+                    "readlines" to PyBuiltin("readlines") { _, _ ->
+                        val out = mutableListOf<Any?>()
+                        while (pos < sb.length) {
+                            val nlIdx = sb.indexOf("\n", pos)
+                            val end = if (nlIdx == -1) sb.length else nlIdx + 1
+                            out.add(sb.substring(pos, end))
+                            pos = end
+                        }
+                        out
                     },
                     "seek" to PyBuiltin("seek") { sArgs, _ ->
                         pos = PythonStdlib.toLong(sArgs.firstOrNull()).toInt().coerceIn(0, sb.length)
@@ -1062,15 +1215,55 @@ object PythonExtendedStdlib {
                 ))
             },
             "BytesIO" to PyBuiltin("BytesIO") { args, _ ->
-                val baos = ByteArrayOutputStream()
-                args.firstOrNull()?.toString()?.toByteArray()?.let { baos.write(it) }
+                val buf = mutableListOf<Byte>()
+                val initArg = args.firstOrNull()
+                val initBytes = when (initArg) {
+                    is PyBytes -> initArg.bytes
+                    is PyByteArray -> initArg.toByteArray()
+                    null -> ByteArray(0)
+                    else -> initArg.toString().toByteArray(Charsets.UTF_8)
+                }
+                initBytes.forEach { buf.add(it) }
+                var pos = 0
                 PyInstance(bioCls, linkedMapOf(
                     "write" to PyBuiltin("write") { wArgs, _ ->
-                        val bytes = wArgs.firstOrNull()?.toString()?.toByteArray() ?: ByteArray(0)
-                        baos.write(bytes)
-                        bytes.size.toLong()
+                        val raw = when (val a = wArgs.firstOrNull()) {
+                            is PyBytes -> a.bytes
+                            is PyByteArray -> a.toByteArray()
+                            null -> ByteArray(0)
+                            else -> a.toString().toByteArray(Charsets.UTF_8)
+                        }
+                        for (b in raw) {
+                            if (pos < buf.size) buf[pos] = b else buf.add(b)
+                            pos++
+                        }
+                        raw.size.toLong()
                     },
-                    "getvalue" to PyBuiltin("getvalue") { _, _ -> baos.toString("UTF-8") },
+                    "read" to PyBuiltin("read") { rArgs, _ ->
+                        val size = rArgs.firstOrNull()?.let { PythonStdlib.toLong(it).toInt() } ?: -1
+                        if (pos >= buf.size) return@PyBuiltin PyBytes(ByteArray(0))
+                        val end = if (size < 0) buf.size else (pos + size).coerceAtMost(buf.size)
+                        val out = buf.subList(pos, end).toByteArray()
+                        pos = end
+                        PyBytes(out)
+                    },
+                    "readline" to PyBuiltin("readline") { _, _ ->
+                        if (pos >= buf.size) return@PyBuiltin PyBytes(ByteArray(0))
+                        var end = pos
+                        while (end < buf.size) {
+                            val b = buf[end++]
+                            if (b == '\n'.code.toByte()) break
+                        }
+                        val out = buf.subList(pos, end).toByteArray()
+                        pos = end
+                        PyBytes(out)
+                    },
+                    "seek" to PyBuiltin("seek") { sArgs, _ ->
+                        pos = PythonStdlib.toLong(sArgs.firstOrNull()).toInt().coerceAtLeast(0)
+                        pos.toLong()
+                    },
+                    "tell" to PyBuiltin("tell") { _, _ -> pos.toLong() },
+                    "getvalue" to PyBuiltin("getvalue") { _, _ -> PyBytes(buf.toByteArray()) },
                     "close" to PyBuiltin("close") { _, _ -> null }
                 ))
             }
@@ -1097,6 +1290,26 @@ object PythonExtendedStdlib {
                 val list = args[0] as? MutableList<Any?> ?: throw PyInterpreterException("IndexError: pop from empty heap", 0, "IndexError")
                 if (list.isEmpty()) throw PyInterpreterException("IndexError: index out of range", 0, "IndexError")
                 list.removeAt(0)
+            },
+            "heappushpop" to PyBuiltin("heappushpop") { args, _ ->
+                @Suppress("UNCHECKED_CAST")
+                val list = args[0] as? MutableList<Any?> ?: return@PyBuiltin args.getOrNull(1)
+                val item = args[1]
+                if (list.isNotEmpty() && PythonStdlib.compareValues(list[0], item) < 0) {
+                    val out = list[0]
+                    list[0] = item
+                    list.sortWith { a, b -> PythonStdlib.compareValues(a, b) }
+                    out
+                } else item
+            },
+            "heapreplace" to PyBuiltin("heapreplace") { args, _ ->
+                @Suppress("UNCHECKED_CAST")
+                val list = args[0] as? MutableList<Any?> ?: throw PyInterpreterException("IndexError: index out of range", 0, "IndexError")
+                if (list.isEmpty()) throw PyInterpreterException("IndexError: index out of range", 0, "IndexError")
+                val out = list[0]
+                list[0] = args[1]
+                list.sortWith { a, b -> PythonStdlib.compareValues(a, b) }
+                out
             },
             "nlargest" to PyBuiltin("nlargest") { args, _ ->
                 val n = PythonStdlib.toLong(args[0]).toInt().coerceAtLeast(0)
@@ -1400,15 +1613,55 @@ object PythonExtendedStdlib {
                     "__ge__" to PyBuiltin("__ge__") { args, _ ->
                         val (on, od) = extractFracParts(args.firstOrNull()) ?: return@PyBuiltin false
                         n * od >= on * d
+                    },
+                    "limit_denominator" to PyBuiltin("limit_denominator") { args, kwargs ->
+                        val maxDen = (kwargs["max_denominator"] ?: args.firstOrNull())?.let { PythonStdlib.toLong(it) } ?: 1_000_000L
+                        if (d <= maxDen) return@PyBuiltin makeFrac(n, d)
+                        var p0 = 0L; var q0 = 1L; var p1 = 1L; var q1 = 0L
+                        var curN = kotlin.math.abs(n); var curD = d
+                        while (true) {
+                            val a = curN / curD
+                            val q2 = q0 + a * q1
+                            if (q2 > maxDen) break
+                            val p2 = p0 + a * p1
+                            p0 = p1; q0 = q1; p1 = p2; q1 = q2
+                            val rem = curN - a * curD
+                            if (rem == 0L) break
+                            curN = curD; curD = rem
+                        }
+                        val k = (maxDen - q0) / q1
+                        val b1N = p0 + k * p1; val b1D = q0 + k * q1
+                        val absVal = kotlin.math.abs(n).toDouble() / d.toDouble()
+                        val err1 = kotlin.math.abs(b1N.toDouble() / b1D.toDouble() - absVal)
+                        val err2 = kotlin.math.abs(p1.toDouble() / q1.toDouble() - absVal)
+                        val sign = if (n < 0L) -1L else 1L
+                        if (err2 <= err1) makeFrac(sign * p1, q1) else makeFrac(sign * b1N, b1D)
                     }
                 )
             )
         }
         return PyModule("fractions", linkedMapOf(
             "Fraction" to PyBuiltin("Fraction") { args, _ ->
-                val a = PythonStdlib.toLong(args.getOrNull(0) ?: 0L)
-                val b = args.getOrNull(1)?.let { PythonStdlib.toLong(it) } ?: 1L
-                makeFrac(a, b)
+                if (args.size == 1 && args[0] is String) {
+                    val s = (args[0] as String).trim()
+                    if ('/' in s) {
+                        val (ns, ds) = s.split('/', limit = 2)
+                        makeFrac(ns.trim().toLong(), ds.trim().toLong())
+                    } else if ('.' in s) {
+                        val neg = s.startsWith("-")
+                        val clean = s.removePrefix("-").removePrefix("+")
+                        val (intP, fracP) = clean.split('.', limit = 2)
+                        val den = Math.pow(10.0, fracP.length.toDouble()).toLong()
+                        val num = ((intP.ifEmpty { "0" } + fracP).toLong()) * (if (neg) -1L else 1L)
+                        makeFrac(num, den)
+                    } else {
+                        makeFrac(s.toLong(), 1L)
+                    }
+                } else {
+                    val a = PythonStdlib.toLong(args.getOrNull(0) ?: 0L)
+                    val b = args.getOrNull(1)?.let { PythonStdlib.toLong(it) } ?: 1L
+                    makeFrac(a, b)
+                }
             }
         ))
     }
@@ -1485,12 +1738,42 @@ object PythonExtendedStdlib {
             linkedMapOf(
                 "hex" to u.toString().replace("-", ""),
                 "int" to u.mostSignificantBits,
-                "__str__" to PyBuiltin("__str__") { _, _ -> u.toString() }
+                "bytes" to PyBytes(java.nio.ByteBuffer.allocate(16).putLong(u.mostSignificantBits).putLong(u.leastSignificantBits).array()),
+                "__str__" to PyBuiltin("__str__") { _, _ -> u.toString() },
+                "__repr__" to PyBuiltin("__repr__") { _, _ -> "UUID('$u')" },
+                "__eq__" to PyBuiltin("__eq__") { a, _ ->
+                    val other = a.firstOrNull() as? PyInstance
+                    other?.pyClass === uuidCls && other.fields["hex"] == u.toString().replace("-", "")
+                }
             )
         )
+        fun uuid5(ns: UUID, name: String): UUID {
+            val md = java.security.MessageDigest.getInstance("SHA-1")
+            val nsBytes = java.nio.ByteBuffer.allocate(16).putLong(ns.mostSignificantBits).putLong(ns.leastSignificantBits).array()
+            md.update(nsBytes)
+            md.update(name.toByteArray(Charsets.UTF_8))
+            val hash = md.digest()
+            hash[6] = ((hash[6].toInt() and 0x0F) or 0x50).toByte()
+            hash[8] = ((hash[8].toInt() and 0x3F) or 0x80).toByte()
+            val bb = java.nio.ByteBuffer.wrap(hash, 0, 16)
+            return UUID(bb.long, bb.long)
+        }
         return PyModule("uuid", linkedMapOf(
+            "NAMESPACE_DNS" to wrapUuid(UUID.fromString("6ba7b810-9dad-11d1-80b4-00c04fd430c8")),
+            "NAMESPACE_URL" to wrapUuid(UUID.fromString("6ba7b811-9dad-11d1-80b4-00c04fd430c8")),
+            "NAMESPACE_OID" to wrapUuid(UUID.fromString("6ba7b812-9dad-11d1-80b4-00c04fd430c8")),
+            "NAMESPACE_X500" to wrapUuid(UUID.fromString("6ba7b814-9dad-11d1-80b4-00c04fd430c8")),
             "uuid4" to PyBuiltin("uuid4") { _, _ -> wrapUuid(UUID.randomUUID()) },
             "uuid1" to PyBuiltin("uuid1") { _, _ -> wrapUuid(UUID.randomUUID()) },
+            "uuid5" to PyBuiltin("uuid5") { args, _ ->
+                val nsInst = args.getOrNull(0) as? PyInstance
+                val nsUuid = nsInst?.let { UUID.fromString(it.fields["__str__"]?.let { fn ->
+                    val h = it.fields["hex"].toString()
+                    "${h.substring(0,8)}-${h.substring(8,12)}-${h.substring(12,16)}-${h.substring(16,20)}-${h.substring(20)}"
+                } ?: "6ba7b810-9dad-11d1-80b4-00c04fd430c8") }
+                    ?: UUID.fromString(args.getOrNull(0)?.toString() ?: "6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+                wrapUuid(uuid5(nsUuid, args.getOrNull(1)?.toString() ?: ""))
+            },
             "UUID" to PyBuiltin("UUID") { args, _ -> wrapUuid(UUID.fromString(args.first().toString())) }
         ))
     }
@@ -1863,10 +2146,21 @@ object PythonExtendedStdlib {
                 val width = (kwargs["width"] ?: args.getOrNull(1))?.let { PythonStdlib.toLong(it).toInt() } ?: 70
                 wrapLines(text, width).joinToString("\n")
             },
-            "shorten" to PyBuiltin("shorten") { args, _ ->
-                val text = args.getOrNull(0)?.toString()?.trim() ?: ""
-                val width = PythonStdlib.toLong(args.getOrNull(1) ?: 40).toInt().coerceAtLeast(3)
-                if (text.length <= width) text else text.take(width - 3).trimEnd() + "..."
+            "shorten" to PyBuiltin("shorten") { args, kwargs ->
+                val text = (args.getOrNull(0)?.toString() ?: "").trim().replace(Regex("\\s+"), " ")
+                val width = (kwargs["width"] ?: args.getOrNull(1))?.let { PythonStdlib.toLong(it).toInt() } ?: 40
+                val placeholder = (kwargs["placeholder"] ?: " [...]").toString()
+                if (text.length <= width) return@PyBuiltin text
+                val words = text.split(" ")
+                val sb = StringBuilder()
+                for (w in words) {
+                    val candidateLen = if (sb.isEmpty()) w.length else sb.length + 1 + w.length
+                    if (candidateLen + placeholder.length <= width) {
+                        if (sb.isNotEmpty()) sb.append(' ')
+                        sb.append(w)
+                    } else break
+                }
+                if (sb.isEmpty()) placeholder.trimStart() else sb.toString() + placeholder
             }
         ))
     }

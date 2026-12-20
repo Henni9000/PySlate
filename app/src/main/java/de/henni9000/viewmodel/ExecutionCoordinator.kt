@@ -18,6 +18,7 @@ import de.henni9000.runtime.PythonRuntimeManager
 import de.henni9000.service.PythonRunnerService
 import de.henni9000.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,6 +47,44 @@ internal class ExecutionCoordinator(
 ) {
     private var replInterpreter: PythonInterpreter? = null
     private var activeRunJob: Job? = null
+    private var pendingInputDeferred: CompletableDeferred<String?>? = null
+    private var activeInputPrompt: String = ""
+
+    private suspend fun requestStdinLine(prompt: String): String? {
+        pendingInputDeferred?.cancel()
+        val deferred = CompletableDeferred<String?>()
+        pendingInputDeferred = deferred
+        activeInputPrompt = prompt
+        uiState.update {
+            it.copy(
+                pendingInputPrompt = prompt,
+                bottomPaneTab = BottomPaneTab.TERMINAL,
+                isBottomPaneExpanded = true
+            )
+        }
+        return try {
+            deferred.await()
+        } finally {
+            if (pendingInputDeferred === deferred) {
+                pendingInputDeferred = null
+                activeInputPrompt = ""
+                uiState.update { it.copy(pendingInputPrompt = null) }
+            }
+        }
+    }
+
+    fun submitStdinInput(line: String) {
+        val deferred = pendingInputDeferred ?: return
+        val prompt = activeInputPrompt
+        appendTerminal("$prompt$line", isInputEcho = true)
+        deferred.complete(line)
+    }
+
+    fun sendStdinEof() {
+        val deferred = pendingInputDeferred ?: return
+        appendTerminal("${activeInputPrompt}^D", isSystemInfo = true)
+        deferred.complete(null)
+    }
 
     fun resetReplInterpreter(
         projectDir: File?,
@@ -58,7 +97,8 @@ internal class ExecutionCoordinator(
             onPrint = { msg, err -> appendTerminal(msg, isError = err) },
             pygameSession = pygameSession,
             sitePackagesDir = runtimeManager.sitePackagesDir(envId),
-            appContext = appContext
+            appContext = appContext,
+            onInputRequest = ::requestStdinLine
         )
     }
 
@@ -296,7 +336,8 @@ internal class ExecutionCoordinator(
                     },
                     pygameSession = pygameSession,
                     sitePackagesDir = spDir,
-                    appContext = appContext
+                    appContext = appContext,
+                    onInputRequest = ::requestStdinLine
                 )
                 val rawArgs = state.settings.activeRunArgs.trim()
                 if (rawArgs.isNotEmpty()) {
@@ -346,6 +387,9 @@ internal class ExecutionCoordinator(
     }
 
     fun stopScriptExecution() {
+        pendingInputDeferred?.complete(null)
+        pendingInputDeferred = null
+        activeInputPrompt = ""
         pygameSession.requestQuit()
         pygameSession.closeWindow()
         debugController.sendCommand(DebugStepCommand.STOP)
@@ -353,6 +397,7 @@ internal class ExecutionCoordinator(
         uiState.update {
             it.copy(
                 isScriptRunning = false,
+                pendingInputPrompt = null,
                 debuggerState = DebuggerState(runState = DebugRunState.IDLE)
             )
         }
@@ -412,7 +457,8 @@ internal class ExecutionCoordinator(
                 onPrint = { msg, err -> appendTerminal(msg, isError = err) },
                 pygameSession = pygameSession,
                 sitePackagesDir = runtimeManager.sitePackagesDir(uiState.value.activeEnvId),
-                appContext = appContext
+                appContext = appContext,
+                onInputRequest = ::requestStdinLine
             ).also { replInterpreter = it }
             try {
                 val res = withContext(Dispatchers.IO) {

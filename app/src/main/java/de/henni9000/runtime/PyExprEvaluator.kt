@@ -531,19 +531,21 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                         val savePos = pos
                         val keyOrElemTokens = collectUntilTopLevel(listOf(":", "for", ",", "}"))
                         when {
-                            isSym(peek(), ":") -> {
-                                consume()
-                                val valTokens = collectUntilTopLevel(listOf("for", ",", "}"))
-                                if (isKw(peek(), "for")) {
-                                    val pairs = evalComprehension(listOf(keyOrElemTokens, valTokens), scope, line, closing = "}")
-                                    match("}")
-                                    val map = linkedMapOf<Any?, Any?>()
-                                    for (p in pairs) {
-                                        @Suppress("UNCHECKED_CAST")
-                                        val row = p as List<Any?>
-                                        map[row[0]] = row[1]
+                            isSym(peek(), ":") || keyOrElemTokens.firstOrNull()?.let { it.type == PyTokenType.SYMBOL && it.text == "**" } == true -> {
+                                if (isSym(peek(), ":")) {
+                                    consume()
+                                    val valTokens = collectUntilTopLevel(listOf("for", ",", "}"))
+                                    if (isKw(peek(), "for")) {
+                                        val pairs = evalComprehension(listOf(keyOrElemTokens, valTokens), scope, line, closing = "}")
+                                        match("}")
+                                        val map = linkedMapOf<Any?, Any?>()
+                                        for (p in pairs) {
+                                            @Suppress("UNCHECKED_CAST")
+                                            val row = p as List<Any?>
+                                            map[row[0]] = row[1]
+                                        }
+                                        return map
                                     }
-                                    return map
                                 }
                                 pos = savePos
                                 val map = linkedMapOf<Any?, Any?>()
@@ -615,14 +617,14 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                 }
                 val c = clauses[idx]
                 val iterVal = PythonStdlib.toIterable(ExprParser(c.iterTokens, curScope, line).parseTernary(), line, interp)
+                val clauseScope = PyScope(parent = curScope)
                 for (item in iterVal) {
                     interp.checkExecutionLimits(line)
-                    val stepScope = PyScope(parent = curScope)
-                    assignTargetLocal(c.target, item, stepScope, line)
+                    assignTargetLocal(c.target, item, clauseScope, line)
                     val keep = c.condTokensList.all { condToks ->
-                        PythonStdlib.isTruthy(ExprParser(condToks, stepScope, line).parseTernary(), interp)
+                        PythonStdlib.isTruthy(ExprParser(condToks, clauseScope, line).parseTernary(), interp)
                     }
-                    if (keep) runClause(idx + 1, stepScope)
+                    if (keep) runClause(idx + 1, clauseScope)
                 }
             }
             runClause(0, outerScope)
@@ -1166,7 +1168,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                 "*" -> a * b
                 "//" -> if (b == 0L) throw PyInterpreterException("ZeroDivisionError: integer division or modulo by zero", line, "ZeroDivisionError") else Math.floorDiv(a, b)
                 "%" -> if (b == 0L) throw PyInterpreterException("ZeroDivisionError: integer division or modulo by zero", line, "ZeroDivisionError") else Math.floorMod(a, b)
-                "**" -> if (b < 0L) a.toDouble().pow(b.toDouble()) else PythonStdlib.intPow(a, b)
+                "**" -> if (b < 0L) a.toDouble().pow(b.toDouble()) else PythonStdlib.intPowAny(a, b)
                 else -> 0L
             }
         }

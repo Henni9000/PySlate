@@ -432,7 +432,9 @@ data class PyFunction(
     val isGenerator: Boolean = false,
     val packageContext: String = "",
     val evaluatedDefaults: Map<String, Any?> = emptyMap(),
-    val doc: String? = null
+    val doc: String? = null,
+    var definingClass: PyClass? = null,
+    val customAttrs: MutableMap<String, Any?> = linkedMapOf()
 )
 
 data class PyProperty(
@@ -478,8 +480,11 @@ data class PyBoundBuiltin(
 
 data class PySuper(
     val targetClass: PyClass,
-    val instance: PyInstance
+    val instance: PyInstance,
+    val mroAfter: List<PyClass> = emptyList()
 )
+
+class PyOrderedDict : LinkedHashMap<Any?, Any?>()
 
 data class PyBuiltin(
     val name: String,

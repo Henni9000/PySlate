@@ -73,8 +73,22 @@ object PythonExtraModules2 {
                         }.format(java.util.Date())
                     },
                     "parseaddr" to PyBuiltin("parseaddr") { args, _ ->
-                        val addr = args.firstOrNull()?.toString() ?: ""
-                        PyTuple(listOf("", addr))
+                        val raw = args.firstOrNull()?.toString()?.trim() ?: ""
+                        val lt = raw.indexOf('<')
+                        val gt = raw.indexOf('>')
+                        if (lt >= 0 && gt > lt) {
+                            val name = raw.substring(0, lt).trim().trim('"')
+                            val addr = raw.substring(lt + 1, gt).trim()
+                            PyTuple(listOf(name, addr))
+                        } else {
+                            PyTuple(listOf("", raw))
+                        }
+                    },
+                    "formataddr" to PyBuiltin("formataddr") { args, _ ->
+                        val pair = PythonStdlib.toIterable(args.firstOrNull(), 0).toList()
+                        val name = pair.getOrNull(0)?.toString() ?: ""
+                        val addr = pair.getOrNull(1)?.toString() ?: ""
+                        if (name.isEmpty()) addr else "$name <$addr>"
                     }
                 ))
                 if (lower == "email.utils") utilsMod else PyModule("email", linkedMapOf("utils" to utilsMod))
@@ -153,6 +167,12 @@ object PythonExtraModules2 {
                     val crc = CRC32()
                     crc.update(input)
                     crc.value
+                },
+                "adler32" to PyBuiltin("adler32") { args, _ ->
+                    val input = extractBytes(args.firstOrNull())
+                    val adler = java.util.zip.Adler32()
+                    adler.update(input)
+                    adler.value
                 }
             ))
 
@@ -179,6 +199,7 @@ object PythonExtraModules2 {
                     val fileArg = args.firstOrNull()
                     val mode = (args.getOrNull(1) ?: kwargs["mode"] ?: "r").toString().lowercase()
                     val modeBase = mode.firstOrNull() ?: 'r'
+                    val bytesIoObj = if (fileArg is PyInstance && fileArg.fields.containsKey("getvalue") && fileArg.fields.containsKey("write")) fileArg else null
                     val resolvedFile: File? = when (fileArg) {
                         is String -> PythonStdlib.resolveFile(workspaceDir, fileArg, interp.sandboxedExtensionMode)
                         else -> null
@@ -186,6 +207,12 @@ object PythonExtraModules2 {
                     val entries = linkedMapOf<String, ByteArray>()
                     val initialBytes: ByteArray? = when {
                         fileArg is PyBytes -> fileArg.bytes
+                        bytesIoObj != null -> {
+                            if (modeBase == 'r' || modeBase == 'a') {
+                                val gv = interp.callCallable(bytesIoObj.fields["getvalue"], emptyList(), emptyMap(), 0)
+                                (gv as? PyBytes)?.bytes?.takeIf { it.isNotEmpty() }
+                            } else null
+                        }
                         modeBase == 'r' -> {
                             val rf = resolvedFile
                                 ?: throw PyInterpreterException("FileNotFoundError: No such file or directory: '$fileArg'", 0, "FileNotFoundError")
@@ -218,8 +245,23 @@ object PythonExtraModules2 {
                     }
                     var dirty = modeBase == 'w' || modeBase == 'x'
                     var closed = false
-                    fun flushZip() {
-                        if (!dirty || resolvedFile == null) return
+                    suspend fun flushZip() {
+                        if (!dirty) return
+                        if (bytesIoObj != null) {
+                            val baos = ByteArrayOutputStream()
+                            ZipOutputStream(baos).use { zos ->
+                                for ((entryName, entryBytes) in entries) {
+                                    zos.putNextEntry(ZipEntry(entryName))
+                                    zos.write(entryBytes)
+                                    zos.closeEntry()
+                                }
+                            }
+                            bytesIoObj.fields["seek"]?.let { interp.callCallable(it, listOf(0L), emptyMap(), 0) }
+                            bytesIoObj.fields["write"]?.let { interp.callCallable(it, listOf(PyBytes(baos.toByteArray())), emptyMap(), 0) }
+                            dirty = false
+                            return
+                        }
+                        if (resolvedFile == null) return
                         resolvedFile.parentFile?.mkdirs()
                         ZipOutputStream(FileOutputStream(resolvedFile)).use { zos ->
                             for ((entryName, entryBytes) in entries) {
@@ -351,6 +393,11 @@ object PythonExtraModules2 {
                                 m.doFinal(baos.toByteArray()).joinToString("") { "%02x".format(it) }
                             }
                         ))
+                    },
+                    "compare_digest" to PyBuiltin("compare_digest") { args, _ ->
+                        val a = extractBytes(args.getOrNull(0))
+                        val b = extractBytes(args.getOrNull(1))
+                        java.security.MessageDigest.isEqual(a, b)
                     }
                 ))
             }
@@ -382,6 +429,11 @@ object PythonExtraModules2 {
                     val seq = PythonStdlib.toIterable(args.firstOrNull(), 0).toList()
                     if (seq.isEmpty()) throw PyInterpreterException("IndexError: Cannot choose from empty sequence", 0, "IndexError")
                     seq[secureRandom.nextInt(seq.size)]
+                },
+                "compare_digest" to PyBuiltin("compare_digest") { args, _ ->
+                    val a = extractBytes(args.getOrNull(0))
+                    val b = extractBytes(args.getOrNull(1))
+                    java.security.MessageDigest.isEqual(a, b)
                 }
             ))
 
@@ -419,18 +471,40 @@ object PythonExtraModules2 {
                 "LC_ALL" to 0L
             ))
 
-            "codecs" -> PyModule("codecs", linkedMapOf(
-                "encode" to PyBuiltin("encode") { args, _ ->
-                    val obj = args.firstOrNull()?.toString() ?: ""
-                    val enc = args.getOrNull(1)?.toString() ?: "utf-8"
-                    PyBytes(obj.toByteArray(charset(enc)))
-                },
-                "decode" to PyBuiltin("decode") { args, _ ->
-                    val obj = extractBytes(args.firstOrNull())
-                    val enc = args.getOrNull(1)?.toString() ?: "utf-8"
-                    String(obj, charset(enc))
+            "codecs" -> {
+                fun rot13(s: String): String = buildString(s.length) {
+                    for (c in s) {
+                        append(when (c) {
+                            in 'a'..'z' -> ('a' + (c - 'a' + 13) % 26)
+                            in 'A'..'Z' -> ('A' + (c - 'A' + 13) % 26)
+                            else -> c
+                        })
+                    }
                 }
-            ))
+                PyModule("codecs", linkedMapOf(
+                    "encode" to PyBuiltin("encode") { args, _ ->
+                        val enc = (args.getOrNull(1)?.toString() ?: "utf-8").lowercase().replace("-", "_")
+                        when (enc) {
+                            "rot_13", "rot13" -> rot13(args.firstOrNull()?.toString() ?: "")
+                            "hex", "hex_codec" -> PyBytes(extractBytes(args.firstOrNull()).joinToString("") { "%02x".format(it) }.toByteArray(Charsets.US_ASCII))
+                            "base64", "base64_codec" -> PyBytes(java.util.Base64.getEncoder().encode(extractBytes(args.firstOrNull())))
+                            else -> PyBytes((args.firstOrNull()?.toString() ?: "").toByteArray(charset(args.getOrNull(1)?.toString() ?: "utf-8")))
+                        }
+                    },
+                    "decode" to PyBuiltin("decode") { args, _ ->
+                        val enc = (args.getOrNull(1)?.toString() ?: "utf-8").lowercase().replace("-", "_")
+                        when (enc) {
+                            "rot_13", "rot13" -> rot13(args.firstOrNull()?.toString() ?: "")
+                            "hex", "hex_codec" -> {
+                                val s = String(extractBytes(args.firstOrNull()), Charsets.US_ASCII)
+                                PyBytes(ByteArray(s.length / 2) { i -> s.substring(i * 2, i * 2 + 2).toInt(16).toByte() })
+                            }
+                            "base64", "base64_codec" -> PyBytes(java.util.Base64.getDecoder().decode(extractBytes(args.firstOrNull())))
+                            else -> String(extractBytes(args.firstOrNull()), charset(args.getOrNull(1)?.toString() ?: "utf-8"))
+                        }
+                    }
+                ))
+            }
 
             "numbers" -> PyModule("numbers", linkedMapOf(
                 "Number" to PyClass("Number", emptyList(), linkedMapOf()),
@@ -535,16 +609,99 @@ object PythonExtraModules2 {
             }
 
             "ipaddress" -> {
-                val ipCls = PyClass("IPv4Address", emptyList(), linkedMapOf())
+                val ipv4Cls = PyClass("IPv4Address", emptyList(), linkedMapOf())
+                val ipv6Cls = PyClass("IPv6Address", emptyList(), linkedMapOf())
+                val net4Cls = PyClass("IPv4Network", emptyList(), linkedMapOf())
+                fun parseIpv4Int(s: String): Long {
+                    val parts = s.trim().split('.')
+                    if (parts.size != 4) throw PyInterpreterException("ValueError: '$s' does not appear to be an IPv4 address", 0, "ValueError")
+                    var acc = 0L
+                    for (p in parts) {
+                        val oct = p.toLongOrNull() ?: throw PyInterpreterException("ValueError: '$s' invalid octet", 0, "ValueError")
+                        if (oct !in 0L..255L) throw PyInterpreterException("ValueError: '$s' octet out of range", 0, "ValueError")
+                        acc = (acc shl 8) or oct
+                    }
+                    return acc
+                }
+                fun intToIpv4(v: Long): String = "${(v ushr 24) and 0xFF}.${(v ushr 16) and 0xFF}.${(v ushr 8) and 0xFF}.${v and 0xFF}"
+                fun makeIpv4(s: String): PyInstance {
+                    val intVal = parseIpv4Int(s)
+                    val norm = intToIpv4(intVal)
+                    val b0 = ((intVal ushr 24) and 0xFF).toInt()
+                    val b1 = ((intVal ushr 16) and 0xFF).toInt()
+                    val isPriv = b0 == 10 || (b0 == 172 && b1 in 16..31) || (b0 == 192 && b1 == 168) || b0 == 127
+                    return PyInstance(ipv4Cls, linkedMapOf(
+                        "exploded" to norm,
+                        "compressed" to norm,
+                        "version" to 4L,
+                        "_int" to intVal,
+                        "is_private" to isPriv,
+                        "is_loopback" to (b0 == 127),
+                        "__str__" to PyBuiltin("__str__") { _, _ -> norm },
+                        "__repr__" to PyBuiltin("__repr__") { _, _ -> "IPv4Address('$norm')" },
+                        "__eq__" to PyBuiltin("__eq__") { a, _ -> (a.firstOrNull() as? PyInstance)?.fields?.get("_int") == intVal }
+                    ))
+                }
+                fun makeIpv6(s: String): PyInstance {
+                    val trimmed = s.trim()
+                    val addr = runCatching { java.net.InetAddress.getByName(trimmed) }.getOrNull()
+                    val bytes = addr?.address ?: throw PyInterpreterException("ValueError: '$trimmed' does not appear to be an IPv6 address", 0, "ValueError")
+                    val isLoopback = bytes.dropLast(1).all { it == 0.toByte() } && bytes.last() == 1.toByte()
+                    val isPrivate = isLoopback || (bytes[0].toInt() and 0xFE) == 0xFC || (bytes[0].toInt() and 0xFF == 0xFE && (bytes[1].toInt() and 0xC0) == 0x80)
+                    val exploded = (0 until 8).joinToString(":") { i ->
+                        "%02x%02x".format(bytes[i * 2], bytes[i * 2 + 1])
+                    }
+                    val compressed = if (bytes.all { it == 0.toByte() }) "::" else if (isLoopback) "::1" else trimmed
+                    return PyInstance(ipv6Cls, linkedMapOf(
+                        "exploded" to exploded,
+                        "compressed" to compressed,
+                        "version" to 6L,
+                        "is_private" to isPrivate,
+                        "is_loopback" to isLoopback,
+                        "__str__" to PyBuiltin("__str__") { _, _ -> compressed },
+                        "__repr__" to PyBuiltin("__repr__") { _, _ -> "IPv6Address('$compressed')" }
+                    ))
+                }
+                fun makeNet4(s: String): PyInstance {
+                    val slash = s.indexOf('/')
+                    val ipPart = if (slash >= 0) s.substring(0, slash) else s
+                    val prefix = if (slash >= 0) s.substring(slash + 1).toInt() else 32
+                    val mask = if (prefix == 0) 0L else (0xFFFFFFFFL shl (32 - prefix)) and 0xFFFFFFFFL
+                    val netInt = parseIpv4Int(ipPart) and mask
+                    val netStr = "${intToIpv4(netInt)}/$prefix"
+                    val numAddr = 1L shl (32 - prefix)
+                    val netAddrObj = makeIpv4(intToIpv4(netInt))
+                    return PyInstance(net4Cls, linkedMapOf(
+                        "network_address" to netAddrObj,
+                        "prefixlen" to prefix.toLong(),
+                        "num_addresses" to numAddr,
+                        "version" to 4L,
+                        "__contains__" to PyBuiltin("__contains__") { a, _ ->
+                            val item = a.firstOrNull()
+                            val itemInt = when (item) {
+                                is PyInstance -> item.fields["_int"] as? Long
+                                is String -> runCatching { parseIpv4Int(item) }.getOrNull()
+                                else -> null
+                            } ?: return@PyBuiltin false
+                            (itemInt and mask) == netInt
+                        },
+                        "__str__" to PyBuiltin("__str__") { _, _ -> netStr },
+                        "__repr__" to PyBuiltin("__repr__") { _, _ -> "IPv4Network('$netStr')" }
+                    ))
+                }
+                ipv4Cls.members["__call_override__"] = PyBuiltin("IPv4Address") { args, _ -> makeIpv4(args.firstOrNull()?.toString() ?: "0.0.0.0") }
+                ipv6Cls.members["__call_override__"] = PyBuiltin("IPv6Address") { args, _ -> makeIpv6(args.firstOrNull()?.toString() ?: "::") }
+                net4Cls.members["__call_override__"] = PyBuiltin("IPv4Network") { args, _ -> makeNet4(args.firstOrNull()?.toString() ?: "0.0.0.0/0") }
                 PyModule("ipaddress", linkedMapOf(
+                    "IPv4Address" to ipv4Cls,
+                    "IPv6Address" to ipv6Cls,
+                    "IPv4Network" to net4Cls,
                     "ip_address" to PyBuiltin("ip_address") { args, _ ->
                         val s = args.firstOrNull()?.toString() ?: "127.0.0.1"
-                        PyInstance(ipCls, linkedMapOf(
-                            "exploded" to s,
-                            "compressed" to s,
-                            "is_private" to (s.startsWith("192.168.") || s.startsWith("10.") || s.startsWith("172.")),
-                            "is_loopback" to s.startsWith("127.")
-                        ))
+                        if (':' in s) makeIpv6(s) else makeIpv4(s)
+                    },
+                    "ip_network" to PyBuiltin("ip_network") { args, _ ->
+                        makeNet4(args.firstOrNull()?.toString() ?: "0.0.0.0/0")
                     }
                 ))
             }
@@ -623,7 +780,22 @@ object PythonExtraModules2 {
                     val m = matchCount(0, a.length, 0, b.length)
                     return 2.0 * m / total.toDouble()
                 }
+                val smCls = PyClass("SequenceMatcher", emptyList(), linkedMapOf())
+                smCls.members["__call_override__"] = PyBuiltin("SequenceMatcher") { args, kwargs ->
+                    var a = (kwargs["a"] ?: args.getOrNull(1))?.toString() ?: ""
+                    var b = (kwargs["b"] ?: args.getOrNull(2))?.toString() ?: ""
+                    PyInstance(smCls, linkedMapOf(
+                        "ratio" to PyBuiltin("ratio") { _, _ -> sequenceRatio(a, b) },
+                        "quick_ratio" to PyBuiltin("quick_ratio") { _, _ -> sequenceRatio(a, b) },
+                        "set_seqs" to PyBuiltin("set_seqs") { sArgs, _ ->
+                            a = sArgs.getOrNull(0)?.toString() ?: ""
+                            b = sArgs.getOrNull(1)?.toString() ?: ""
+                            null
+                        }
+                    ))
+                }
                 PyModule("difflib", linkedMapOf(
+                    "SequenceMatcher" to smCls,
                     "get_close_matches" to PyBuiltin("get_close_matches") { args, kwargs ->
                         val word = args.getOrNull(0)?.toString() ?: ""
                         val possibilities = PythonStdlib.toIterable(args.getOrNull(1), 0).map { it.toString() }
@@ -662,6 +834,46 @@ object PythonExtraModules2 {
                         "findall" to PyBuiltin("findall") { fArgs, _ ->
                             val path = fArgs.firstOrNull()?.toString() ?: ""
                             children.filter { it.fields["tag"] == path }.toMutableList()
+                        },
+                        "__iter__" to PyBuiltin("__iter__") { _, _ -> children.toList() },
+                        "__len__" to PyBuiltin("__len__") { _, _ -> children.size.toLong() },
+                        "__bool__" to PyBuiltin("__bool__") { _, _ -> children.isNotEmpty() },
+                        "__getitem__" to PyBuiltin("__getitem__") { gArgs, _ ->
+                            when (val key = gArgs.firstOrNull()) {
+                                is PySlice -> {
+                                    val start = key.start?.let { PythonStdlib.toLong(it) }
+                                    val stop = key.stop?.let { PythonStdlib.toLong(it) }
+                                    val step = key.step?.let { PythonStdlib.toLong(it) } ?: 1L
+                                    if (step == 0L) {
+                                        throw PyInterpreterException("ValueError: slice step cannot be zero", 0, "ValueError")
+                                    }
+                                    val size = children.size.toLong()
+                                    val out = mutableListOf<Any?>()
+                                    if (step > 0L) {
+                                        var idx = (start ?: 0L).let { if (it < 0L) it + size else it }.coerceIn(0L, size)
+                                        val end = (stop ?: size).let { if (it < 0L) it + size else it }.coerceIn(0L, size)
+                                        while (idx < end) {
+                                            out.add(children[idx.toInt()])
+                                            idx += step
+                                        }
+                                    } else {
+                                        var idx = if (start == null) size - 1L else (if (start < 0L) start + size else start).coerceIn(-1L, size - 1L)
+                                        val end = if (stop == null) -1L else (if (stop < 0L) stop + size else stop).coerceIn(-1L, size - 1L)
+                                        while (idx > end) {
+                                            out.add(children[idx.toInt()])
+                                            idx += step
+                                        }
+                                    }
+                                    out
+                                }
+                                else -> {
+                                    var idx = PythonStdlib.toLong(key).toInt()
+                                    if (idx < 0) idx += children.size
+                                    children.getOrElse(idx) {
+                                        throw PyInterpreterException("IndexError: child index out of range", 0, "IndexError")
+                                    }
+                                }
+                            }
                         }
                     ))
                 }

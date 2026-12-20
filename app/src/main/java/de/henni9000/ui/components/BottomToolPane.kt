@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -107,6 +109,8 @@ fun BottomToolPane(
     onSelectTab: (BottomPaneTab) -> Unit,
     onToggleExpanded: () -> Unit,
     onSubmitRepl: (String) -> Unit,
+    onSubmitStdinInput: (String) -> Unit = {},
+    onSendStdinEof: () -> Unit = {},
     onClearTerminal: () -> Unit,
     onStopBackground: () -> Unit,
     onDebugCommand: (DebugStepCommand) -> Unit,
@@ -249,8 +253,11 @@ fun BottomToolPane(
                 when (state.bottomPaneTab) {
                     BottomPaneTab.TERMINAL -> TerminalReplPane(
                         entries = state.terminalEntries,
+                        pendingInputPrompt = state.pendingInputPrompt,
                         backgroundStatus = backgroundStatus,
                         onSubmitRepl = onSubmitRepl,
+                        onSubmitStdinInput = onSubmitStdinInput,
+                        onSendStdinEof = onSendStdinEof,
                         onStopBackground = onStopBackground,
                         onTerminalLineClick = onTerminalLineClick,
                         onNavigateReplHistory = onNavigateReplHistory
@@ -390,8 +397,11 @@ fun CollapsedSideToolRail(
 @Composable
 private fun TerminalReplPane(
     entries: List<TerminalEntry>,
+    pendingInputPrompt: String?,
     backgroundStatus: BackgroundRunStatus,
     onSubmitRepl: (String) -> Unit,
+    onSubmitStdinInput: (String) -> Unit,
+    onSendStdinEof: () -> Unit,
     onStopBackground: () -> Unit,
     onTerminalLineClick: (String) -> Unit,
     onNavigateReplHistory: (Boolean) -> String?
@@ -421,7 +431,12 @@ private fun TerminalReplPane(
                 Text(
                     "Running in BG: ${backgroundStatus.scriptName} (${backgroundStatus.elapsedSeconds}s)",
                     style = MaterialTheme.typography.labelSmall,
-                    color = SlateWhite
+                    color = SlateWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 )
                 Box(
                     modifier = Modifier
@@ -490,21 +505,45 @@ private fun TerminalReplPane(
 
         Spacer(Modifier.height(6.dp))
 
-        // Compact sleek REPL input bar with history stepping
+        val isWaitingForInput = pendingInputPrompt != null
+        val promptLabel = if (isWaitingForInput) {
+            pendingInputPrompt?.takeIf { it.isNotEmpty() }?.trimEnd() ?: ">"
+        } else {
+            ">>>"
+        }
+        val submitAction = {
+            if (isWaitingForInput) {
+                onSubmitStdinInput(replInput)
+                replInput = ""
+            } else if (replInput.isNotBlank()) {
+                onSubmitRepl(replInput)
+                replInput = ""
+            }
+        }
+
+        // Compact sleek REPL / interactive stdin input bar with history stepping
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(SlateSurfaceContainer)
+                .then(
+                    if (isWaitingForInput) {
+                        Modifier.padding(1.dp).clip(RoundedCornerShape(7.dp)).background(SlateSurfaceHigh)
+                    } else Modifier
+                )
                 .padding(start = 10.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = ">>>",
+                text = promptLabel,
                 style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                color = accent
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (isWaitingForInput) Modifier.widthIn(max = 160.dp) else Modifier
             )
             Spacer(Modifier.width(4.dp))
             BasicTextField(
@@ -517,12 +556,7 @@ private fun TerminalReplPane(
                 ),
                 cursorBrush = SolidColor(accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = {
-                    if (replInput.isNotBlank()) {
-                        onSubmitRepl(replInput)
-                        replInput = ""
-                    }
-                }),
+                keyboardActions = KeyboardActions(onSend = { submitAction() }),
                 decorationBox = { innerTextField ->
                     Box(
                         modifier = Modifier.fillMaxWidth(),
@@ -530,9 +564,9 @@ private fun TerminalReplPane(
                     ) {
                         if (replInput.isEmpty()) {
                             Text(
-                                text = "Python expression...",
+                                text = if (isWaitingForInput) "Type input and press Enter..." else "Python expression...",
                                 style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                                color = SlateDimGray,
+                                color = if (isWaitingForInput) SlateLightGray else SlateDimGray,
                                 maxLines = 1
                             )
                         }
@@ -544,42 +578,55 @@ private fun TerminalReplPane(
                     .heightIn(min = 44.dp)
                     .testTag("repl_input_field")
             )
-            IconButton(
-                onClick = {
-                    onNavigateReplHistory(true)?.let { replInput = it }
-                },
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Previous command", tint = SlateMutedGray, modifier = Modifier.size(18.dp))
+            if (isWaitingForInput) {
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onSendStdinEof)
+                        .testTag("stdin_eof_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "EOF",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = SlateMutedGray
+                    )
+                }
+            } else {
+                IconButton(
+                    onClick = {
+                        onNavigateReplHistory(true)?.let { replInput = it }
+                    },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Previous command", tint = SlateMutedGray, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                    onClick = {
+                        onNavigateReplHistory(false)?.let { replInput = it }
+                    },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Next command", tint = SlateMutedGray, modifier = Modifier.size(18.dp))
+                }
             }
             IconButton(
-                onClick = {
-                    onNavigateReplHistory(false)?.let { replInput = it }
-                },
-                modifier = Modifier.size(48.dp)
-            ) {
-                Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Next command", tint = SlateMutedGray, modifier = Modifier.size(18.dp))
-            }
-            IconButton(
-                onClick = {
-                    if (replInput.isNotBlank()) {
-                        onSubmitRepl(replInput)
-                        replInput = ""
-                    }
-                },
+                onClick = { submitAction() },
                 modifier = Modifier.size(48.dp).testTag("repl_send_button")
             ) {
+                val canSend = isWaitingForInput || replInput.isNotBlank()
                 Box(
                     modifier = Modifier
                         .size(30.dp)
                         .clip(RoundedCornerShape(7.dp))
-                        .background(if (replInput.isNotBlank()) accent else SlateSurfaceHigh),
+                        .background(if (canSend) accent else SlateSurfaceHigh),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         Icons.AutoMirrored.Outlined.Send,
-                        contentDescription = "Evaluate REPL",
-                        tint = if (replInput.isNotBlank()) MaterialTheme.colorScheme.onPrimary else SlateMutedGray,
+                        contentDescription = if (isWaitingForInput) "Submit input" else "Evaluate REPL",
+                        tint = if (canSend) MaterialTheme.colorScheme.onPrimary else SlateMutedGray,
                         modifier = Modifier.size(15.dp)
                     )
                 }
@@ -622,11 +669,15 @@ private fun DebuggerPane(
         Spacer(Modifier.height(8.dp))
 
         if (debugger.runState == DebugRunState.IDLE) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
-                    "Tap 'Ln X' in the editor bar to toggle a breakpoint, then tap Debug.",
+                    "Tap 'Ln X:Y' above the editor to toggle a breakpoint, then tap Debug.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = SlateMutedGray
+                    color = SlateMutedGray,
+                    textAlign = TextAlign.Center
                 )
             }
             return
@@ -670,10 +721,25 @@ private fun DebuggerPane(
                         .clip(RoundedCornerShape(6.dp))
                         .background(SlateSurfaceContainer)
                         .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("${v.name}: ${v.typeName}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = SlateLightGray)
-                    Text(v.valuePreview, style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily), color = SlateWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${v.name}: ${v.typeName}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = SlateLightGray,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
+                    )
+                    Text(
+                        v.valuePreview,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = SlateWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
                 }
             }
 
@@ -867,30 +933,35 @@ private fun SearchReplacePane(
                 },
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("project_search_input")
             )
-
-            ToggleChip("Aa", caseSensitive) { onUpdateSearch(null, null, null, !caseSensitive, null, null) }
-            ToggleChip("\\b", wholeWord) { onUpdateSearch(null, null, null, null, !wholeWord, null) }
-            ToggleChip(".*", useRegex) { onUpdateSearch(null, null, !useRegex, null, null, null) }
         }
 
-        // Row 1b: Scope toggle, match counter & navigation arrows
+        // Row 1b: Scrollable regex/case/word flags, scope toggle, match counter & navigation arrows
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Spacer(Modifier.width(48.dp))
-            ToggleChip(
-                label = if (scope == SearchScope.CURRENT_FILE) "File" else "Project",
-                selected = scope == SearchScope.CURRENT_FILE
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                val nextScope = if (scope == SearchScope.CURRENT_FILE) SearchScope.WORKSPACE else SearchScope.CURRENT_FILE
-                onUpdateSearch(null, null, null, null, null, nextScope)
+                ToggleChip("Aa", caseSensitive) { onUpdateSearch(null, null, null, !caseSensitive, null, null) }
+                ToggleChip("\\b", wholeWord) { onUpdateSearch(null, null, null, null, !wholeWord, null) }
+                ToggleChip(".*", useRegex) { onUpdateSearch(null, null, !useRegex, null, null, null) }
+                ToggleChip(
+                    label = if (scope == SearchScope.CURRENT_FILE) "File" else "Project",
+                    selected = scope == SearchScope.CURRENT_FILE
+                ) {
+                    val nextScope = if (scope == SearchScope.CURRENT_FILE) SearchScope.WORKSPACE else SearchScope.CURRENT_FILE
+                    onUpdateSearch(null, null, null, null, null, nextScope)
+                }
             }
-            Spacer(Modifier.weight(1f))
             val counterText = if (results.isEmpty()) "0/0" else "${activeMatchIndex + 1}/${results.size}"
             Text(
                 text = counterText,
@@ -1110,7 +1181,9 @@ private fun DevToolsPane(
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {

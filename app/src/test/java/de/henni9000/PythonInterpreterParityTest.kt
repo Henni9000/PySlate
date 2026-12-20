@@ -14,7 +14,7 @@ class PythonInterpreterParityTest {
     val tempFolder = TemporaryFolder()
 
     private val python3Binary: String? by lazy {
-        val candidates = listOf("/usr/bin/python3", "/usr/local/bin/python3", "python3")
+        val candidates = listOf("python3", "/usr/bin/python3", "/usr/local/bin/python3")
         candidates.firstOrNull { bin ->
             runCatching {
                 val proc = ProcessBuilder(bin, "--version")

@@ -33,22 +33,24 @@ object ImportResolver {
         .build()
 
     val STDLIB_MODULES: Set<String> = setOf(
-        "abc", "android", "argparse", "array", "ast", "asyncio", "base64", "bisect", "builtins",
-        "calendar", "cmath", "collections", "contextlib", "copy", "csv", "ctypes",
-        "dataclasses", "datetime", "decimal", "difflib", "enum", "errno", "fnmatch",
-        "fractions", "functools", "gc", "getopt", "getpass", "glob", "gzip", "hashlib",
-        "heapq", "hmac", "html", "http", "importlib", "inspect", "io", "ipaddress",
-        "itertools", "json", "keyword", "linecache", "locale", "logging", "math",
-        "mimetypes", "multiprocessing", "numbers", "operator", "os", "pathlib",
-        "pickle", "platform", "pprint", "queue", "random", "re", "secrets", "shutil",
-        "signal", "socket", "sqlite3", "ssl", "statistics", "string", "struct",
-        "subprocess", "sys", "tempfile", "textwrap", "threading", "time", "timeit",
-        "traceback", "types", "typing", "unicodedata", "unittest", "urllib", "uuid",
-        "venv", "warnings", "weakref", "xml", "zipfile", "zlib"
+        "__future__", "abc", "android", "argparse", "array", "ast", "asyncio", "base64",
+        "binascii", "bisect", "builtins", "calendar", "cmath", "collections", "colorsys",
+        "configparser", "contextlib", "contextvars", "copy", "copyreg", "csv", "ctypes",
+        "dataclasses", "datetime", "decimal", "difflib", "email", "enum", "errno", "filecmp",
+        "fnmatch", "fractions", "functools", "gc", "getopt", "getpass", "glob", "graphlib",
+        "gzip", "hashlib", "heapq", "hmac", "html", "http", "importlib", "inspect", "io",
+        "ipaddress", "itertools", "json", "keyword", "linecache", "locale", "logging", "math",
+        "mimetypes", "multiprocessing", "ntpath", "numbers", "operator", "os", "pathlib",
+        "pickle", "platform", "plistlib", "posixpath", "pprint", "queue", "quopri", "random",
+        "re", "reprlib", "sched", "secrets", "shlex", "shutil", "signal", "socket", "sqlite3",
+        "ssl", "stat", "statistics", "string", "struct", "subprocess", "sys", "tarfile",
+        "tempfile", "textwrap", "threading", "time", "timeit", "tkinter", "token", "tokenize",
+        "tomllib", "traceback", "turtle", "types", "typing", "unicodedata", "unittest",
+        "urllib", "uuid", "venv", "warnings", "weakref", "xml", "zipfile", "zlib", "zoneinfo"
     )
 
     // GUI, imaging & plotting modules bundled directly into PySlate's runtime
-    val BUILTIN_RUNTIME_MODULES: Set<String> = setOf("pygame", "PIL", "matplotlib", "android")
+    val BUILTIN_RUNTIME_MODULES: Set<String> = setOf("pygame", "PIL", "matplotlib", "android", "turtle", "tkinter")
 
     // Handles common import-to-PyPI package name mismatches
     val IMPORT_TO_PYPI_MAP: Map<String, String> = mapOf(
@@ -82,18 +84,68 @@ object ImportResolver {
 
     fun extractTopLevelImports(source: String): List<String> {
         val imports = linkedSetOf<String>()
-        val importStmt = Regex("""(?m)^\s*import\s+([a-zA-Z0-9_.,\s]+?)(?:#.*)?$""")
-        val fromStmt = Regex("""(?m)^\s*from\s+([a-zA-Z_][a-zA-Z0-9_.]*)\s+import\b""")
-
-        importStmt.findAll(source).forEach { match ->
-            match.groupValues[1].split(',').forEach { segment ->
-                val mod = segment.trim().split(Regex("""\s+as\s+"""))[0].trim().substringBefore('.')
-                if (mod.isNotBlank()) imports.add(mod)
+        val logicalLines = runCatching { PyLexer.splitLogicalLines(source) }.getOrNull() ?: return emptyList()
+        for (line in logicalLines) {
+            val allTokens = line.tokens
+            if (allTokens.isEmpty()) continue
+            var start = 0
+            while (start < allTokens.size) {
+                var end = start
+                while (end < allTokens.size && !(allTokens[end].type == PyTokenType.SYMBOL && allTokens[end].text == ";")) {
+                    end++
+                }
+                val tokens = allTokens.subList(start, end)
+                start = end + 1
+                if (tokens.isEmpty()) continue
+                val first = tokens[0]
+                if (first.type != PyTokenType.IDENT) continue
+                when (first.text) {
+                    "import" -> {
+                        var i = 1
+                        while (i < tokens.size) {
+                            val pathParts = mutableListOf<String>()
+                            while (i < tokens.size && tokens[i].type == PyTokenType.IDENT) {
+                                pathParts.add(tokens[i].text)
+                                i++
+                                if (i < tokens.size && tokens[i].type == PyTokenType.SYMBOL && tokens[i].text == ".") {
+                                    i++
+                                } else {
+                                    break
+                                }
+                            }
+                            if (pathParts.isNotEmpty() && pathParts[0].isNotBlank()) {
+                                imports.add(pathParts[0])
+                            }
+                            // Skip optional "as alias"
+                            if (i < tokens.size && tokens[i].type == PyTokenType.IDENT && tokens[i].text == "as") {
+                                i += 2
+                            }
+                            if (i < tokens.size && tokens[i].type == PyTokenType.SYMBOL && tokens[i].text == ",") {
+                                i++
+                            } else {
+                                break
+                            }
+                        }
+                    }
+                    "from" -> {
+                        val i = 1
+                        if (i < tokens.size && tokens[i].type == PyTokenType.SYMBOL && tokens[i].text == ".") continue
+                        if (i < tokens.size && tokens[i].type == PyTokenType.IDENT && tokens[i].text == "...") continue
+                        if (i < tokens.size && tokens[i].type == PyTokenType.IDENT) {
+                            val topMod = tokens[i].text
+                            if (topMod.isNotBlank()) {
+                                var j = i + 1
+                                while (j + 1 < tokens.size && tokens[j].type == PyTokenType.SYMBOL && tokens[j].text == "." && tokens[j + 1].type == PyTokenType.IDENT) {
+                                    j += 2
+                                }
+                                if (j < tokens.size && tokens[j].type == PyTokenType.IDENT && tokens[j].text == "import") {
+                                    imports.add(topMod)
+                                }
+                            }
+                        }
+                    }
+                }
             }
-        }
-        fromStmt.findAll(source).forEach { match ->
-            val mod = match.groupValues[1].trim().substringBefore('.')
-            if (mod.isNotBlank() && !mod.startsWith(".")) imports.add(mod)
         }
         return imports.toList()
     }
@@ -104,6 +156,7 @@ object ImportResolver {
         installedPackages: List<InstalledPackage>
     ): List<MissingImportInfo> = withContext(Dispatchers.IO) {
         val localModuleNames = projectDir?.listFiles()
+            ?.filter { it.isDirectory || it.extension == "py" }
             ?.map { it.nameWithoutExtension }
             ?.toSet() ?: emptySet()
         val installedNames = installedPackages.map { it.name.lowercase() }.toSet()

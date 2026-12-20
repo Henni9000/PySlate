@@ -331,6 +331,7 @@ object PythonCompletionCatalog {
             CompletionMemberSpec("as_integer_ratio", "float.as_integer_ratio() -> (int, int)", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("conjugate", "float.conjugate() -> float", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("fromhex", "float.fromhex(string) -> float", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("from_number", "float.from_number(x) -> float", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("hex", "float.hex() -> str", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("imag", "float.imag -> float", CompletionSuggestionKind.FIELD, "", ""),
             CompletionMemberSpec("is_integer", "float.is_integer() -> bool", CompletionSuggestionKind.METHOD),
@@ -338,6 +339,7 @@ object PythonCompletionCatalog {
         ),
         "complex" to listOf(
             CompletionMemberSpec("conjugate", "complex.conjugate() -> complex", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("from_number", "complex.from_number(x) -> complex", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("imag", "complex.imag -> float", CompletionSuggestionKind.FIELD, "", ""),
             CompletionMemberSpec("real", "complex.real -> float", CompletionSuggestionKind.FIELD, "", "")
         ),
@@ -567,6 +569,7 @@ object PythonCompletionCatalog {
             CompletionMemberSpec("removeprefix", "bytearray.removeprefix(prefix) -> bytearray", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("removesuffix", "bytearray.removesuffix(suffix) -> bytearray", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("replace", "bytearray.replace(old, new[, count]) -> bytearray", CompletionSuggestionKind.METHOD),
+            CompletionMemberSpec("resize", "bytearray.resize(size)", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("reverse", "bytearray.reverse()", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("rfind", "bytearray.rfind(sub[, start[, end]]) -> int", CompletionSuggestionKind.METHOD),
             CompletionMemberSpec("rindex", "bytearray.rindex(sub[, start[, end]]) -> int", CompletionSuggestionKind.METHOD),

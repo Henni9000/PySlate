@@ -178,21 +178,58 @@ object PythonExtraModules {
                 }
             },
             "itemgetter" to PyBuiltin("itemgetter") { igArgs, _ ->
-                val key = igArgs.firstOrNull()
+                if (igArgs.isEmpty()) throw PyInterpreterException("TypeError: itemgetter expected at least 1 argument, got 0", 0, "TypeError")
+                fun fetchOne(obj: Any?, key: Any?): Any? = when (obj) {
+                    is List<*> -> {
+                        val idx = PythonStdlib.toLong(key).toInt()
+                        obj[if (idx < 0) obj.size + idx else idx]
+                    }
+                    is PyTuple -> {
+                        val idx = PythonStdlib.toLong(key).toInt()
+                        obj.items[if (idx < 0) obj.items.size + idx else idx]
+                    }
+                    is String -> {
+                        val idx = PythonStdlib.toLong(key).toInt()
+                        obj[if (idx < 0) obj.length + idx else idx].toString()
+                    }
+                    is Map<*, *> -> obj[key]
+                    is PyInstance -> obj.fields["_backing_map"]?.let { (it as? Map<*, *>)?.get(key) }
+                        ?: obj.fields["_backing_list"]?.let {
+                            val list = it as? List<*> ?: return@let null
+                            val idx = PythonStdlib.toLong(key).toInt()
+                            list[if (idx < 0) list.size + idx else idx]
+                        }
+                    else -> null
+                }
                 PyBuiltin("itemgetter_impl") { callArgs, _ ->
                     val obj = callArgs.firstOrNull()
-                    when (obj) {
-                        is List<*> -> obj[PythonStdlib.toLong(key).toInt()]
-                        is Map<*, *> -> obj[key]
-                        else -> null
-                    }
+                    if (igArgs.size == 1) fetchOne(obj, igArgs[0])
+                    else PyTuple(igArgs.map { fetchOne(obj, it) })
                 }
             },
             "attrgetter" to PyBuiltin("attrgetter") { agArgs, _ ->
-                val attr = agArgs.firstOrNull()?.toString() ?: ""
+                if (agArgs.isEmpty()) throw PyInterpreterException("TypeError: attrgetter expected at least 1 argument, got 0", 0, "TypeError")
+                val attrs = agArgs.map { it?.toString() ?: "" }
+                fun resolveDotted(obj: Any?, path: String): Any? {
+                    var cur: Any? = obj
+                    for (part in path.split('.')) {
+                        cur = if (cur is PyInstance && cur.fields.containsKey(part)) cur.fields[part] else interp.resolveAttr(cur, part, 0)
+                    }
+                    return cur
+                }
                 PyBuiltin("attrgetter_impl") { callArgs, _ ->
                     val obj = callArgs.firstOrNull()
-                    if (obj is PyInstance) obj.fields[attr] else null
+                    if (attrs.size == 1) resolveDotted(obj, attrs[0])
+                    else PyTuple(attrs.map { resolveDotted(obj, it) })
+                }
+            },
+            "methodcaller" to PyBuiltin("methodcaller") { args, kwargs ->
+                val methodName = args.firstOrNull()?.toString() ?: ""
+                val callArgs = args.drop(1)
+                PyBuiltin("methodcaller_$methodName") { objArgs, _ ->
+                    val target = objArgs.firstOrNull()
+                    val bound = interp.resolveAttr(target, methodName, 0)
+                    interp.callCallable(bound, callArgs, kwargs, 0)
                 }
             }
         ))
@@ -394,20 +431,91 @@ object PythonExtraModules {
     }
 
     private fun createQueueModule(): PyModule {
+        val emptyCls = PyClass("Empty", listOf(PyClass("Exception", emptyList(), linkedMapOf())), linkedMapOf())
+        val fullCls = PyClass("Full", listOf(PyClass("Exception", emptyList(), linkedMapOf())), linkedMapOf())
         val queueCls = PyClass("Queue", emptyList(), linkedMapOf())
-        queueCls.members["__call_override__"] = PyBuiltin("Queue") { _, _ ->
+        queueCls.members["__call_override__"] = PyBuiltin("Queue") { initArgs, kwargs ->
+            val maxsize = (kwargs["maxsize"] ?: initArgs.firstOrNull())?.let { PythonStdlib.toLong(it).toInt() } ?: 0
             val q = LinkedBlockingQueue<Any?>()
+            fun putItem(v: Any?) {
+                if (maxsize > 0 && q.size >= maxsize) throw PyInterpreterException("queue.Full", 0, "Full")
+                q.put(v)
+            }
+            fun getItem(): Any? = q.poll() ?: throw PyInterpreterException("queue.Empty", 0, "Empty")
             PyInstance(queueCls, linkedMapOf(
-                "put" to PyBuiltin("put") { args, _ -> q.put(args[0]); null },
-                "get" to PyBuiltin("get") { _, _ -> q.poll() ?: throw PyInterpreterException("queue.Empty", 0, "Empty") },
+                "maxsize" to maxsize.toLong(),
+                "put" to PyBuiltin("put") { args, _ -> putItem(args[0]); null },
+                "put_nowait" to PyBuiltin("put_nowait") { args, _ -> putItem(args[0]); null },
+                "get" to PyBuiltin("get") { _, _ -> getItem() },
+                "get_nowait" to PyBuiltin("get_nowait") { _, _ -> getItem() },
                 "empty" to PyBuiltin("empty") { _, _ -> q.isEmpty() },
-                "qsize" to PyBuiltin("qsize") { _, _ -> q.size.toLong() }
+                "full" to PyBuiltin("full") { _, _ -> maxsize > 0 && q.size >= maxsize },
+                "qsize" to PyBuiltin("qsize") { _, _ -> q.size.toLong() },
+                "task_done" to PyBuiltin("task_done") { _, _ -> null },
+                "join" to PyBuiltin("join") { _, _ -> null }
+            ))
+        }
+        val lifoCls = PyClass("LifoQueue", emptyList(), linkedMapOf())
+        lifoCls.members["__call_override__"] = PyBuiltin("LifoQueue") { initArgs, kwargs ->
+            val maxsize = (kwargs["maxsize"] ?: initArgs.firstOrNull())?.let { PythonStdlib.toLong(it).toInt() } ?: 0
+            val stack = java.util.ArrayDeque<Any?>()
+            fun putItem(v: Any?) {
+                synchronized(stack) {
+                    if (maxsize > 0 && stack.size >= maxsize) throw PyInterpreterException("queue.Full", 0, "Full")
+                    stack.addLast(v)
+                }
+            }
+            fun getItem(): Any? = synchronized(stack) {
+                if (stack.isEmpty()) throw PyInterpreterException("queue.Empty", 0, "Empty")
+                stack.removeLast()
+            }
+            PyInstance(lifoCls, linkedMapOf(
+                "maxsize" to maxsize.toLong(),
+                "put" to PyBuiltin("put") { args, _ -> putItem(args[0]); null },
+                "put_nowait" to PyBuiltin("put_nowait") { args, _ -> putItem(args[0]); null },
+                "get" to PyBuiltin("get") { _, _ -> getItem() },
+                "get_nowait" to PyBuiltin("get_nowait") { _, _ -> getItem() },
+                "empty" to PyBuiltin("empty") { _, _ -> synchronized(stack) { stack.isEmpty() } },
+                "full" to PyBuiltin("full") { _, _ -> synchronized(stack) { maxsize > 0 && stack.size >= maxsize } },
+                "qsize" to PyBuiltin("qsize") { _, _ -> synchronized(stack) { stack.size.toLong() } },
+                "task_done" to PyBuiltin("task_done") { _, _ -> null },
+                "join" to PyBuiltin("join") { _, _ -> null }
+            ))
+        }
+        val priorityCls = PyClass("PriorityQueue", emptyList(), linkedMapOf())
+        priorityCls.members["__call_override__"] = PyBuiltin("PriorityQueue") { initArgs, kwargs ->
+            val maxsize = (kwargs["maxsize"] ?: initArgs.firstOrNull())?.let { PythonStdlib.toLong(it).toInt() } ?: 0
+            val cmp = Comparator<Any?> { a, b -> PythonStdlib.compareValues(a, b) }
+            val pq = java.util.PriorityQueue<Any?>(cmp)
+            fun putItem(v: Any?) {
+                synchronized(pq) {
+                    if (maxsize > 0 && pq.size >= maxsize) throw PyInterpreterException("queue.Full", 0, "Full")
+                    pq.add(v)
+                }
+            }
+            fun getItem(): Any? = synchronized(pq) {
+                if (pq.isEmpty()) throw PyInterpreterException("queue.Empty", 0, "Empty")
+                pq.poll()
+            }
+            PyInstance(priorityCls, linkedMapOf(
+                "maxsize" to maxsize.toLong(),
+                "put" to PyBuiltin("put") { args, _ -> putItem(args[0]); null },
+                "put_nowait" to PyBuiltin("put_nowait") { args, _ -> putItem(args[0]); null },
+                "get" to PyBuiltin("get") { _, _ -> getItem() },
+                "get_nowait" to PyBuiltin("get_nowait") { _, _ -> getItem() },
+                "empty" to PyBuiltin("empty") { _, _ -> synchronized(pq) { pq.isEmpty() } },
+                "full" to PyBuiltin("full") { _, _ -> synchronized(pq) { maxsize > 0 && pq.size >= maxsize } },
+                "qsize" to PyBuiltin("qsize") { _, _ -> synchronized(pq) { pq.size.toLong() } },
+                "task_done" to PyBuiltin("task_done") { _, _ -> null },
+                "join" to PyBuiltin("join") { _, _ -> null }
             ))
         }
         return PyModule("queue", linkedMapOf(
             "Queue" to queueCls,
-            "Empty" to PyClass("Empty", listOf(PyClass("Exception", emptyList(), linkedMapOf())), linkedMapOf()),
-            "Full" to PyClass("Full", listOf(PyClass("Exception", emptyList(), linkedMapOf())), linkedMapOf())
+            "LifoQueue" to lifoCls,
+            "PriorityQueue" to priorityCls,
+            "Empty" to emptyCls,
+            "Full" to fullCls
         ))
     }
 

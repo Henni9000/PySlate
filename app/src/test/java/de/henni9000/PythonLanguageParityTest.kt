@@ -8,7 +8,7 @@ import org.junit.Test
 class PythonLanguageParityTest {
 
     private val python3Binary: String? by lazy {
-        listOf("/usr/bin/python3", "/usr/local/bin/python3", "python3").firstOrNull { bin ->
+        listOf("python3", "/usr/bin/python3", "/usr/local/bin/python3").firstOrNull { bin ->
             runCatching {
                 ProcessBuilder(bin, "--version").redirectErrorStream(true).start().waitFor() == 0
             }.getOrDefault(false)
