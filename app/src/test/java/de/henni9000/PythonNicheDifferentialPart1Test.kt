@@ -235,7 +235,8 @@ class PythonNicheDifferentialPart1Test {
         import calendar
         print(calendar.isleap(2000), calendar.isleap(1900), calendar.isleap(2024))
         print(calendar.leapdays(1999, 2025))
-        print(calendar.monthrange(2024, 2), calendar.weekday(2025, 1, 1))
+        first_day, num_days = calendar.monthrange(2024, 2)
+        print((int(first_day), num_days), first_day == 3, first_day == calendar.THURSDAY, calendar.weekday(2025, 1, 1))
     """)
 
     @Test fun n025_calendar_names_and_monthcalendar() = assertParity("""

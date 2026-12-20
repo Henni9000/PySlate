@@ -5570,17 +5570,19 @@ object PythonStdlib {
         )
     }
 
-    fun toDouble(v: Any?): Double = when (v) {
-        is Number -> v.toDouble()
-        is String -> v.toDoubleOrNull() ?: 0.0
-        is Boolean -> if (v) 1.0 else 0.0
+    fun toDouble(v: Any?): Double = when {
+        v is Number -> v.toDouble()
+        v is String -> v.toDoubleOrNull() ?: 0.0
+        v is Boolean -> if (v) 1.0 else 0.0
+        v is PyInstance && v.fields["_is_int_enum"] == true -> toDouble(v.fields["value"])
         else -> 0.0
     }
 
-    fun toLong(v: Any?): Long = when (v) {
-        is Number -> v.toLong()
-        is String -> v.toLongOrNull() ?: 0L
-        is Boolean -> if (v) 1L else 0L
+    fun toLong(v: Any?): Long = when {
+        v is Number -> v.toLong()
+        v is String -> v.toLongOrNull() ?: 0L
+        v is Boolean -> if (v) 1L else 0L
+        v is PyInstance && v.fields["_is_int_enum"] == true -> toLong(v.fields["value"])
         else -> 0L
     }
 

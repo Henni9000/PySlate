@@ -289,6 +289,10 @@ class PythonStdlibAndBuiltinsParityTest {
                 print("RESIZE_NEG_NO_ERROR")
             except ValueError:
                 print("RESIZE_NEG_VALUEERROR")
+
+            import calendar
+            mr = calendar.monthrange(2024, 2)
+            print(repr(mr), mr[0] == calendar.THURSDAY, int(mr[0]), calendar.weekday(2025, 1, 1))
             """
         )
         assertEquals(
@@ -300,7 +304,8 @@ class PythonStdlibAndBuiltinsParityTest {
                 "CPLX_STR_TYPEERROR",
                 "5 [97, 98, 99, 0, 0]",
                 "2 ab",
-                "RESIZE_NEG_VALUEERROR"
+                "RESIZE_NEG_VALUEERROR",
+                "(calendar.THURSDAY, 29) True 3 2"
             ).joinToString("\n"),
             out
         )

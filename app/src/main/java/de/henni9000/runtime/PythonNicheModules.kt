@@ -814,9 +814,56 @@ object PythonNicheModules {
         val dayAbbr = mutableListOf<Any?>("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
         fun isLeap(y: Long) = Year.isLeap(y)
         fun pyWeekday(y: Int, m: Int, d: Int): Long = (LocalDate.of(y, m, d).dayOfWeek.value - 1).toLong()
+        val dayCls = PyClass("Day", emptyList(), linkedMapOf())
+        val daySpecNames = listOf("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
+        val dayMembers = mutableListOf<PyInstance>()
+        val dayByValue = linkedMapOf<Long, PyInstance>()
+        daySpecNames.forEachIndexed { idx, enumName ->
+            val v = idx.toLong()
+            lateinit var inst: PyInstance
+            val fields = linkedMapOf<String, Any?>(
+                "name" to enumName,
+                "value" to v,
+                "_is_int_enum" to true,
+                "__str__" to PyBuiltin("__str__") { _, _ -> v.toString() },
+                "__repr__" to PyBuiltin("__repr__") { _, _ -> "calendar.$enumName" },
+                "__int__" to PyBuiltin("__int__") { _, _ -> v },
+                "__add__" to PyBuiltin("__add__") { a, _ -> v + PythonStdlib.toLong(a.firstOrNull()) },
+                "__radd__" to PyBuiltin("__radd__") { a, _ -> PythonStdlib.toLong(a.firstOrNull()) + v },
+                "__sub__" to PyBuiltin("__sub__") { a, _ -> v - PythonStdlib.toLong(a.firstOrNull()) },
+                "__rsub__" to PyBuiltin("__rsub__") { a, _ -> PythonStdlib.toLong(a.firstOrNull()) - v },
+                "__mul__" to PyBuiltin("__mul__") { a, _ -> v * PythonStdlib.toLong(a.firstOrNull()) },
+                "__rmul__" to PyBuiltin("__rmul__") { a, _ -> PythonStdlib.toLong(a.firstOrNull()) * v }
+            )
+            fields["__eq__"] = PyBuiltin("__eq__") { eqArgs, _ ->
+                val other = eqArgs.firstOrNull()
+                when {
+                    other === inst -> true
+                    other is Number || other is Boolean -> PythonStdlib.pyEquals(v, other, null)
+                    other is PyInstance && other.fields["_is_int_enum"] == true ->
+                        PythonStdlib.pyEquals(v, other.fields["value"], null)
+                    else -> false
+                }
+            }
+            inst = PyInstance(dayCls, fields)
+            dayCls.members[enumName] = inst
+            dayMembers.add(inst)
+            dayByValue[v] = inst
+        }
+        dayCls.members["__members__"] = LinkedHashMap<Any?, Any?>().apply {
+            daySpecNames.forEachIndexed { idx, enumName -> put(enumName, dayMembers[idx]) }
+        }
+        dayCls.members["__call_override__"] = PyBuiltin("Day") { cArgs, _ ->
+            val raw = cArgs.firstOrNull()
+            if (raw is PyInstance && raw.pyClass === dayCls) return@PyBuiltin raw
+            val num = PythonStdlib.toLong(raw)
+            dayByValue[num] ?: throw PyInterpreterException("ValueError: $raw is not a valid Day", 0, "ValueError")
+        }
         return PyModule("calendar", linkedMapOf(
-            "MONDAY" to 0L, "TUESDAY" to 1L, "WEDNESDAY" to 2L, "THURSDAY" to 3L,
-            "FRIDAY" to 4L, "SATURDAY" to 5L, "SUNDAY" to 6L,
+            "Day" to dayCls,
+            "MONDAY" to dayMembers[0], "TUESDAY" to dayMembers[1], "WEDNESDAY" to dayMembers[2],
+            "THURSDAY" to dayMembers[3], "FRIDAY" to dayMembers[4], "SATURDAY" to dayMembers[5],
+            "SUNDAY" to dayMembers[6],
             "month_name" to monthNames, "month_abbr" to monthAbbr,
             "day_name" to dayNames, "day_abbr" to dayAbbr,
             "isleap" to PyBuiltin("isleap") { args, _ -> isLeap(PythonStdlib.toLong(args[0])) },
@@ -832,7 +879,8 @@ object PythonNicheModules {
                 val y = PythonStdlib.toLong(args[0]).toInt()
                 val m = PythonStdlib.toLong(args[1]).toInt()
                 val first = LocalDate.of(y, m, 1)
-                PyTuple(listOf((first.dayOfWeek.value - 1).toLong(), first.lengthOfMonth().toLong()))
+                val dow = first.dayOfWeek.value - 1
+                PyTuple(listOf(dayMembers[dow], first.lengthOfMonth().toLong()))
             },
             "monthcalendar" to PyBuiltin("monthcalendar") { args, _ ->
                 val y = PythonStdlib.toLong(args[0]).toInt()
