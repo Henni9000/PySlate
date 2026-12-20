@@ -195,12 +195,45 @@ jobs:
         run: |
           if [ -f "app/google-services.json" ]; then
             echo "Using repository app/google-services.json."
-          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-            echo "Prepared app/google-services.json from GOOGLE_SERVICES_JSON secret."
-          elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
-            echo "Prepared app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
+          elif [ -n "$GOOGLE_SERVICES_JSON" ] || [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            python3 - <<'PY'
+          import base64, json, os, sys
+
+          raw_json = os.environ.get("GOOGLE_SERVICES_JSON", "")
+          raw_b64 = os.environ.get("GOOGLE_SERVICES_JSON_BASE64", "")
+          if raw_json.strip():
+              payload = raw_json.lstrip("\ufeff").strip()
+              source = "GOOGLE_SERVICES_JSON"
+          else:
+              cleaned = "".join(raw_b64.split())
+              if cleaned.startswith("data:") and ";base64," in cleaned:
+                  cleaned = cleaned.split(";base64,", 1)[1]
+              cleaned = cleaned.strip("\"'")
+              missing_pad = (-len(cleaned)) % 4
+              if missing_pad:
+                  cleaned += "=" * missing_pad
+              try:
+                  payload = base64.b64decode(cleaned).decode("utf-8-sig").strip()
+              except Exception as exc:
+                  print(f"::error::Failed to decode GOOGLE_SERVICES_JSON_BASE64: {exc}", file=sys.stderr)
+                  sys.exit(1)
+              source = "GOOGLE_SERVICES_JSON_BASE64"
+
+          try:
+              parsed = json.loads(payload)
+          except Exception as exc:
+              print(f"::error::Decoded {source} is not valid JSON: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          if not isinstance(parsed, dict) or "client" not in parsed:
+              print(f"::error::Decoded {source} is missing top-level 'client' array.", file=sys.stderr)
+              sys.exit(1)
+
+          with open("app/google-services.json", "w", encoding="utf-8") as out:
+              json.dump(parsed, out, indent=2)
+              out.write("\n")
+          print(f"Prepared and validated app/google-services.json from {source} (clients={len(parsed.get('client', []))}).")
+          PY
           else
             echo "::warning::app/google-services.json is absent and GOOGLE_SERVICES_JSON / GOOGLE_SERVICES_JSON_BASE64 secrets are not set. Build will succeed, but Google Sign-In & Firebase Cloud Sync will be disabled in this APK."
           fi
@@ -280,12 +313,17 @@ jobs:
           LC_ALL: "C.UTF-8"
           PYTHONUTF8: "1"
           PYTHONIOENCODING: "utf-8"
-        run: >
-          ./gradlew :app:testDebugUnitTest
-          -PversionName="${{ steps.version.outputs.name }}"
-          -PversionCode="${{ steps.version.outputs.code }}"
-          --no-configuration-cache --stacktrace --max-workers=2
-          -Dorg.gradle.jvmargs="-Xmx2g -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew --stop || true
+          mkdir -p app/build
+          ./gradlew :app:testDebugUnitTest \
+            -PversionName="${{ steps.version.outputs.name }}" \
+            -PversionCode="${{ steps.version.outputs.code }}" \
+            --no-configuration-cache --stacktrace --max-workers=1 \
+            -Dorg.gradle.jvmargs="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8" \
+            2>&1 | tee app/build/test-run.log
 
       - name: Print failed unit test details
         if: failure()
@@ -294,9 +332,6 @@ jobs:
           python3 - <<'PY'
           import glob, os, xml.etree.ElementTree as ET
           files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
-          if not files:
-              print("No JUnit XML test result files found.")
-              raise SystemExit(0)
           summary_lines = ["## Unit & Robolectric Test Summary", ""]
           total = failed = errors = skipped = 0
           failures_detail = []
@@ -313,20 +348,38 @@ jobs:
                           cls = tc.attrib.get("classname", "")
                           name = tc.attrib.get("name", "")
                           msg = (el.attrib.get("message") or "").strip()
-                          body = (el.text or "").strip().splitlines()[:25]
-                          failures_detail.append((cls, name, tag, msg, "\n".join(body)))
-          summary_line = f"Tests: {total}, Failures: {failed}, Errors: {errors}, Skipped: {skipped}"
+                          body = (el.text or "").strip().splitlines()[:80]
+                          sys_err = (tc.findtext("system-err") or "").strip().splitlines()[-30:]
+                          failures_detail.append((cls, name, tag, msg, "\n".join(body), "\n".join(sys_err)))
+          if files:
+              summary_line = f"Tests: {total}, Failures: {failed}, Errors: {errors}, Skipped: {skipped}"
+          else:
+              summary_line = "No JUnit XML test result files found (build or test worker likely crashed before XML generation)."
           print(summary_line)
           summary_lines.append(summary_line)
-          for cls, name, tag, msg, body in failures_detail:
+          for cls, name, tag, msg, body, sys_err in failures_detail:
               print(f"\n=== {tag.upper()}: {cls}.{name} ===")
               if msg:
                   print(msg)
               if body:
                   print(body)
+              if sys_err:
+                  print("--- system-err (tail) ---")
+                  print(sys_err)
               summary_lines.append(f"\n### {tag.upper()}: `{cls}.{name}`")
               if msg:
                   summary_lines.append(f"```\n{msg}\n```")
+              elif body:
+                  summary_lines.append(f"```\n{body[:1500]}\n```")
+          log_path = "app/build/test-run.log"
+          if os.path.isfile(log_path):
+              with open(log_path, "r", encoding="utf-8", errors="replace") as lf:
+                  tail = lf.read().splitlines()[-120:]
+              if tail and (not failures_detail or not files):
+                  print("\n=== Gradle Test Log (tail) ===")
+                  print("\n".join(tail))
+                  summary_lines.append("\n### Gradle Test Log (tail)")
+                  summary_lines.append("```\n" + "\n".join(tail[-50:]) + "\n```")
           gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
           if gh_summary:
               with open(gh_summary, "a", encoding="utf-8") as sf:
@@ -369,6 +422,8 @@ jobs:
           path: |
             app/build/reports/tests/testDebugUnitTest/
             app/build/test-results/testDebugUnitTest/
+            app/build/test-run.log
+            app/build/ui-snapshots/
           if-no-files-found: ignore
           retention-days: 7
 

@@ -81,7 +81,7 @@ class UiSnapshotAuditTest {
     }
 
     private fun awaitVmInit(vm: IdeViewModel) {
-        val deadline = System.currentTimeMillis() + 20_000L
+        val deadline = System.currentTimeMillis() + 30_000L
         while (!vm.uiState.value.isInitialized && System.currentTimeMillis() < deadline) {
             composeRule.waitForIdle()
             Thread.sleep(20L)

@@ -727,7 +727,7 @@ object PythonExtraModules2 {
                     "try", "while", "with", "yield"
                 )
                 val kwSet = kwList.toSet()
-                val softList = listOf("_", "case", "match")
+                val softList = listOf("_", "case", "match", "type")
                 val softSet = softList.toSet()
                 PyModule("keyword", linkedMapOf(
                     "kwlist" to kwList.toMutableList(),

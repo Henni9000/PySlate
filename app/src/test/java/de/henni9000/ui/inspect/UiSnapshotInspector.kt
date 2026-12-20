@@ -52,30 +52,33 @@ object UiSnapshotInspector {
         val width = targetView.width.coerceAtLeast(1)
         val height = targetView.height.coerceAtLeast(1)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = android.graphics.Canvas(bitmap)
-        canvas.drawColor(android.graphics.Color.parseColor("#121214"))
-        targetView.draw(canvas)
-
-        val pngFile = File(outputDir(), "$screenName.png")
-        FileOutputStream(pngFile).use { fos ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
-        }
-
         val bmpWidth = bitmap.width
         val bmpHeight = bitmap.height
+        val pngFile = File(outputDir(), "$screenName.png")
         val findings = mutableListOf<UiAuditFinding>()
-        if (isMostlyUniformBitmap(bitmap)) {
-            findings.add(
-                UiAuditFinding(
-                    screenName = screenName,
-                    severity = "WARN",
-                    category = "BLANK_RENDER",
-                    element = screenName,
-                    detail = "Rendered bitmap has very low color variance (${bmpWidth}x${bmpHeight})"
+        try {
+            val canvas = android.graphics.Canvas(bitmap)
+            canvas.drawColor(android.graphics.Color.parseColor("#121214"))
+            targetView.draw(canvas)
+
+            FileOutputStream(pngFile).use { fos ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+            }
+
+            if (isMostlyUniformBitmap(bitmap)) {
+                findings.add(
+                    UiAuditFinding(
+                        screenName = screenName,
+                        severity = "WARN",
+                        category = "BLANK_RENDER",
+                        element = screenName,
+                        detail = "Rendered bitmap has very low color variance (${bmpWidth}x${bmpHeight})"
+                    )
                 )
-            )
+            }
+        } finally {
+            bitmap.recycle()
         }
-        bitmap.recycle()
 
         findings += auditSemanticsTree(screenName, rootNode, density)
 
