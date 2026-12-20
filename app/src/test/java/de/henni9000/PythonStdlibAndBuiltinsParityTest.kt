@@ -28,11 +28,21 @@ class PythonStdlibAndBuiltinsParityTest {
 
     private fun runRealPython3(source: String): String? {
         val bin = python3Binary ?: return null
-        val proc = ProcessBuilder(bin, "-W", "ignore", "-c", source.trimIndent()).redirectErrorStream(true).start()
-        val out = proc.inputStream.bufferedReader().readText().trimEnd('\r', '\n')
-        val code = proc.waitFor()
-        require(code == 0) { "CPython failed ($code): $out" }
-        return out
+        val scriptFile = java.io.File.createTempFile("pyslate_sp_", ".py")
+        return try {
+            scriptFile.writeText(source.trimIndent(), Charsets.UTF_8)
+            val proc = ProcessBuilder(bin, "-W", "ignore", scriptFile.absolutePath).apply {
+                environment()["PYTHONUTF8"] = "1"
+                environment()["PYTHONIOENCODING"] = "utf-8"
+                redirectErrorStream(true)
+            }.start()
+            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText().trimEnd('\r', '\n')
+            val code = proc.waitFor()
+            require(code == 0) { "CPython failed ($code): $out" }
+            out
+        } finally {
+            scriptFile.delete()
+        }
     }
 
     private fun assertMatchesCPython(script: String) {

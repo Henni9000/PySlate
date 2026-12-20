@@ -4,6 +4,7 @@ import de.henni9000.model.DebugFrame
 import de.henni9000.model.DebugVariable
 import kotlinx.coroutines.CompletableDeferred
 import java.io.File
+import java.util.Locale
 
 enum class DebugStepCommand {
     CONTINUE,
@@ -233,7 +234,7 @@ data class PyBytes(val bytes: ByteArray) {
                     '\r'.code -> sb.append("\\r")
                     quote.code -> sb.append('\\').append(quote)
                     in 0x20..0x7E -> sb.append(u.toChar())
-                    else -> sb.append("\\x%02x".format(u))
+                    else -> sb.append("\\x%02x".format(Locale.ROOT, u))
                 }
             }
             sb.append(quote)

@@ -20,8 +20,12 @@ class AutocompleteParityTest {
         val candidates = listOf("python3", "/usr/bin/python3", "/usr/local/bin/python3")
         for (bin in candidates) {
             val ver = runCatching {
-                val proc = ProcessBuilder(bin, "--version").redirectErrorStream(true).start()
-                val out = proc.inputStream.bufferedReader().readText().trim()
+                val proc = ProcessBuilder(bin, "--version").apply {
+                    environment()["PYTHONUTF8"] = "1"
+                    environment()["PYTHONIOENCODING"] = "utf-8"
+                    redirectErrorStream(true)
+                }.start()
+                val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
                 if (proc.waitFor() == 0) out else null
             }.getOrNull()
             if (ver != null) return@lazy bin to ver
@@ -31,10 +35,20 @@ class AutocompleteParityTest {
 
     private fun runPyJson(script: String): String {
         val (bin, _) = python3BinaryAndVersion ?: return ""
-        val proc = ProcessBuilder(bin, "-W", "ignore", "-c", script).redirectErrorStream(true).start()
-        val out = proc.inputStream.bufferedReader().readText().trim()
-        require(proc.waitFor() == 0) { "python3 ($bin) probe failed: $out" }
-        return out
+        val scriptFile = File.createTempFile("pyslate_ac_", ".py")
+        return try {
+            scriptFile.writeText(script, Charsets.UTF_8)
+            val proc = ProcessBuilder(bin, "-W", "ignore", scriptFile.absolutePath).apply {
+                environment()["PYTHONUTF8"] = "1"
+                environment()["PYTHONIOENCODING"] = "utf-8"
+                redirectErrorStream(true)
+            }.start()
+            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
+            require(proc.waitFor() == 0) { "python3 ($bin) probe failed: $out" }
+            out
+        } finally {
+            scriptFile.delete()
+        }
     }
 
     private fun labelsAtEnd(code: String, sitePackages: File? = null): Set<String> {

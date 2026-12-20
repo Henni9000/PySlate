@@ -38,14 +38,26 @@ class PythonInterpreterParityTest {
 
     private fun runRealPython3(source: String, workspace: File? = null): String? {
         val bin = python3Binary ?: return null
-        val proc = ProcessBuilder(bin, "-W", "ignore", "-c", source).apply {
-            if (workspace != null) directory(workspace)
-            redirectErrorStream(true)
-        }.start()
-        val out = proc.inputStream.bufferedReader().readText().trimEnd('\r', '\n')
-        val code = proc.waitFor()
-        require(code == 0) { "CPython failed ($code): $out" }
-        return out
+        val scriptFile = if (workspace != null) {
+            File(workspace, "__cpython_ip_${System.nanoTime()}.py")
+        } else {
+            File.createTempFile("pyslate_ip_", ".py")
+        }
+        return try {
+            scriptFile.writeText(source, Charsets.UTF_8)
+            val proc = ProcessBuilder(bin, "-W", "ignore", scriptFile.absolutePath).apply {
+                environment()["PYTHONUTF8"] = "1"
+                environment()["PYTHONIOENCODING"] = "utf-8"
+                if (workspace != null) directory(workspace)
+                redirectErrorStream(true)
+            }.start()
+            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText().trimEnd('\r', '\n')
+            val code = proc.waitFor()
+            require(code == 0) { "CPython failed ($code): $out" }
+            out
+        } finally {
+            scriptFile.delete()
+        }
     }
 
     private fun assertMatchesCPython(script: String, expectedStdout: String) {

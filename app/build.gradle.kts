@@ -90,6 +90,9 @@ android {
       all {
         it.maxHeapSize = "1536m"
         it.forkEvery = 1
+        it.systemProperty("file.encoding", "UTF-8")
+        it.environment("PYTHONUTF8", "1")
+        it.environment("PYTHONIOENCODING", "utf-8")
         it.testLogging {
           events(
             org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED,

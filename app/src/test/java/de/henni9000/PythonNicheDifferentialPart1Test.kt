@@ -36,17 +36,25 @@ class PythonNicheDifferentialPart1Test {
 
     private fun runCPython(source: String, workspace: File? = null): String? {
         val bin = python3Binary ?: return null
-        val scriptFile = if (workspace != null) File(workspace, "__cpython_p1__.py").apply { writeText(source) } else null
-        val proc = if (scriptFile != null) {
-            ProcessBuilder(bin, "-W", "ignore", scriptFile.absolutePath).directory(workspace).redirectErrorStream(true).start()
+        val scriptFile = if (workspace != null) {
+            File(workspace, "__cpython_p1__.py").apply { writeText(source, Charsets.UTF_8) }
         } else {
-            ProcessBuilder(bin, "-W", "ignore", "-c", source).redirectErrorStream(true).start()
+            tempFolder.newFile("__cpython_p1_${System.nanoTime()}.py").apply { writeText(source, Charsets.UTF_8) }
         }
-        val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText().trimEnd('\r', '\n')
-        val code = proc.waitFor()
-        scriptFile?.delete()
-        require(code == 0) { "Vanilla python3 failed (exit $code):\n$out" }
-        return out
+        return try {
+            val proc = ProcessBuilder(bin, "-W", "ignore", scriptFile.absolutePath).apply {
+                environment()["PYTHONUTF8"] = "1"
+                environment()["PYTHONIOENCODING"] = "utf-8"
+                if (workspace != null) directory(workspace)
+                redirectErrorStream(true)
+            }.start()
+            val out = proc.inputStream.bufferedReader(Charsets.UTF_8).readText().trimEnd('\r', '\n')
+            val code = proc.waitFor()
+            require(code == 0) { "Vanilla python3 failed (exit $code):\n$out" }
+            out
+        } finally {
+            scriptFile.delete()
+        }
     }
 
     private fun assertParity(script: String, workspace: File? = null) {

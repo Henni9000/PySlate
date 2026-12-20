@@ -1,6 +1,7 @@
 package de.henni9000.runtime
 
 import android.graphics.Color
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -353,6 +354,6 @@ object PythonTurtleModule {
         Color.GREEN -> "green"
         Color.BLUE -> "blue"
         Color.YELLOW -> "yellow"
-        else -> String.format("#%02x%02x%02x", Color.red(argb), Color.green(argb), Color.blue(argb))
+        else -> String.format(Locale.ROOT, "#%02x%02x%02x", Color.red(argb), Color.green(argb), Color.blue(argb))
     }
 }

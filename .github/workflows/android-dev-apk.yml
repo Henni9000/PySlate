@@ -276,6 +276,10 @@ jobs:
       - name: Run unit and Robolectric tests
         env:
           GRADLE_OPTS: "-Xmx512m -Dfile.encoding=UTF-8"
+          LANG: "C.UTF-8"
+          LC_ALL: "C.UTF-8"
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
         run: >
           ./gradlew :app:testDebugUnitTest
           -PversionName="${{ steps.version.outputs.name }}"

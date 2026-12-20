@@ -5,6 +5,7 @@ import java.io.File
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Base64
+import java.util.Locale
 import javax.xml.parsers.DocumentBuilderFactory
 import org.xml.sax.InputSource
 import java.io.StringReader
@@ -484,17 +485,17 @@ object PythonNicheModules2 {
             for ((name, data) in entries) {
                 val hdr = ByteArray(512)
                 name.toByteArray(Charsets.UTF_8).copyInto(hdr, 0, 0, minOf(100, name.toByteArray(Charsets.UTF_8).size))
-                "0000644\u0000".toByteArray().copyInto(hdr, 100)
-                "0000000\u0000".toByteArray().copyInto(hdr, 108)
-                "0000000\u0000".toByteArray().copyInto(hdr, 116)
-                "%011o\u0000".format(data.size).toByteArray().copyInto(hdr, 124)
-                "00000000000\u0000".toByteArray().copyInto(hdr, 136)
-                "        ".toByteArray().copyInto(hdr, 148)
+                "0000644\u0000".toByteArray(Charsets.US_ASCII).copyInto(hdr, 100)
+                "0000000\u0000".toByteArray(Charsets.US_ASCII).copyInto(hdr, 108)
+                "0000000\u0000".toByteArray(Charsets.US_ASCII).copyInto(hdr, 116)
+                "%011o\u0000".format(Locale.ROOT, data.size).toByteArray(Charsets.US_ASCII).copyInto(hdr, 124)
+                "00000000000\u0000".toByteArray(Charsets.US_ASCII).copyInto(hdr, 136)
+                "        ".toByteArray(Charsets.US_ASCII).copyInto(hdr, 148)
                 hdr[156] = '0'.code.toByte()
-                "ustar\u000000".toByteArray().copyInto(hdr, 257)
+                "ustar\u000000".toByteArray(Charsets.US_ASCII).copyInto(hdr, 257)
                 var sum = 0
                 for (b in hdr) sum += b.toInt() and 0xFF
-                "%06o\u0000 ".format(sum).toByteArray().copyInto(hdr, 148)
+                "%06o\u0000 ".format(Locale.ROOT, sum).toByteArray(Charsets.US_ASCII).copyInto(hdr, 148)
                 out.write(hdr)
                 out.write(data)
                 val pad = (512 - (data.size % 512)) % 512

@@ -7,6 +7,7 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.Year
 import java.util.Base64
+import java.util.Locale
 import java.util.zip.CRC32
 import kotlin.math.abs
 import kotlin.math.floor
@@ -264,7 +265,7 @@ object PythonNicheModules {
             val sep = (kwargs["sep"] ?: args.getOrNull(1))?.let {
                 when (it) { is PyBytes -> it.bytes.toString(Charsets.ISO_8859_1); else -> it.toString() }
             }
-            val hex = bytes.joinToString(sep ?: "") { "%02x".format(it.toInt() and 0xFF) }
+            val hex = bytes.joinToString(sep ?: "") { "%02x".format(Locale.ROOT, it.toInt() and 0xFF) }
             return PyBytes(hex.toByteArray(Charsets.US_ASCII))
         }
         fun unhexlify(args: List<Any?>): PyBytes {
@@ -660,7 +661,7 @@ object PythonNicheModules {
                 val u = b.toInt() and 0xFF
                 if (u in 33..126 && u != 61) out.append(u.toChar())
                 else if (u == 32 || u == 9 || u == 10 || u == 13) out.append(u.toChar())
-                else out.append("=%02X".format(u))
+                else out.append("=%02X".format(Locale.ROOT, u))
             }
             return out.toString().toByteArray(Charsets.US_ASCII)
         }

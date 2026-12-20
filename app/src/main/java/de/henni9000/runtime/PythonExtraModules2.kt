@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.SecureRandom
+import java.util.Locale
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.GZIPInputStream
@@ -390,7 +391,7 @@ object PythonExtraModules2 {
                             },
                             "hexdigest" to PyBuiltin("hexdigest") { _, _ ->
                                 val m = Mac.getInstance(macAlg).apply { init(SecretKeySpec(key, macAlg)) }
-                                m.doFinal(baos.toByteArray()).joinToString("") { "%02x".format(it) }
+                                m.doFinal(baos.toByteArray()).joinToString("") { "%02x".format(Locale.ROOT, it) }
                             }
                         ))
                     },
@@ -407,7 +408,7 @@ object PythonExtraModules2 {
                     val n = args.firstOrNull()?.let { PythonStdlib.toLong(it).toInt() } ?: 32
                     val bytes = ByteArray(n)
                     secureRandom.nextBytes(bytes)
-                    bytes.joinToString("") { "%02x".format(it) }
+                    bytes.joinToString("") { "%02x".format(Locale.ROOT, it) }
                 },
                 "token_bytes" to PyBuiltin("token_bytes") { args, _ ->
                     val n = args.firstOrNull()?.let { PythonStdlib.toLong(it).toInt() } ?: 32
@@ -486,7 +487,7 @@ object PythonExtraModules2 {
                         val enc = (args.getOrNull(1)?.toString() ?: "utf-8").lowercase().replace("-", "_")
                         when (enc) {
                             "rot_13", "rot13" -> rot13(args.firstOrNull()?.toString() ?: "")
-                            "hex", "hex_codec" -> PyBytes(extractBytes(args.firstOrNull()).joinToString("") { "%02x".format(it) }.toByteArray(Charsets.US_ASCII))
+                            "hex", "hex_codec" -> PyBytes(extractBytes(args.firstOrNull()).joinToString("") { "%02x".format(Locale.ROOT, it) }.toByteArray(Charsets.US_ASCII))
                             "base64", "base64_codec" -> PyBytes(java.util.Base64.getEncoder().encode(extractBytes(args.firstOrNull())))
                             else -> PyBytes((args.firstOrNull()?.toString() ?: "").toByteArray(charset(args.getOrNull(1)?.toString() ?: "utf-8")))
                         }
@@ -649,7 +650,7 @@ object PythonExtraModules2 {
                     val isLoopback = bytes.dropLast(1).all { it == 0.toByte() } && bytes.last() == 1.toByte()
                     val isPrivate = isLoopback || (bytes[0].toInt() and 0xFE) == 0xFC || (bytes[0].toInt() and 0xFF == 0xFE && (bytes[1].toInt() and 0xC0) == 0x80)
                     val exploded = (0 until 8).joinToString(":") { i ->
-                        "%02x%02x".format(bytes[i * 2], bytes[i * 2 + 1])
+                        "%02x%02x".format(Locale.ROOT, bytes[i * 2], bytes[i * 2 + 1])
                     }
                     val compressed = if (bytes.all { it == 0.toByte() }) "::" else if (isLoopback) "::1" else trimmed
                     return PyInstance(ipv6Cls, linkedMapOf(

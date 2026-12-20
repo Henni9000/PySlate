@@ -1503,7 +1503,7 @@ object PythonStdlib {
                         is PyByteArray -> arg.toByteArray()
                         else -> arg?.toString()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
                     }
-                    PyBytes(raw.joinToString("") { "%02X".format(it) }.toByteArray(Charsets.US_ASCII))
+                    PyBytes(raw.joinToString("") { "%02X".format(Locale.ROOT, it) }.toByteArray(Charsets.US_ASCII))
                 },
                 "b16decode" to PyBuiltin("b16decode") { args, kwargs ->
                     val casefold = isTruthy(kwargs["casefold"] ?: args.getOrNull(1))
@@ -1511,7 +1511,7 @@ object PythonStdlib {
                         is PyBytes -> String(arg.bytes, Charsets.US_ASCII)
                         is PyByteArray -> String(arg.toByteArray(), Charsets.US_ASCII)
                         else -> arg?.toString() ?: ""
-                    }.let { if (casefold) it.uppercase() else it }
+                    }.let { if (casefold) it.uppercase(Locale.ROOT) else it }
                     val out = ByteArray(rawStr.length / 2) { i ->
                         rawStr.substring(i * 2, i * 2 + 2).toInt(16).toByte()
                     }
@@ -2655,7 +2655,7 @@ object PythonStdlib {
                 PyBytes(MessageDigest.getInstance(alg).digest(buf.toByteArray()))
             },
             "hexdigest" to PyBuiltin("hexdigest") { _, _ ->
-                MessageDigest.getInstance(alg).digest(buf.toByteArray()).joinToString("") { "%02x".format(it) }
+                MessageDigest.getInstance(alg).digest(buf.toByteArray()).joinToString("") { "%02x".format(Locale.ROOT, it) }
             }
         ))
     }
@@ -3032,13 +3032,13 @@ object PythonStdlib {
                 val sep = args.getOrNull(0)?.toString()
                 val bpe = args.getOrNull(1)?.let { toLong(it).toInt() } ?: 1
                 if (sep == null) {
-                    rawBytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+                    rawBytes.joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xFF) }
                 } else {
                     val chunks = mutableListOf<String>()
                     var i = 0
                     while (i < rawBytes.size) {
                         val end = (i + bpe.coerceAtLeast(1)).coerceAtMost(rawBytes.size)
-                        chunks.add((i until end).joinToString("") { "%02x".format(rawBytes[it].toInt() and 0xFF) })
+                        chunks.add((i until end).joinToString("") { "%02x".format(Locale.ROOT, rawBytes[it].toInt() and 0xFF) })
                         i = end
                     }
                     chunks.joinToString(sep)
@@ -4976,8 +4976,8 @@ object PythonStdlib {
                 '\r' -> sb.append("\\r")
                 '\t' -> sb.append("\\t")
                 else -> when {
-                    c.code < 0x20 -> sb.append("\\u%04x".format(c.code))
-                    ensureAscii && c.code > 0x7F -> sb.append("\\u%04x".format(c.code))
+                    c.code < 0x20 -> sb.append("\\u%04x".format(Locale.ROOT, c.code))
+                    ensureAscii && c.code > 0x7F -> sb.append("\\u%04x".format(Locale.ROOT, c.code))
                     else -> sb.append(c)
                 }
             }
@@ -5666,8 +5666,8 @@ object PythonStdlib {
             val cp = c.code
             when {
                 cp in 0x20..0x7E -> sb.append(c)
-                cp <= 0xFF -> sb.append("\\x%02x".format(cp))
-                else -> sb.append("\\u%04x".format(cp))
+                cp <= 0xFF -> sb.append("\\x%02x".format(Locale.ROOT, cp))
+                else -> sb.append("\\u%04x".format(Locale.ROOT, cp))
             }
         }
         return sb.toString()
@@ -5686,7 +5686,7 @@ object PythonStdlib {
                 c == '\r' -> sb.append("\\r")
                 c == '\t' -> sb.append("\\t")
                 c == quote -> sb.append('\\').append(quote)
-                c.code < 0x20 || c.code == 0x7F -> sb.append("\\x%02x".format(c.code))
+                c.code < 0x20 || c.code == 0x7F -> sb.append("\\x%02x".format(Locale.ROOT, c.code))
                 else -> sb.append(c)
             }
         }
