@@ -897,6 +897,16 @@ object PythonStdlib {
                 rawArg.toString()
             }
             val mode = (args.getOrNull(1) ?: kwargs["mode"])?.toString() ?: "r"
+            if (interp.sandboxedExtensionMode) {
+                val wantsWrite = mode.any { it == 'w' || it == 'a' || it == 'x' || it == '+' }
+                val wantsRead = mode.contains('r') || mode.contains('+')
+                if (wantsWrite && !interp.hasExtensionPermission("workspace.write")) {
+                    throw PyInterpreterException("PermissionError: Extension lacks 'workspace.write' permission", 0, "PermissionError")
+                }
+                if (wantsRead && !interp.hasExtensionPermission("workspace.read")) {
+                    throw PyInterpreterException("PermissionError: Extension lacks 'workspace.read' permission", 0, "PermissionError")
+                }
+            }
             val resolvedFile = resolveFile(interp.workspaceDir, pathArg, interp.sandboxedExtensionMode)
             if (mode.startsWith("r") && !resolvedFile.exists()) {
                 throw PyInterpreterException("FileNotFoundError: No such file or directory: '$pathArg'", 0, "FileNotFoundError")
@@ -2217,11 +2227,90 @@ object PythonStdlib {
         return sb.toString() to groupNames
     }
 
+    private class RegexOpBudget(val deadlineNanos: Long, val maxOps: Long) {
+        var ops: Long = 0L
+        fun check() {
+            val cur = ++ops
+            if (cur > maxOps || ((cur and 63L) == 0L && System.nanoTime() >= deadlineNanos)) {
+                throw PyInterpreterException(
+                    "TimeoutError: regex execution exceeded time or backtracking limit",
+                    0,
+                    "TimeoutError"
+                )
+            }
+        }
+    }
+
+    private class DeadlineCharSequence(
+        private val delegate: CharSequence,
+        private val budget: RegexOpBudget
+    ) : CharSequence {
+        override val length: Int
+            get() = delegate.length
+
+        override fun get(index: Int): Char {
+            budget.check()
+            return delegate[index]
+        }
+
+        override fun subSequence(startIndex: Int, endIndex: Int): CharSequence {
+            budget.check()
+            return DeadlineCharSequence(delegate.subSequence(startIndex, endIndex), budget)
+        }
+
+        override fun toString(): String = delegate.toString()
+    }
+
+    private data class PyRegexMatch(
+        val start: Int,
+        val endExclusive: Int,
+        val groups: List<String?>
+    ) {
+        val value: String get() = groups[0] ?: ""
+    }
+
+    private interface CompiledPyRegex {
+        val groupNames: List<String?>
+        fun findFirst(text: String, budget: RegexOpBudget): PyRegexMatch?
+        fun matchAtStart(text: String, budget: RegexOpBudget): PyRegexMatch?
+        fun matchEntire(text: String, budget: RegexOpBudget): PyRegexMatch?
+        fun findAll(text: String, budget: RegexOpBudget, maxMatches: Int): List<PyRegexMatch>
+    }
+
     private fun createReModule(interp: PythonInterpreter): PyModule {
         val matchCls = PyClass("Match", emptyList(), linkedMapOf())
         val patternCls = PyClass("Pattern", emptyList(), linkedMapOf())
-        fun toMatchObj(m: MatchResult?, groupNames: List<String?>): PyInstance? {
+        val maxPatternLen = 2_000
+        val maxMatches = if (interp.sandboxedExtensionMode) 200_000 else 1_000_000
+        val maxSubResultLen = if (interp.sandboxedExtensionMode) 10_000_000 else 50_000_000
+
+        fun newBudget(): RegexOpBudget {
+            val scriptRemainingMs = interp.remainingTimeBudgetMs()
+            val regexCapMs = if (interp.sandboxedExtensionMode) 500L else 2_000L
+            val effectiveMs = if (scriptRemainingMs != null) minOf(scriptRemainingMs, regexCapMs) else regexCapMs
+            if (effectiveMs <= 0L) {
+                throw PyInterpreterException("TimeoutError: regex execution exceeded time limit", 0, "TimeoutError")
+            }
+            val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(effectiveMs)
+            val maxOps = if (interp.sandboxedExtensionMode) 1_000_000L else 20_000_000L
+            return RegexOpBudget(deadlineNanos, maxOps)
+        }
+
+        fun checkDeadlineAfter(budget: RegexOpBudget) {
+            if (System.nanoTime() >= budget.deadlineNanos) {
+                throw PyInterpreterException(
+                    "TimeoutError: regex execution exceeded time limit",
+                    0,
+                    "TimeoutError"
+                )
+            }
+        }
+
+        fun wrapInput(text: String, budget: RegexOpBudget): CharSequence = DeadlineCharSequence(text, budget)
+
+        fun toMatchObj(m: PyRegexMatch?, groupNames: List<String?>): PyInstance? {
             if (m == null) return null
+            val groupVals = m.groups
             return PyInstance(matchCls, linkedMapOf(
                 "group" to PyBuiltin("group") { args, _ ->
                     val arg = args.firstOrNull()
@@ -2234,111 +2323,237 @@ object PythonStdlib {
                         }
                         else -> toLong(arg).toInt()
                     }
-                    if (idx < 0 || idx >= m.groupValues.size) {
+                    if (idx < 0 || idx >= groupVals.size) {
                         throw PyInterpreterException("IndexError: no such group", 0, "IndexError")
                     }
-                    m.groupValues[idx]
+                    groupVals[idx]
                 },
                 "groups" to PyBuiltin("groups") { _, _ ->
-                    PyTuple(m.groupValues.drop(1))
+                    PyTuple(groupVals.drop(1))
                 },
                 "groupdict" to PyBuiltin("groupdict") { args, _ ->
                     val defaultVal = args.firstOrNull()
                     val out = linkedMapOf<Any?, Any?>()
                     groupNames.forEachIndexed { i, gName ->
                         if (gName != null) {
-                            val grp = m.groups[i + 1]
-                            out[gName] = grp?.value ?: defaultVal
+                            out[gName] = groupVals.getOrNull(i + 1) ?: defaultVal
                         }
                     }
                     out
                 },
-                "start" to PyBuiltin("start") { _, _ -> m.range.first.toLong() },
-                "end" to PyBuiltin("end") { _, _ -> (m.range.last + 1).toLong() },
-                "span" to PyBuiltin("span") { _, _ -> PyTuple(listOf(m.range.first.toLong(), (m.range.last + 1).toLong())) }
+                "start" to PyBuiltin("start") { _, _ -> m.start.toLong() },
+                "end" to PyBuiltin("end") { _, _ -> m.endExclusive.toLong() },
+                "span" to PyBuiltin("span") { _, _ -> PyTuple(listOf(m.start.toLong(), m.endExclusive.toLong())) }
             ))
         }
-        fun buildRegex(pattern: String, flags: Long): Pair<Regex, List<String?>> {
+
+        fun buildRegex(pattern: String, flags: Long): CompiledPyRegex {
+            if (pattern.length > maxPatternLen) {
+                throw PyInterpreterException("ValueError: regex pattern exceeds maximum length ($maxPatternLen)", 0, "ValueError")
+            }
+            val (translated, groupNames) = translatePythonRegex(pattern)
+            if (interp.sandboxedExtensionMode) {
+                // Use Google RE2J (non-backtracking linear-time automaton) for sandboxed hooks so
+                // catastrophic backtracking cannot bypass hook timeouts on either JVM or Android ART/ICU.
+                // Unsupported features (e.g. backreferences, lookarounds) fail closed with ValueError.
+                var re2Flags = 0
+                if ((flags and 2L) != 0L) re2Flags = re2Flags or com.google.re2j.Pattern.CASE_INSENSITIVE
+                if ((flags and 8L) != 0L) re2Flags = re2Flags or com.google.re2j.Pattern.MULTILINE
+                if ((flags and 16L) != 0L) re2Flags = re2Flags or com.google.re2j.Pattern.DOTALL
+                val re2Pattern = try {
+                    com.google.re2j.Pattern.compile(pattern, re2Flags)
+                } catch (e: com.google.re2j.PatternSyntaxException) {
+                    throw PyInterpreterException(
+                        "ValueError: invalid or unsupported regex in sandboxed mode: ${e.description}",
+                        0,
+                        "ValueError"
+                    )
+                }
+                fun re2Match(matcher: com.google.re2j.Matcher): PyRegexMatch {
+                    val groups = List(matcher.groupCount() + 1) { idx -> matcher.group(idx) }
+                    return PyRegexMatch(matcher.start(), matcher.end(), groups)
+                }
+                return object : CompiledPyRegex {
+                    override val groupNames: List<String?> = groupNames
+                    override fun findFirst(text: String, budget: RegexOpBudget): PyRegexMatch? {
+                        val matcher = re2Pattern.matcher(text)
+                        val found = matcher.find()
+                        checkDeadlineAfter(budget)
+                        return if (found) re2Match(matcher) else null
+                    }
+                    override fun matchAtStart(text: String, budget: RegexOpBudget): PyRegexMatch? {
+                        val matcher = re2Pattern.matcher(text)
+                        val matched = matcher.lookingAt()
+                        checkDeadlineAfter(budget)
+                        return if (matched) re2Match(matcher) else null
+                    }
+                    override fun matchEntire(text: String, budget: RegexOpBudget): PyRegexMatch? {
+                        val matcher = re2Pattern.matcher(text)
+                        val matched = matcher.matches()
+                        checkDeadlineAfter(budget)
+                        return if (matched) re2Match(matcher) else null
+                    }
+                    override fun findAll(text: String, budget: RegexOpBudget, maxMatches: Int): List<PyRegexMatch> {
+                        val matcher = re2Pattern.matcher(text)
+                        val out = mutableListOf<PyRegexMatch>()
+                        while (matcher.find()) {
+                            budget.check()
+                            if (out.size >= maxMatches) {
+                                throw PyInterpreterException(
+                                    "MemoryError: regex match count exceeded limit ($maxMatches)",
+                                    0,
+                                    "MemoryError"
+                                )
+                            }
+                            out.add(re2Match(matcher))
+                        }
+                        checkDeadlineAfter(budget)
+                        return out
+                    }
+                }
+            }
+
             val opts = mutableSetOf<RegexOption>()
             if ((flags and 2L) != 0L) opts.add(RegexOption.IGNORE_CASE)
             if ((flags and 8L) != 0L) opts.add(RegexOption.MULTILINE)
             if ((flags and 16L) != 0L) opts.add(RegexOption.DOT_MATCHES_ALL)
-            val (translated, groupNames) = translatePythonRegex(pattern)
-            return Regex(translated, opts) to groupNames
+            val rx = try {
+                Regex(translated, opts)
+            } catch (e: java.util.regex.PatternSyntaxException) {
+                throw PyInterpreterException("ValueError: invalid regex pattern: ${e.description}", 0, "ValueError")
+            }
+            fun jvmMatch(m: MatchResult): PyRegexMatch {
+                val groups = List(m.groups.size) { idx -> m.groups[idx]?.value }
+                return PyRegexMatch(m.range.first, m.range.last + 1, groups)
+            }
+            return object : CompiledPyRegex {
+                override val groupNames: List<String?> = groupNames
+                override fun findFirst(text: String, budget: RegexOpBudget): PyRegexMatch? {
+                    val m = rx.find(wrapInput(text, budget))
+                    checkDeadlineAfter(budget)
+                    return m?.let(::jvmMatch)
+                }
+                override fun matchAtStart(text: String, budget: RegexOpBudget): PyRegexMatch? {
+                    val m = rx.matchAt(wrapInput(text, budget), 0)
+                    checkDeadlineAfter(budget)
+                    return m?.let(::jvmMatch)
+                }
+                override fun matchEntire(text: String, budget: RegexOpBudget): PyRegexMatch? {
+                    val m = rx.matchEntire(wrapInput(text, budget))
+                    checkDeadlineAfter(budget)
+                    return m?.let(::jvmMatch)
+                }
+                override fun findAll(text: String, budget: RegexOpBudget, maxMatches: Int): List<PyRegexMatch> {
+                    val out = mutableListOf<PyRegexMatch>()
+                    for (m in rx.findAll(wrapInput(text, budget))) {
+                        budget.check()
+                        if (out.size >= maxMatches) {
+                            throw PyInterpreterException(
+                                "MemoryError: regex match count exceeded limit ($maxMatches)",
+                                0,
+                                "MemoryError"
+                            )
+                        }
+                        out.add(jvmMatch(m))
+                    }
+                    checkDeadlineAfter(budget)
+                    return out
+                }
+            }
         }
-        suspend fun regexSub(regex: Regex, groupNames: List<String?>, repl: Any?, text: String, count: Int): String {
+
+        fun formatFindAllItem(m: PyRegexMatch): Any {
+            return if (m.groups.size > 1) {
+                if (m.groups.size == 2) m.groups[1] ?: ""
+                else PyTuple(m.groups.drop(1).map { it ?: "" })
+            } else {
+                m.value
+            }
+        }
+
+        fun regexSplitGuarded(regex: CompiledPyRegex, text: String): MutableList<String> {
+            val matches = regex.findAll(text, newBudget(), maxMatches)
+            if (matches.isEmpty()) return mutableListOf(text)
+            val out = mutableListOf<String>()
+            var last = 0
+            for (m in matches) {
+                out.add(text.substring(last, m.start))
+                last = m.endExclusive
+            }
+            out.add(text.substring(last))
+            return out
+        }
+
+        fun appendGuarded(sb: StringBuilder, text: CharSequence, start: Int = 0, end: Int = text.length) {
+            val addLen = end - start
+            if (addLen < 0 || sb.length.toLong() + addLen.toLong() > maxSubResultLen.toLong()) {
+                throw PyInterpreterException(
+                    "MemoryError: regex substitution result exceeds maximum length ($maxSubResultLen)",
+                    0,
+                    "MemoryError"
+                )
+            }
+            sb.append(text, start, end)
+        }
+
+        suspend fun regexSubCount(regex: CompiledPyRegex, repl: Any?, text: String, count: Int): Pair<String, Long> {
             val isCallable = repl is PyFunction || repl is PyBuiltin || repl is PyBoundMethod || repl is PyBoundBuiltin || repl is PyClass
-            if (!isCallable && count <= 0) return regex.replace(text, repl?.toString() ?: "")
+            val matches = regex.findAll(text, newBudget(), maxMatches)
             val sb = StringBuilder()
+            val literalRepl = if (isCallable) "" else (repl?.toString() ?: "")
             var last = 0
             var done = 0
-            for (m in regex.findAll(text)) {
+            for (m in matches) {
                 if (count > 0 && done >= count) break
-                sb.append(text, last, m.range.first)
+                appendGuarded(sb, text, last, m.start)
                 if (isCallable) {
-                    val matchObj = toMatchObj(m, groupNames)
-                    sb.append(interp.callCallable(repl, listOf(matchObj), emptyMap(), 0)?.toString() ?: "")
+                    val matchObj = toMatchObj(m, regex.groupNames)
+                    val piece = interp.callCallable(repl, listOf(matchObj), emptyMap(), 0)?.toString() ?: ""
+                    appendGuarded(sb, piece)
                 } else {
-                    sb.append(repl?.toString() ?: "")
+                    appendGuarded(sb, literalRepl)
                 }
-                last = m.range.last + 1
+                last = m.endExclusive
                 done++
             }
-            sb.append(text, last, text.length)
-            return sb.toString()
-        }
-        suspend fun regexSubCount(regex: Regex, groupNames: List<String?>, repl: Any?, text: String, count: Int): Pair<String, Long> {
-            val isCallable = repl is PyFunction || repl is PyBuiltin || repl is PyBoundMethod || repl is PyBoundBuiltin || repl is PyClass
-            val sb = StringBuilder()
-            var last = 0
-            var done = 0
-            for (m in regex.findAll(text)) {
-                if (count > 0 && done >= count) break
-                sb.append(text, last, m.range.first)
-                if (isCallable) {
-                    val matchObj = toMatchObj(m, groupNames)
-                    sb.append(interp.callCallable(repl, listOf(matchObj), emptyMap(), 0)?.toString() ?: "")
-                } else {
-                    sb.append(repl?.toString() ?: "")
-                }
-                last = m.range.last + 1
-                done++
-            }
-            sb.append(text, last, text.length)
+            appendGuarded(sb, text, last, text.length)
             return sb.toString() to done.toLong()
         }
+
         fun makePattern(pat: String, flags: Long): PyInstance {
-            val (regex, groupNames) = buildRegex(pat, flags)
+            val rx = buildRegex(pat, flags)
             return PyInstance(patternCls, linkedMapOf(
                 "pattern" to pat,
                 "flags" to flags,
-                "search" to PyBuiltin("search") { args, _ -> toMatchObj(regex.find(args[0].toString()), groupNames) },
-                "match" to PyBuiltin("match") { args, _ -> toMatchObj(regex.matchAt(args[0].toString(), 0), groupNames) },
-                "fullmatch" to PyBuiltin("fullmatch") { args, _ -> toMatchObj(regex.matchEntire(args[0].toString()), groupNames) },
+                "search" to PyBuiltin("search") { args, _ ->
+                    toMatchObj(rx.findFirst(args[0].toString(), newBudget()), rx.groupNames)
+                },
+                "match" to PyBuiltin("match") { args, _ ->
+                    toMatchObj(rx.matchAtStart(args[0].toString(), newBudget()), rx.groupNames)
+                },
+                "fullmatch" to PyBuiltin("fullmatch") { args, _ ->
+                    toMatchObj(rx.matchEntire(args[0].toString(), newBudget()), rx.groupNames)
+                },
                 "findall" to PyBuiltin("findall") { args, _ ->
-                    regex.findAll(args[0].toString()).map { m ->
-                        if (m.groupValues.size > 1) {
-                            if (m.groupValues.size == 2) m.groupValues[1] else PyTuple(m.groupValues.drop(1))
-                        } else m.value
-                    }.toMutableList()
+                    rx.findAll(args[0].toString(), newBudget(), maxMatches).map(::formatFindAllItem).toMutableList()
                 },
                 "finditer" to PyBuiltin("finditer") { args, _ ->
-                    PyGenerator(regex.findAll(args[0].toString()).map { m -> toMatchObj(m, groupNames) }.toList())
+                    PyGenerator(rx.findAll(args[0].toString(), newBudget(), maxMatches).map { m -> toMatchObj(m, rx.groupNames) })
                 },
                 "sub" to PyBuiltin("sub") { args, kwargs ->
                     val repl = args[0]
                     val text = args[1].toString()
                     val count = (kwargs["count"] ?: args.getOrNull(2))?.let { toLong(it).toInt() } ?: 0
-                    regexSub(regex, groupNames, repl, text, count)
+                    regexSubCount(rx, repl, text, count).first
                 },
                 "subn" to PyBuiltin("subn") { args, kwargs ->
                     val repl = args[0]
                     val text = args[1].toString()
                     val count = (kwargs["count"] ?: args.getOrNull(2))?.let { toLong(it).toInt() } ?: 0
-                    val (res, n) = regexSubCount(regex, groupNames, repl, text, count)
+                    val (res, n) = regexSubCount(rx, repl, text, count)
                     PyTuple(listOf(res, n))
                 },
-                "split" to PyBuiltin("split") { args, _ -> regex.split(args[0].toString()).toMutableList() }
+                "split" to PyBuiltin("split") { args, _ -> regexSplitGuarded(rx, args[0].toString()) }
             ))
         }
         return PyModule("re", linkedMapOf(
@@ -2357,39 +2572,36 @@ object PythonStdlib {
                 val pat = args[0].toString()
                 val text = args[1].toString()
                 val flags = (kwargs["flags"] ?: args.getOrNull(2))?.let { toLong(it) } ?: 0L
-                val (rx, gn) = buildRegex(pat, flags)
-                toMatchObj(rx.find(text), gn)
+                val rx = buildRegex(pat, flags)
+                toMatchObj(rx.findFirst(text, newBudget()), rx.groupNames)
             },
             "match" to PyBuiltin("match") { args, kwargs ->
                 val pat = args[0].toString()
                 val text = args[1].toString()
                 val flags = (kwargs["flags"] ?: args.getOrNull(2))?.let { toLong(it) } ?: 0L
-                val (rx, gn) = buildRegex(pat, flags)
-                toMatchObj(rx.matchAt(text, 0), gn)
+                val rx = buildRegex(pat, flags)
+                toMatchObj(rx.matchAtStart(text, newBudget()), rx.groupNames)
             },
             "fullmatch" to PyBuiltin("fullmatch") { args, kwargs ->
                 val pat = args[0].toString()
                 val text = args[1].toString()
                 val flags = (kwargs["flags"] ?: args.getOrNull(2))?.let { toLong(it) } ?: 0L
-                val (rx, gn) = buildRegex(pat, flags)
-                toMatchObj(rx.matchEntire(text), gn)
+                val rx = buildRegex(pat, flags)
+                toMatchObj(rx.matchEntire(text, newBudget()), rx.groupNames)
             },
             "findall" to PyBuiltin("findall") { args, kwargs ->
                 val pat = args[0].toString()
                 val text = args[1].toString()
                 val flags = (kwargs["flags"] ?: args.getOrNull(2))?.let { toLong(it) } ?: 0L
-                buildRegex(pat, flags).first.findAll(text).map { m ->
-                    if (m.groupValues.size > 1) {
-                        if (m.groupValues.size == 2) m.groupValues[1] else PyTuple(m.groupValues.drop(1))
-                    } else m.value
-                }.toMutableList()
+                val rx = buildRegex(pat, flags)
+                rx.findAll(text, newBudget(), maxMatches).map(::formatFindAllItem).toMutableList()
             },
             "finditer" to PyBuiltin("finditer") { args, kwargs ->
                 val pat = args[0].toString()
                 val text = args[1].toString()
                 val flags = (kwargs["flags"] ?: args.getOrNull(2))?.let { toLong(it) } ?: 0L
-                val (rx, gn) = buildRegex(pat, flags)
-                PyGenerator(rx.findAll(text).map { m -> toMatchObj(m, gn) }.toList())
+                val rx = buildRegex(pat, flags)
+                PyGenerator(rx.findAll(text, newBudget(), maxMatches).map { m -> toMatchObj(m, rx.groupNames) })
             },
             "sub" to PyBuiltin("sub") { args, kwargs ->
                 val pat = args[0].toString()
@@ -2397,8 +2609,8 @@ object PythonStdlib {
                 val text = args[2].toString()
                 val count = (kwargs["count"] ?: args.getOrNull(3))?.let { toLong(it).toInt() } ?: 0
                 val flags = (kwargs["flags"] ?: args.getOrNull(4))?.let { toLong(it) } ?: 0L
-                val (rx, gn) = buildRegex(pat, flags)
-                regexSub(rx, gn, repl, text, count)
+                val rx = buildRegex(pat, flags)
+                regexSubCount(rx, repl, text, count).first
             },
             "subn" to PyBuiltin("subn") { args, kwargs ->
                 val pat = args[0].toString()
@@ -2406,15 +2618,15 @@ object PythonStdlib {
                 val text = args[2].toString()
                 val count = (kwargs["count"] ?: args.getOrNull(3))?.let { toLong(it).toInt() } ?: 0
                 val flags = (kwargs["flags"] ?: args.getOrNull(4))?.let { toLong(it) } ?: 0L
-                val (rx, gn) = buildRegex(pat, flags)
-                val (res, n) = regexSubCount(rx, gn, repl, text, count)
+                val rx = buildRegex(pat, flags)
+                val (res, n) = regexSubCount(rx, repl, text, count)
                 PyTuple(listOf(res, n))
             },
             "split" to PyBuiltin("split") { args, kwargs ->
                 val pat = args[0].toString()
                 val text = args[1].toString()
                 val flags = (kwargs["flags"] ?: args.getOrNull(2))?.let { toLong(it) } ?: 0L
-                buildRegex(pat, flags).first.split(text).toMutableList()
+                regexSplitGuarded(buildRegex(pat, flags), text)
             },
             "escape" to PyBuiltin("escape") { args, _ ->
                 val pattern = args.firstOrNull()?.toString() ?: ""

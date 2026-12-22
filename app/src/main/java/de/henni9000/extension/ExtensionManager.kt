@@ -384,8 +384,17 @@ class ExtensionManager(private val context: Context) {
             val manifestFile = File(folder, "manifest.json")
             val hookFile = File(folder, "hooks.py")
             if (manifestFile.isFile && hookFile.isFile) {
-                val id = runCatching { JSONObject(manifestFile.readText()).optString("id", folder.name).trim() }.getOrDefault("")
+                val manifestJson = runCatching { JSONObject(manifestFile.readText()) }.getOrNull() ?: return@forEach
+                val id = manifestJson.optString("id", folder.name).trim()
                 if (isSafeExtensionId(id) && id == folder.name && id in enabledExtensionIds) {
+                    val permissions = parseStringList(manifestJson.optJSONArray("permissions"))
+                        .map { it.trim().lowercase() }
+                        .filter { it in SUPPORTED_PERMISSIONS }
+                        .toSet()
+                    val canReadEditor = "editor.read" in permissions || "editor.write" in permissions
+                    val canWriteEditor = "editor.write" in permissions
+                    if (!canReadEditor) return@forEach
+
                     val transformed = try {
                         kotlinx.coroutines.withTimeout(timeoutMs) {
                             val interp = de.henni9000.runtime.PythonInterpreter(
@@ -394,7 +403,8 @@ class ExtensionManager(private val context: Context) {
                                 onPrint = { _, _ -> },
                                 appContext = null,
                                 sandboxedExtensionMode = true,
-                                maxExecutionTimeMs = timeoutMs
+                                maxExecutionTimeMs = timeoutMs,
+                                grantedPermissions = permissions
                             )
                             interp.executeScript("hooks.py", hookFile.readText())
                             interp.invokePreSaveHook(filePath, current)
@@ -406,7 +416,7 @@ class ExtensionManager(private val context: Context) {
                     } catch (_: Exception) {
                         null
                     }
-                    if (transformed != null) {
+                    if (transformed != null && canWriteEditor) {
                         current = transformed
                     }
                 }
@@ -477,6 +487,12 @@ class ExtensionManager(private val context: Context) {
             "pytest-runner",
             "doc-hover",
             "manifest-watch"
+        )
+        val SUPPORTED_PERMISSIONS = setOf(
+            "editor.read",
+            "editor.write",
+            "workspace.read",
+            "workspace.write"
         )
     }
 }

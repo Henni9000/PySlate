@@ -79,7 +79,7 @@ Every extension **must** include a valid `manifest.json` file at its root.
 | `author` | `string` | Yes | Your name or GitHub username. |
 | `source` | `string` | No | Use `"COMMUNITY_GITHUB"` for registry PRs (`"LOCAL"` is assigned automatically for local ZIP imports). |
 | `capabilities` | `string[]` | No | List of capabilities (defaults to `["SNIPPETS"]` if omitted). See below. |
-| `permissions` | `string[]` | No | Declared intent scopes such as `"editor.read"` and `"editor.write"`. |
+| `permissions` | `string[]` | Required for hooks | Enforced least-privilege scopes (deny-by-default if omitted): `"editor.read"`, `"editor.write"`, `"workspace.read"`, `"workspace.write"`. |
 | `repoUrl` | `string` | Recommended | Direct link to your extension folder or upstream repository. |
 
 ---
@@ -213,6 +213,6 @@ Before submitting a Pull Request, test your package directly on your device:
 
 To protect PySlate users, every community PR is checked against these rules:
 - **No obfuscated code:** `hooks.py` must be clean, readable Python source — no `base64`/`exec` payloads or hidden network calls.
-- **Minimal permissions:** Only declare `"editor.write"` in `permissions` if your hook actually transforms file contents.
+- **Minimal permissions (enforced):** Extensions are deny-by-default. Declare only what your hook actually requires (`"editor.read"` to run/inspect on save, `"editor.write"` to modify saved content, `"workspace.read"`/`"workspace.write"` for non-sensitive files inside the active project).
 - **Valid JSON & matching IDs:** The `id` in `manifest.json`, `registry.json`, and the folder name must match exactly.
 - **License compatibility:** All community contributions are shared under terms compatible with PySlate's [MIT License](../LICENSE).

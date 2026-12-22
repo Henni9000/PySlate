@@ -23,7 +23,8 @@ class PythonInterpreter(
     val appContext: android.content.Context? = null,
     val sandboxedExtensionMode: Boolean = false,
     val maxExecutionTimeMs: Long? = null,
-    private val onInputRequest: (suspend (String) -> String?)? = null
+    private val onInputRequest: (suspend (String) -> String?)? = null,
+    val grantedPermissions: Set<String> = emptySet()
 ) {
     private val executionDeadlineNanos: Long = maxExecutionTimeMs?.let {
         System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(it.coerceAtLeast(1L))
@@ -76,6 +77,9 @@ class PythonInterpreter(
         val remainingNanos = executionDeadlineNanos - System.nanoTime()
         return java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(remainingNanos).coerceAtLeast(0L)
     }
+
+    internal fun hasExtensionPermission(permission: String): Boolean =
+        !sandboxedExtensionMode || permission.lowercase() in grantedPermissions
 
     internal fun checkExecutionLimits(line: Int) {
         if (controller.stopRequested) throw InterruptedException("Execution stopped")

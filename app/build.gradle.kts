@@ -191,6 +191,7 @@ dependencies {
   implementation(libs.sora.editor)
   implementation(libs.eclipse.jgit)
   implementation(libs.slf4j.simple)
+  implementation(libs.re2j)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

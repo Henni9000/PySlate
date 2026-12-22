@@ -1401,7 +1401,8 @@ class ExampleRobolectricTest {
                       "name": "Banner Hook",
                       "version": "1.0.0",
                       "description": "Adds header comment on save",
-                      "capabilities": ["PYTHON_HOOK", "SNIPPETS"]
+                      "capabilities": ["PYTHON_HOOK", "SNIPPETS"],
+                      "permissions": ["editor.read", "editor.write"]
                     }
                     """.trimIndent().toByteArray()
                 )
@@ -1459,7 +1460,8 @@ class ExampleRobolectricTest {
                       "name": "Sandbox Probe",
                       "version": "1.0.0",
                       "description": "Verifies hook confinement",
-                      "capabilities": ["PYTHON_HOOK"]
+                      "capabilities": ["PYTHON_HOOK"],
+                      "permissions": ["editor.read", "editor.write", "workspace.read"]
                     }
                     """.trimIndent().toByteArray()
                 )
@@ -1602,7 +1604,8 @@ class ExampleRobolectricTest {
                           "name": "$extId",
                           "version": "1.0.0",
                           "description": "Timeout and confinement probe",
-                          "capabilities": ["PYTHON_HOOK"]
+                          "capabilities": ["PYTHON_HOOK"],
+                          "permissions": ["editor.read", "editor.write", "workspace.read"]
                         }
                         """.trimIndent().toByteArray()
                     )
