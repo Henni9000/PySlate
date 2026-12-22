@@ -93,10 +93,13 @@ interface ApkPackageInstaller {
  */
 object AppUpdateDownloader : ApkPackageInstaller {
 
+    const val MAX_APK_DOWNLOAD_BYTES = 250L * 1024L * 1024L
+    private const val MAX_REDIRECTS = 5
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
@@ -105,9 +108,46 @@ object AppUpdateDownloader : ApkPackageInstaller {
     fun updateCacheDir(context: Context): File =
         File(context.cacheDir, "updates").apply { mkdirs() }
 
+    fun sanitizedPublicApkFileName(versionTag: String): String = sanitizedApkFileName(versionTag)
+
     private fun sanitizedApkFileName(versionTag: String): String {
-        val cleanTag = versionTag.removePrefix("v").replace(Regex("""[^0-9A-Za-z._-]"""), "_")
+        val cleanTag = versionTag
+            .removePrefix("v")
+            .replace(Regex("""[^0-9A-Za-z._-]"""), "_")
+            .replace(Regex("""\.{2,}"""), "_")
+            .trim('_', '.')
+            .ifBlank { "update" }
         return "PySlate-v$cleanTag.apk"
+    }
+
+    internal fun executeHttpsDownloadWithRedirects(initialUrl: String, versionTag: String): okhttp3.Response {
+        var currentUrl = GitHubUpdateChecker.sanitizeHttpsUrl(initialUrl)
+            ?: throw IllegalArgumentException("Only HTTPS APK URLs are allowed")
+        repeat(MAX_REDIRECTS + 1) { hop ->
+            val request = Request.Builder()
+                .url(currentUrl)
+                .header("Accept", "application/vnd.android.package-archive, application/octet-stream")
+                .header("User-Agent", "PySlate-Updater/${versionTag}")
+                .build()
+            val response = httpClient.newCall(request).execute()
+            val code = response.code
+            if (code in 301..308 && code != 304 && code != 305) {
+                val location = response.header("Location")
+                response.close()
+                if (location.isNullOrBlank()) {
+                    throw IllegalStateException("Redirect missing Location header")
+                }
+                if (hop >= MAX_REDIRECTS) {
+                    throw IllegalStateException("Too many redirects while downloading APK")
+                }
+                val resolved = runCatching { java.net.URI(currentUrl).resolve(location).toString() }.getOrNull()
+                currentUrl = resolved?.let { GitHubUpdateChecker.sanitizeHttpsUrl(it) }
+                    ?: throw SecurityException("Redirect to non-HTTPS or invalid URL blocked")
+            } else {
+                return response
+            }
+        }
+        throw IllegalStateException("Too many redirects while downloading APK")
     }
 
     override suspend fun downloadApkToCache(
@@ -133,18 +173,15 @@ object AppUpdateDownloader : ApkPackageInstaller {
             }
             if (tempFile.exists()) tempFile.delete()
 
-            val request = Request.Builder()
-                .url(safeUrl)
-                .header("Accept", "application/vnd.android.package-archive, application/octet-stream")
-                .header("User-Agent", "PySlate-Updater/${versionTag}")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
+            executeHttpsDownloadWithRedirects(safeUrl, versionTag).use { response ->
                 if (!response.isSuccessful) {
                     throw IllegalStateException("Download failed with HTTP ${response.code}")
                 }
                 val body = response.body ?: throw IllegalStateException("Empty download response")
                 val totalBytes = body.contentLength()
+                if (totalBytes > MAX_APK_DOWNLOAD_BYTES) {
+                    throw IllegalStateException("APK exceeds maximum allowed size (${MAX_APK_DOWNLOAD_BYTES / (1024 * 1024)} MB)")
+                }
                 var totalRead = 0L
                 var lastEmitTime = 0L
 
@@ -155,8 +192,11 @@ object AppUpdateDownloader : ApkPackageInstaller {
                             currentCoroutineContext().ensureActive()
                             val read = input.read(buffer)
                             if (read == -1) break
-                            output.write(buffer, 0, read)
                             totalRead += read
+                            if (totalRead > MAX_APK_DOWNLOAD_BYTES) {
+                                throw IllegalStateException("APK download exceeded maximum allowed size (${MAX_APK_DOWNLOAD_BYTES / (1024 * 1024)} MB)")
+                            }
+                            output.write(buffer, 0, read)
                             val now = System.currentTimeMillis()
                             if (now - lastEmitTime >= 45L || (totalBytes > 0L && totalRead >= totalBytes)) {
                                 lastEmitTime = now
@@ -175,8 +215,9 @@ object AppUpdateDownloader : ApkPackageInstaller {
                 tempFile.delete()
             }
             targetFile
-        }.onFailure {
+        }.onFailure { err ->
             tempFile.delete()
+            if (err is kotlinx.coroutines.CancellationException) throw err
         }
     }
 
@@ -193,6 +234,14 @@ object AppUpdateDownloader : ApkPackageInstaller {
                     header[3] == 0x04.toByte()
             }
         }.getOrDefault(false)
+    }
+
+    fun matchesInstalledPackageIfParseable(context: Context, file: File): Boolean {
+        val archiveInfo = runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+        }.getOrNull() ?: return true
+        return archiveInfo.packageName == context.packageName
     }
 
     override fun canRequestPackageInstalls(context: Context): Boolean {
@@ -230,7 +279,6 @@ object AppUpdateDownloader : ApkPackageInstaller {
                 setDataAndType(contentUri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
             }
         }.getOrNull()
     }
@@ -286,6 +334,11 @@ object AppUpdateDownloader : ApkPackageInstaller {
                     throw IllegalStateException("Public Downloads directory is not directly writable on this Android version.")
                 }
                 val destFile = File(downloadsDir, fileName)
+                val downloadsCanon = downloadsDir.canonicalFile
+                val destCanon = destFile.canonicalFile
+                if (destCanon.parentFile != downloadsCanon) {
+                    throw SecurityException("APK destination path escaped Downloads directory")
+                }
                 sourceApkFile.inputStream().use { input ->
                     FileOutputStream(destFile).use { out ->
                         input.copyTo(out)
@@ -294,6 +347,8 @@ object AppUpdateDownloader : ApkPackageInstaller {
                 }
                 "Downloads/$fileName"
             }
+        }.onFailure { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
         }
     }
 

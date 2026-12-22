@@ -77,6 +77,7 @@ object PythonTkinterModule {
         }
 
         val rootNode = WidgetNode("Tk", bg = Color.rgb(240, 240, 240), width = 480, height = 360)
+        val nodeByInstance = java.util.IdentityHashMap<PyInstance, WidgetNode>()
         var winTitle = "tk"
         var running = false
 
@@ -86,14 +87,14 @@ object PythonTkinterModule {
             rootNode.height = match.groupValues[2].toIntOrNull()?.coerceIn(100, 2048) ?: rootNode.height
         }
 
-        fun renderWidgetTree(): PySurfaceData {
+        suspend fun renderWidgetTree(): PySurfaceData {
             val surf = PySurfaceData(rootNode.width, rootNode.height, rootNode.bg ?: Color.rgb(240, 240, 240))
-            fun layoutAndDraw(node: WidgetNode, x: Float, y: Float, availW: Float, availH: Float) {
+            suspend fun layoutAndDraw(node: WidgetNode, x: Float, y: Float, availW: Float, availH: Float) {
                 var curY = y + 8f
                 for (child in node.children) {
                     val labelTxt = child.textVar?.let { tv ->
-                        (tv.fields["get"] as? PyBuiltin)?.let { kotlinx.coroutines.runBlocking { it.invoke(emptyList(), emptyMap()) } }?.toString()
-                    } ?: child.text
+                        (tv.fields["get"] as? PyBuiltin)?.invoke(emptyList(), emptyMap())
+                    }?.toString() ?: child.text
                     when (child.kind) {
                         "Canvas" -> {
                             val cw = if (child.width > 0) child.width.toFloat() else (availW - 16f).coerceAtLeast(100f)
@@ -229,7 +230,15 @@ object PythonTkinterModule {
                                     val pos = ev.fields["pos"] as? List<*> ?: continue
                                     val mx = PythonStdlib.toDouble(pos.getOrNull(0)).toFloat()
                                     val my = PythonStdlib.toDouble(pos.getOrNull(1)).toFloat()
-                                    for (child in rootNode.children.asReversed()) {
+                                    val targets = mutableListOf<WidgetNode>()
+                                    fun collectHitTargets(n: WidgetNode) {
+                                        for (c in n.children.asReversed()) {
+                                            collectHitTargets(c)
+                                            targets.add(c)
+                                        }
+                                    }
+                                    collectHitTargets(rootNode)
+                                    for (child in targets) {
                                         val b = child.lastBounds
                                         if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) {
                                             if (child.kind == "Button" && child.command != null) {
@@ -293,13 +302,16 @@ object PythonTkinterModule {
                 }
                 fields["delete"] = PyBuiltin("delete") { _, _ -> node.canvasOps.clear(); null }
             }
-            return PyInstance(widgetCls, fields)
+            val inst = PyInstance(widgetCls, fields)
+            nodeByInstance[inst] = node
+            return inst
         }
 
         fun createChild(kind: String, args: List<Any?>, kwargs: Map<String, Any?>): PyInstance {
-            val child = WidgetNode(kind, parent = rootNode)
+            val parentNode = (args.firstOrNull() as? PyInstance)?.let { nodeByInstance[it] } ?: rootNode
+            val child = WidgetNode(kind, parent = parentNode)
             applyWidgetConfig(child, kwargs)
-            rootNode.children.add(child)
+            parentNode.children.add(child)
             return makeWidgetInstance(child)
         }
 

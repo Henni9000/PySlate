@@ -39,7 +39,42 @@ object PythonStdlib {
         OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
+            .followSslRedirects(false)
             .build()
+    }
+
+    private const val MAX_HTTP_RESPONSE_BYTES = 10L * 1024L * 1024L
+    private const val MAX_INT_POW_RESULT_BITS = 100_000L
+
+    private fun validateHttpUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (!lower.startsWith("https://") && !lower.startsWith("http://")) {
+            throw PyInterpreterException("ValueError: unsupported URL scheme (only http/https allowed)", 0, "ValueError")
+        }
+        return trimmed
+    }
+
+    private fun readBoundedBody(resp: okhttp3.Response): String {
+        val body = resp.body ?: return ""
+        val contentLen = body.contentLength()
+        if (contentLen > MAX_HTTP_RESPONSE_BYTES) {
+            throw PyInterpreterException("MemoryError: HTTP response exceeds 10 MB safety limit", 0, "MemoryError")
+        }
+        val stream = body.byteStream()
+        val baos = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val read = stream.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > MAX_HTTP_RESPONSE_BYTES) {
+                throw PyInterpreterException("MemoryError: HTTP response exceeds 10 MB safety limit", 0, "MemoryError")
+            }
+            baos.write(buf, 0, read)
+        }
+        return baos.toString(Charsets.UTF_8.name())
     }
 
     fun registerBuiltins(interp: PythonInterpreter, scope: PyScope) {
@@ -1102,7 +1137,7 @@ object PythonStdlib {
                 "Iterator" -> return obj is PyGenerator ||
                     (obj is PyInstance && (obj.fields.containsKey("__next__") || obj.pyClass.members.containsKey("__next__")))
                 "Sequence" -> return obj is String || obj is List<*> || obj is PyTuple || obj is PyRange || obj is PyBytes || obj is PyByteArray
-                "MutableSequence" -> return (obj is MutableList<*> && obj !is PyTuple) || obj is PyByteArray
+                "MutableSequence" -> return obj is MutableList<*> || obj is PyByteArray
                 "Mapping" -> return obj is Map<*, *>
                 "MutableMapping" -> return obj is MutableMap<*, *>
                 "Set" -> return obj is PySet || obj is PyFrozenSet
@@ -1744,9 +1779,9 @@ object PythonStdlib {
                 }
                 val requestMod = PyModule("urllib.request", linkedMapOf(
                     "urlopen" to PyBuiltin("urlopen") { args, _ ->
-                        val url = args.firstOrNull()?.toString() ?: ""
+                        val url = validateHttpUrl(args.firstOrNull()?.toString() ?: "")
                         val req = Request.Builder().url(url).build()
-                        val body = httpClient.newCall(req).execute().use { it.body?.string() ?: "" }
+                        val body = httpClient.newCall(req).execute().use { readBoundedBody(it) }
                         val cls = PyClass("HTTPResponse", emptyList(), linkedMapOf())
                         PyInstance(cls, linkedMapOf(
                             "read" to PyBuiltin("read") { _, _ -> body }
@@ -1868,8 +1903,9 @@ object PythonStdlib {
     }
 
     private fun performHttp(method: String, args: List<Any?>, kwargs: Map<String, Any?>): PyInstance {
-        val url = (args.firstOrNull() ?: kwargs["url"])?.toString()
+        val rawUrl = (args.firstOrNull() ?: kwargs["url"])?.toString()
             ?: throw PyInterpreterException("TypeError: URL required", 0, "TypeError")
+        val url = validateHttpUrl(rawUrl)
         val builder = Request.Builder().url(url)
         @Suppress("UNCHECKED_CAST")
         (kwargs["headers"] as? Map<Any?, Any?>)?.forEach { (k, v) ->
@@ -1889,7 +1925,7 @@ object PythonStdlib {
             builder.method(method, null)
         }
         return httpClient.newCall(builder.build()).execute().use { resp ->
-            val text = resp.body?.string() ?: ""
+            val text = readBoundedBody(resp)
             val headersMap = linkedMapOf<Any?, Any?>()
             resp.headers.names().forEach { h -> headersMap[h] = resp.headers[h] }
             val cls = PyClass("Response", emptyList(), linkedMapOf())
@@ -2660,6 +2696,33 @@ object PythonStdlib {
         ))
     }
 
+    private const val MAX_STRING_OUTPUT_LEN = 5_000_000
+    private const val MAX_FORMAT_PRECISION = 1_000
+    private const val MAX_JSON_DEPTH = 128
+    private const val MAX_EQUALITY_DEPTH = 128
+
+    private fun requireSafeWidth(w: Long, line: Int = 0): Int {
+        if (w > MAX_STRING_OUTPUT_LEN.toLong()) {
+            throw PyInterpreterException("MemoryError: requested width $w exceeds safety limit", line, "MemoryError")
+        }
+        return w.coerceAtLeast(0L).toInt()
+    }
+
+    fun isSensitiveWorkspaceRelativePath(relPath: String): Boolean {
+        val norm = relPath.replace('\\', '/').trimStart('/')
+        if (norm.isEmpty()) return false
+        val segments = norm.split('/').filter { it.isNotEmpty() }
+        if (segments.any { it.equals(".git", ignoreCase = true) }) return true
+        val fileName = segments.last().lowercase(Locale.ROOT)
+        if (fileName == ".env" || fileName.startsWith(".env.")) return true
+        if (fileName in setOf("google-services.json", "credentials.json", "service-account.json")) return true
+        return fileName.endsWith(".keystore") ||
+            fileName.endsWith(".jks") ||
+            fileName.endsWith(".pem") ||
+            fileName.endsWith(".p12") ||
+            fileName.endsWith(".pfx")
+    }
+
     fun resolveFile(workspaceDir: File?, path: String, sandboxed: Boolean = false): File {
         if (workspaceDir == null) {
             if (sandboxed) {
@@ -2682,6 +2745,14 @@ object PythonStdlib {
             if (!isInside) {
                 throw PyInterpreterException(
                     "PermissionError: path '$path' escapes workspace boundary",
+                    0,
+                    "PermissionError"
+                )
+            }
+            val relPath = if (targetPath == rootPath) "" else targetPath.substring(rootPath.length + 1)
+            if (isSensitiveWorkspaceRelativePath(relPath)) {
+                throw PyInterpreterException(
+                    "PermissionError: access to sensitive path '$relPath' is disabled in sandboxed extension hooks",
                     0,
                     "PermissionError"
                 )
@@ -3268,14 +3339,14 @@ object PythonStdlib {
                 hasCased && ok
             }
             "zfill" -> PyBuiltin("zfill") { args, _ ->
-                val w = toLong(args.firstOrNull()).toInt()
+                val w = requireSafeWidth(toLong(args.firstOrNull()), line)
                 val res = if (latin.length >= w) latin else if (latin.startsWith("+") || latin.startsWith("-")) {
                     latin[0] + latin.substring(1).padStart(w - 1, '0')
                 } else latin.padStart(w, '0')
                 normalizeBytesMethodResult(res.toByteArray(Charsets.ISO_8859_1), asByteArray)
             }
             "center" -> PyBuiltin("center") { args, _ ->
-                val w = toLong(args.firstOrNull()).toInt()
+                val w = requireSafeWidth(toLong(args.firstOrNull()), line)
                 val fillByte = args.getOrNull(1)?.let { extractRawBytes(it, line).firstOrNull()?.toInt()?.and(0xFF)?.toChar() } ?: ' '
                 val res = if (latin.length >= w) latin else {
                     val pad = w - latin.length
@@ -3286,18 +3357,18 @@ object PythonStdlib {
                 normalizeBytesMethodResult(res.toByteArray(Charsets.ISO_8859_1), asByteArray)
             }
             "ljust" -> PyBuiltin("ljust") { args, _ ->
-                val w = toLong(args.firstOrNull()).toInt()
+                val w = requireSafeWidth(toLong(args.firstOrNull()), line)
                 val fillByte = args.getOrNull(1)?.let { extractRawBytes(it, line).firstOrNull()?.toInt()?.and(0xFF)?.toChar() } ?: ' '
                 normalizeBytesMethodResult(latin.padEnd(w, fillByte).toByteArray(Charsets.ISO_8859_1), asByteArray)
             }
             "rjust" -> PyBuiltin("rjust") { args, _ ->
-                val w = toLong(args.firstOrNull()).toInt()
+                val w = requireSafeWidth(toLong(args.firstOrNull()), line)
                 val fillByte = args.getOrNull(1)?.let { extractRawBytes(it, line).firstOrNull()?.toInt()?.and(0xFF)?.toChar() } ?: ' '
                 normalizeBytesMethodResult(latin.padStart(w, fillByte).toByteArray(Charsets.ISO_8859_1), asByteArray)
             }
             "expandtabs" -> PyBuiltin("expandtabs") { args, kwargs ->
-                val tabsize = (kwargs["tabsize"] ?: args.firstOrNull())?.let { toLong(it).toInt() } ?: 8
-                val expanded = expandTabsString(latin, tabsize)
+                val tabsize = requireSafeWidth((kwargs["tabsize"] ?: args.firstOrNull())?.let { toLong(it) } ?: 8L, line)
+                val expanded = expandTabsString(latin, tabsize, line)
                 normalizeBytesMethodResult(expanded.toByteArray(Charsets.ISO_8859_1), asByteArray)
             }
             "partition" -> PyBuiltin("partition") { args, _ ->
@@ -3345,7 +3416,7 @@ object PythonStdlib {
         }
     }
 
-    private fun expandTabsString(s: String, tabsize: Int): String {
+    private fun expandTabsString(s: String, tabsize: Int, line: Int = 0): String {
         val ts = tabsize.coerceAtLeast(0)
         val sb = StringBuilder(s.length)
         var col = 0
@@ -3353,14 +3424,23 @@ object PythonStdlib {
             when (c) {
                 '\t' -> {
                     val spaces = if (ts == 0) 0 else ts - (col % ts)
+                    if (sb.length.toLong() + spaces.toLong() > MAX_STRING_OUTPUT_LEN.toLong()) {
+                        throw PyInterpreterException("MemoryError: expandtabs output exceeds safety limit", line, "MemoryError")
+                    }
                     repeat(spaces) { sb.append(' ') }
                     col += spaces
                 }
                 '\n', '\r' -> {
+                    if (sb.length >= MAX_STRING_OUTPUT_LEN) {
+                        throw PyInterpreterException("MemoryError: expandtabs output exceeds safety limit", line, "MemoryError")
+                    }
                     sb.append(c)
                     col = 0
                 }
                 else -> {
+                    if (sb.length >= MAX_STRING_OUTPUT_LEN) {
+                        throw PyInterpreterException("MemoryError: expandtabs output exceeds safety limit", line, "MemoryError")
+                    }
                     sb.append(c)
                     col++
                 }
@@ -4010,14 +4090,14 @@ object PythonStdlib {
                     }
                 }
                 "zfill" -> PyBuiltin("zfill") { args, _ ->
-                    val w = toLong(args[0]).toInt()
+                    val w = requireSafeWidth(toLong(args[0]), line)
                     if (target.length >= w) target
                     else if (target.startsWith("+") || target.startsWith("-")) {
                         target[0] + target.substring(1).padStart(w - 1, '0')
                     } else target.padStart(w, '0')
                 }
                 "center" -> PyBuiltin("center") { args, _ ->
-                    val w = toLong(args[0]).toInt()
+                    val w = requireSafeWidth(toLong(args[0]), line)
                     val fill = args.getOrNull(1)?.toString()?.firstOrNull() ?: ' '
                     if (target.length >= w) target
                     else {
@@ -4028,18 +4108,18 @@ object PythonStdlib {
                     }
                 }
                 "ljust" -> PyBuiltin("ljust") { args, _ ->
-                    val w = toLong(args[0]).toInt()
+                    val w = requireSafeWidth(toLong(args[0]), line)
                     val fill = args.getOrNull(1)?.toString()?.firstOrNull() ?: ' '
                     target.padEnd(w, fill)
                 }
                 "rjust" -> PyBuiltin("rjust") { args, _ ->
-                    val w = toLong(args[0]).toInt()
+                    val w = requireSafeWidth(toLong(args[0]), line)
                     val fill = args.getOrNull(1)?.toString()?.firstOrNull() ?: ' '
                     target.padStart(w, fill)
                 }
                 "expandtabs" -> PyBuiltin("expandtabs") { args, kwargs ->
-                    val tabsize = (kwargs["tabsize"] ?: args.firstOrNull())?.let { toLong(it).toInt() } ?: 8
-                    expandTabsString(target, tabsize)
+                    val tabsize = requireSafeWidth((kwargs["tabsize"] ?: args.firstOrNull())?.let { toLong(it) } ?: 8L, line)
+                    expandTabsString(target, tabsize, line)
                 }
                 "partition" -> PyBuiltin("partition") { args, _ ->
                     val sep = args[0].toString()
@@ -4279,9 +4359,20 @@ object PythonStdlib {
         val signGroup = m.groupValues[3]
         val altForm = m.groupValues[4].isNotEmpty()
         val zeroPad = m.groupValues[5].isNotEmpty()
-        val width = m.groupValues[6].toIntOrNull()
+        val widthRaw = m.groupValues[6]
+        val width = if (widthRaw.isNotEmpty()) {
+            val parsedLong = widthRaw.toLongOrNull() ?: Long.MAX_VALUE
+            requireSafeWidth(parsedLong)
+        } else null
         val grouping = m.groupValues[7]
-        val prec = m.groupValues[8].toIntOrNull()
+        val precRaw = m.groupValues[8]
+        val prec = if (precRaw.isNotEmpty()) {
+            val parsedLong = precRaw.toLongOrNull() ?: Long.MAX_VALUE
+            if (parsedLong > MAX_FORMAT_PRECISION.toLong()) {
+                throw PyInterpreterException("MemoryError: format precision $parsedLong exceeds safety limit", 0, "MemoryError")
+            }
+            parsedLong.coerceAtLeast(0L).toInt()
+        } else null
         val typeChar = m.groupValues[9]
 
         val isNumericInput = value is Number || value is Boolean
@@ -4747,6 +4838,14 @@ object PythonStdlib {
 
     fun intPowAny(base: java.math.BigInteger, exp: Long): Any {
         if (exp == 0L) return 1L
+        if (exp < 0L) throw PyInterpreterException("ValueError: negative exponent in integer power", 0, "ValueError")
+        if (base == java.math.BigInteger.ZERO) return 0L
+        if (base == java.math.BigInteger.ONE) return 1L
+        if (base == java.math.BigInteger.valueOf(-1L)) return if ((exp and 1L) == 0L) 1L else -1L
+        val bitEstimate = base.abs().bitLength().toLong()
+        if (exp > Int.MAX_VALUE.toLong() || (bitEstimate > 1L && exp > MAX_INT_POW_RESULT_BITS / bitEstimate)) {
+            throw PyInterpreterException("OverflowError: integer exponentiation exceeds safety limit", 0, "OverflowError")
+        }
         return narrowBigInt(base.pow(exp.toInt()))
     }
 
@@ -4919,8 +5018,13 @@ object PythonStdlib {
         itemSep: String = ", ",
         keySep: String = ": ",
         depth: Int = 0,
-        ensureAscii: Boolean = true
+        ensureAscii: Boolean = true,
+        seen: java.util.IdentityHashMap<Any, Boolean> = java.util.IdentityHashMap()
     ): String {
+        if (depth > MAX_JSON_DEPTH) {
+            throw PyInterpreterException("ValueError: Maximum JSON serialization depth exceeded", 0, "ValueError")
+        }
+        val safeIndent = indent?.coerceIn(0, 64)
         return when (value) {
             null -> "null"
             is Boolean -> if (value) "true" else "false"
@@ -4929,34 +5033,48 @@ object PythonStdlib {
             is String -> quoteJsonString(value, ensureAscii)
             is Map<*, *> -> {
                 if (value.isEmpty()) return "{}"
-                val entries = if (sortKeys) value.entries.sortedBy { it.key.toString() } else value.entries.toList()
-                if (indent != null) {
-                    val pad = " ".repeat((depth + 1) * indent)
-                    val closePad = " ".repeat(depth * indent)
-                    val body = entries.joinToString(",\n") { (k, v) ->
-                        "$pad${quoteJsonString(k.toString(), ensureAscii)}$keySep${toJsonText(v, indent, sortKeys, itemSep, keySep, depth + 1, ensureAscii)}"
+                if (seen.put(value, true) != null) {
+                    throw PyInterpreterException("ValueError: Circular reference detected", 0, "ValueError")
+                }
+                try {
+                    val entries = if (sortKeys) value.entries.sortedBy { it.key.toString() } else value.entries.toList()
+                    if (safeIndent != null) {
+                        val pad = " ".repeat((depth + 1) * safeIndent)
+                        val closePad = " ".repeat(depth * safeIndent)
+                        val body = entries.joinToString(",\n") { (k, v) ->
+                            "$pad${quoteJsonString(k.toString(), ensureAscii)}$keySep${toJsonText(v, safeIndent, sortKeys, itemSep, keySep, depth + 1, ensureAscii, seen)}"
+                        }
+                        "{\n$body\n$closePad}"
+                    } else {
+                        entries.joinToString(itemSep, prefix = "{", postfix = "}") { (k, v) ->
+                            "${quoteJsonString(k.toString(), ensureAscii)}$keySep${toJsonText(v, null, sortKeys, itemSep, keySep, depth + 1, ensureAscii, seen)}"
+                        }
                     }
-                    "{\n$body\n$closePad}"
-                } else {
-                    entries.joinToString(itemSep, prefix = "{", postfix = "}") { (k, v) ->
-                        "${quoteJsonString(k.toString(), ensureAscii)}$keySep${toJsonText(v, null, sortKeys, itemSep, keySep, depth + 1, ensureAscii)}"
-                    }
+                } finally {
+                    seen.remove(value)
                 }
             }
             is Iterable<*> -> {
-                val list = value.toList()
-                if (list.isEmpty()) return "[]"
-                if (indent != null) {
-                    val pad = " ".repeat((depth + 1) * indent)
-                    val closePad = " ".repeat(depth * indent)
-                    val body = list.joinToString(",\n") { item ->
-                        "$pad${toJsonText(item, indent, sortKeys, itemSep, keySep, depth + 1, ensureAscii)}"
+                if (seen.put(value, true) != null) {
+                    throw PyInterpreterException("ValueError: Circular reference detected", 0, "ValueError")
+                }
+                try {
+                    val list = value.toList()
+                    if (list.isEmpty()) return "[]"
+                    if (safeIndent != null) {
+                        val pad = " ".repeat((depth + 1) * safeIndent)
+                        val closePad = " ".repeat(depth * safeIndent)
+                        val body = list.joinToString(",\n") { item ->
+                            "$pad${toJsonText(item, safeIndent, sortKeys, itemSep, keySep, depth + 1, ensureAscii, seen)}"
+                        }
+                        "[\n$body\n$closePad]"
+                    } else {
+                        list.joinToString(itemSep, prefix = "[", postfix = "]") { item ->
+                            toJsonText(item, null, sortKeys, itemSep, keySep, depth + 1, ensureAscii, seen)
+                        }
                     }
-                    "[\n$body\n$closePad]"
-                } else {
-                    list.joinToString(itemSep, prefix = "[", postfix = "]") { item ->
-                        toJsonText(item, null, sortKeys, itemSep, keySep, depth + 1, ensureAscii)
-                    }
+                } finally {
+                    seen.remove(value)
                 }
             }
             else -> quoteJsonString(formatPyStr(value), ensureAscii)
@@ -5066,7 +5184,10 @@ object PythonStdlib {
             }
         }
 
-        fun parseValue(): Any? {
+        fun parseValue(depth: Int = 0): Any? {
+            if (depth > MAX_JSON_DEPTH) {
+                fail("Maximum JSON nesting depth exceeded")
+            }
             skipWs()
             if (pos >= len) fail("Expecting value")
             return when (raw[pos]) {
@@ -5086,7 +5207,7 @@ object PythonStdlib {
                     skipWs()
                     if (pos < len && raw[pos] == ']') { pos++; return list }
                     while (true) {
-                        list.add(parseValue())
+                        list.add(parseValue(depth + 1))
                         skipWs()
                         if (pos < len && raw[pos] == ',') { pos++; continue }
                         if (pos < len && raw[pos] == ']') { pos++; break }
@@ -5105,7 +5226,7 @@ object PythonStdlib {
                         skipWs()
                         if (pos >= len || raw[pos] != ':') fail("Expecting ':'")
                         pos++
-                        map[k] = parseValue()
+                        map[k] = parseValue(depth + 1)
                         skipWs()
                         if (pos < len && raw[pos] == ',') { pos++; continue }
                         if (pos < len && raw[pos] == '}') { pos++; break }
@@ -5118,7 +5239,7 @@ object PythonStdlib {
             }
         }
 
-        val result = parseValue()
+        val result = parseValue(0)
         skipWs()
         if (pos != len) fail("Extra data after JSON value")
         return result
@@ -5300,7 +5421,10 @@ object PythonStdlib {
         return items
     }
 
-    fun pyEquals(left: Any?, right: Any?, interp: PythonInterpreter? = null): Boolean {
+    fun pyEquals(left: Any?, right: Any?, interp: PythonInterpreter? = null, depth: Int = 0): Boolean {
+        if (depth > MAX_EQUALITY_DEPTH) {
+            throw PyInterpreterException("RecursionError: maximum recursion depth exceeded in comparison", 0, "RecursionError")
+        }
         if (left === right) return true
         if (left == null || right == null) return left == null && right == null
         if (left is PyInstance && interp != null) {
@@ -5359,7 +5483,7 @@ object PythonStdlib {
         }
         if (left is List<*> && right is List<*> && (left is PyTuple) == (right is PyTuple)) {
             if (left.size != right.size) return false
-            return left.indices.all { pyEquals(left[it], right[it], interp) }
+            return left.indices.all { pyEquals(left[it], right[it], interp, depth + 1) }
         }
         val lSetItems = when (left) {
             is PySet -> left.items
@@ -5372,13 +5496,13 @@ object PythonStdlib {
             else -> null
         }
         if (lSetItems != null && rSetItems != null) {
-            return lSetItems.size == rSetItems.size && lSetItems.all { item -> rSetItems.any { pyEquals(item, it, interp) } }
+            return lSetItems.size == rSetItems.size && lSetItems.all { item -> rSetItems.any { pyEquals(item, it, interp, depth + 1) } }
         }
         if (left is Map<*, *> && right is Map<*, *>) {
             if (left.size != right.size) return false
             return left.entries.all { (k, v) ->
-                val matchEntry = right.entries.firstOrNull { pyEquals(k, it.key, interp) }
-                matchEntry != null && pyEquals(v, matchEntry.value, interp)
+                val matchEntry = right.entries.firstOrNull { pyEquals(k, it.key, interp, depth + 1) }
+                matchEntry != null && pyEquals(v, matchEntry.value, interp, depth + 1)
             }
         }
         if (left is PyNdArray && right is PyNdArray) {
@@ -5606,7 +5730,10 @@ object PythonStdlib {
         return "${mant}e$expSign$expDigits"
     }
 
-    fun formatPyStr(v: Any?): String = when (v) {
+    fun formatPyStr(
+        v: Any?,
+        seen: java.util.IdentityHashMap<Any, Boolean> = java.util.IdentityHashMap()
+    ): String = when (v) {
         null -> "None"
         true -> "True"
         false -> "False"
@@ -5614,16 +5741,36 @@ object PythonStdlib {
         is Float -> formatPyDouble(v.toDouble())
         is PyComplex -> v.toString()
         is PyRange -> v.toString()
-        is PySlice -> "slice(${formatPyRepr(v.start)}, ${formatPyRepr(v.stop)}, ${formatPyRepr(v.step)})"
+        is PySlice -> "slice(${formatPyRepr(v.start, seen)}, ${formatPyRepr(v.stop, seen)}, ${formatPyRepr(v.step, seen)})"
         is PyEllipsis -> "Ellipsis"
         is PyGenerator -> v.toString()
         is PyBytes -> v.toString()
         is PyByteArray -> v.toString()
-        is PyTuple -> if (v.items.size == 1) "(${formatPyRepr(v.items[0])},)" else "(${v.items.joinToString(", ") { formatPyRepr(it) }})"
-        is PySet -> if (v.items.isEmpty()) "set()" else "{${v.items.joinToString(", ") { formatPyRepr(it) }}}"
-        is PyFrozenSet -> if (v.items.isEmpty()) "frozenset()" else "frozenset({${v.items.joinToString(", ") { formatPyRepr(it) }}})"
-        is List<*> -> "[${v.joinToString(", ") { formatPyRepr(it) }}]"
-        is Map<*, *> -> "{${v.entries.joinToString(", ") { "${formatPyRepr(it.key)}: ${formatPyRepr(it.value)}" }}}"
+        is PyTuple -> {
+            if (seen.put(v, true) != null) "(...)" else try {
+                if (v.items.size == 1) "(${formatPyRepr(v.items[0], seen)},)" else "(${v.items.joinToString(", ") { formatPyRepr(it, seen) }})"
+            } finally { seen.remove(v) }
+        }
+        is PySet -> {
+            if (seen.put(v, true) != null) "set(...)" else try {
+                if (v.items.isEmpty()) "set()" else "{${v.items.joinToString(", ") { formatPyRepr(it, seen) }}}"
+            } finally { seen.remove(v) }
+        }
+        is PyFrozenSet -> {
+            if (seen.put(v, true) != null) "frozenset(...)" else try {
+                if (v.items.isEmpty()) "frozenset()" else "frozenset({${v.items.joinToString(", ") { formatPyRepr(it, seen) }}})"
+            } finally { seen.remove(v) }
+        }
+        is List<*> -> {
+            if (seen.put(v, true) != null) "[...]" else try {
+                "[${v.joinToString(", ") { formatPyRepr(it, seen) }}]"
+            } finally { seen.remove(v) }
+        }
+        is Map<*, *> -> {
+            if (seen.put(v, true) != null) "{...}" else try {
+                "{${v.entries.joinToString(", ") { "${formatPyRepr(it.key, seen)}: ${formatPyRepr(it.value, seen)}" }}}"
+            } finally { seen.remove(v) }
+        }
         is PyInstance -> {
             val pathStr = if (v.pyClass.name == "Path") (v.fields["_path_str"] ?: v.fields["_path"])?.toString() else null
             val instStr = v.fields["__str__"]
@@ -5634,8 +5781,8 @@ object PythonStdlib {
                 clsStr is PyBuiltin -> kotlinx.coroutines.runBlocking { clsStr.invoke(if (clsStr.isStatic) emptyList() else listOf(v), emptyMap())?.toString() ?: "" }
                 exArgs != null -> when (exArgs.items.size) {
                     0 -> ""
-                    1 -> formatPyStr(exArgs.items[0])
-                    else -> formatPyStr(exArgs)
+                    1 -> formatPyStr(exArgs.items[0], seen)
+                    else -> formatPyStr(exArgs, seen)
                 }
                 else -> "<${v.pyClass.name} object>"
             }
@@ -5644,9 +5791,12 @@ object PythonStdlib {
         else -> v.toString()
     }
 
-    fun formatPyRepr(v: Any?): String = when (v) {
+    fun formatPyRepr(
+        v: Any?,
+        seen: java.util.IdentityHashMap<Any, Boolean> = java.util.IdentityHashMap()
+    ): String = when (v) {
         is String -> formatPyStringRepr(v)
-        is PyExceptionValue -> "${v.typeName}(${if (v.message.isEmpty()) "" else formatPyRepr(v.message)})"
+        is PyExceptionValue -> "${v.typeName}(${if (v.message.isEmpty()) "" else formatPyRepr(v.message, seen)})"
         is PyInstance -> {
             val instRepr = v.fields["__repr__"]
             val clsRepr = v.pyClass.members["__repr__"]
@@ -5654,11 +5804,11 @@ object PythonStdlib {
             when {
                 instRepr is PyBuiltin -> kotlinx.coroutines.runBlocking { instRepr.invoke(emptyList(), emptyMap())?.toString() ?: "" }
                 clsRepr is PyBuiltin -> kotlinx.coroutines.runBlocking { clsRepr.invoke(if (clsRepr.isStatic) emptyList() else listOf(v), emptyMap())?.toString() ?: "" }
-                exArgs != null -> "${v.pyClass.name}(${exArgs.items.joinToString(", ") { formatPyRepr(it) }})"
-                else -> formatPyStr(v)
+                exArgs != null -> "${v.pyClass.name}(${exArgs.items.joinToString(", ") { formatPyRepr(it, seen) }})"
+                else -> formatPyStr(v, seen)
             }
         }
-        else -> formatPyStr(v)
+        else -> formatPyStr(v, seen)
     }
 
     fun formatPyAscii(v: Any?, alreadyRepr: Boolean = false): String {

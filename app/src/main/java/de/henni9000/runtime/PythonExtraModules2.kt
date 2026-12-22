@@ -113,26 +113,60 @@ object PythonExtraModules2 {
                 "init" to PyBuiltin("init") { _, _ -> null }
             ))
 
-            "fnmatch" -> PyModule("fnmatch", linkedMapOf(
-                "fnmatch" to PyBuiltin("fnmatch") { args, _ ->
-                    val nameStr = args.getOrNull(0)?.toString() ?: ""
-                    val patStr = args.getOrNull(1)?.toString() ?: ""
-                    val regex = patStr.replace(".", "\\.").replace("*", ".*").replace("?", ".")
-                    Regex("^$regex$").matches(nameStr)
-                },
-                "fnmatchcase" to PyBuiltin("fnmatchcase") { args, _ ->
-                    val nameStr = args.getOrNull(0)?.toString() ?: ""
-                    val patStr = args.getOrNull(1)?.toString() ?: ""
-                    val regex = patStr.replace(".", "\\.").replace("*", ".*").replace("?", ".")
-                    Regex("^$regex$").matches(nameStr)
-                },
-                "filter" to PyBuiltin("filter") { args, _ ->
-                    val names = PythonStdlib.toIterable(args.firstOrNull(), 0)
-                    val patStr = args.getOrNull(1)?.toString() ?: ""
-                    val regex = Regex("^" + patStr.replace(".", "\\.").replace("*", ".*").replace("?", ".") + "$")
-                    names.filter { regex.matches(it.toString()) }.toMutableList()
+            "fnmatch" -> {
+                fun globToRegex(pat: String): Regex {
+                    val sb = StringBuilder("^")
+                    var i = 0
+                    val n = pat.length
+                    while (i < n) {
+                        val c = pat[i++]
+                        when (c) {
+                            '*' -> {
+                                while (i < n && pat[i] == '*') i++
+                                sb.append(".*")
+                            }
+                            '?' -> sb.append('.')
+                            '[' -> {
+                                var j = i
+                                if (j < n && pat[j] == '!') j++
+                                if (j < n && pat[j] == ']') j++
+                                while (j < n && pat[j] != ']') j++
+                                if (j >= n) {
+                                    sb.append("\\[")
+                                } else {
+                                    var stuff = pat.substring(i, j).replace("\\", "\\\\")
+                                    if (stuff.startsWith("!")) stuff = "^" + stuff.substring(1)
+                                    else if (stuff.startsWith("^")) stuff = "\\" + stuff
+                                    sb.append('[').append(stuff).append(']')
+                                    i = j + 1
+                                }
+                            }
+                            '\\', '.', '+', '(', ')', '{', '}', '^', '$', '|' -> sb.append('\\').append(c)
+                            else -> sb.append(c)
+                        }
+                    }
+                    sb.append('$')
+                    return Regex(sb.toString(), RegexOption.DOT_MATCHES_ALL)
                 }
-            ))
+                PyModule("fnmatch", linkedMapOf(
+                    "fnmatch" to PyBuiltin("fnmatch") { args, _ ->
+                        val nameStr = args.getOrNull(0)?.toString() ?: ""
+                        val patStr = args.getOrNull(1)?.toString() ?: ""
+                        globToRegex(patStr).matches(nameStr)
+                    },
+                    "fnmatchcase" to PyBuiltin("fnmatchcase") { args, _ ->
+                        val nameStr = args.getOrNull(0)?.toString() ?: ""
+                        val patStr = args.getOrNull(1)?.toString() ?: ""
+                        globToRegex(patStr).matches(nameStr)
+                    },
+                    "filter" to PyBuiltin("filter") { args, _ ->
+                        val names = PythonStdlib.toIterable(args.firstOrNull(), 0)
+                        val patStr = args.getOrNull(1)?.toString() ?: ""
+                        val regex = globToRegex(patStr)
+                        names.filter { regex.matches(it.toString()) }.toMutableList()
+                    }
+                ))
+            }
 
             "zlib" -> PyModule("zlib", linkedMapOf(
                 "compress" to PyBuiltin("compress") { args, _ ->
@@ -151,17 +185,26 @@ object PythonExtraModules2 {
                 },
                 "decompress" to PyBuiltin("decompress") { args, _ ->
                     val input = extractBytes(args.firstOrNull())
+                    val maxOutBytes = 16 * 1024 * 1024
                     val inflater = Inflater()
-                    inflater.setInput(input)
-                    val baos = ByteArrayOutputStream()
-                    val buf = ByteArray(1024)
-                    while (!inflater.finished() && inflater.remaining > 0) {
-                        val count = inflater.inflate(buf)
-                        if (count <= 0 && inflater.needsInput()) break
-                        baos.write(buf, 0, count)
+                    try {
+                        inflater.setInput(input)
+                        val baos = ByteArrayOutputStream()
+                        val buf = ByteArray(4096)
+                        var total = 0
+                        while (!inflater.finished() && inflater.remaining > 0) {
+                            val count = inflater.inflate(buf)
+                            if (count <= 0 && inflater.needsInput()) break
+                            total += count
+                            if (total > maxOutBytes) {
+                                throw PyInterpreterException("MemoryError: zlib.decompress output exceeds 16 MB limit", 0, "MemoryError")
+                            }
+                            baos.write(buf, 0, count)
+                        }
+                        PyBytes(baos.toByteArray())
+                    } finally {
+                        inflater.end()
                     }
-                    inflater.end()
-                    PyBytes(baos.toByteArray())
                 },
                 "crc32" to PyBuiltin("crc32") { args, _ ->
                     val input = extractBytes(args.firstOrNull())
@@ -186,9 +229,22 @@ object PythonExtraModules2 {
                 },
                 "decompress" to PyBuiltin("decompress") { args, _ ->
                     val input = extractBytes(args.firstOrNull())
+                    val maxOutBytes = 16 * 1024 * 1024
                     val bais = ByteArrayInputStream(input)
                     val baos = ByteArrayOutputStream()
-                    GZIPInputStream(bais).use { it.copyTo(baos) }
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    GZIPInputStream(bais).use { gz ->
+                        while (true) {
+                            val read = gz.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxOutBytes) {
+                                throw PyInterpreterException("MemoryError: gzip.decompress output exceeds 16 MB limit", 0, "MemoryError")
+                            }
+                            baos.write(buf, 0, read)
+                        }
+                    }
                     PyBytes(baos.toByteArray())
                 }
             ))
@@ -220,6 +276,9 @@ object PythonExtraModules2 {
                             if (!rf.exists()) {
                                 throw PyInterpreterException("FileNotFoundError: No such file or directory: '$fileArg'", 0, "FileNotFoundError")
                             }
+                            if (rf.length() > 32L * 1024L * 1024L) {
+                                throw PyInterpreterException("MemoryError: zip file exceeds 32 MB limit", 0, "MemoryError")
+                            }
                             rf.readBytes()
                         }
                         modeBase == 'x' -> {
@@ -229,16 +288,42 @@ object PythonExtraModules2 {
                             null
                         }
                         modeBase == 'a' -> {
-                            if (resolvedFile != null && resolvedFile.exists()) resolvedFile.readBytes() else null
+                            if (resolvedFile != null && resolvedFile.exists()) {
+                                if (resolvedFile.length() > 32L * 1024L * 1024L) {
+                                    throw PyInterpreterException("MemoryError: zip file exceeds 32 MB limit", 0, "MemoryError")
+                                }
+                                resolvedFile.readBytes()
+                            } else null
                         }
                         else -> null
                     }
                     if (initialBytes != null && initialBytes.isNotEmpty()) {
+                        val maxZipEntries = 2_000
+                        val maxSingleBytes = 16L * 1024L * 1024L
+                        val maxTotalBytes = 32L * 1024L * 1024L
+                        var entryCount = 0
+                        var totalBytes = 0L
+                        val buf = ByteArray(8192)
                         ZipInputStream(ByteArrayInputStream(initialBytes)).use { zis ->
                             var entry = zis.nextEntry
                             while (entry != null) {
+                                if (++entryCount > maxZipEntries) {
+                                    throw PyInterpreterException("MemoryError: zip archive exceeds $maxZipEntries entries", 0, "MemoryError")
+                                }
                                 if (!entry.isDirectory) {
-                                    entries[entry.name] = zis.readBytes()
+                                    val baos = ByteArrayOutputStream()
+                                    var singleBytes = 0L
+                                    while (true) {
+                                        val read = zis.read(buf)
+                                        if (read <= 0) break
+                                        singleBytes += read
+                                        totalBytes += read
+                                        if (singleBytes > maxSingleBytes || totalBytes > maxTotalBytes) {
+                                            throw PyInterpreterException("MemoryError: zip archive exceeds extracted size limit", 0, "MemoryError")
+                                        }
+                                        baos.write(buf, 0, read)
+                                    }
+                                    entries[entry.name] = baos.toByteArray()
                                 }
                                 entry = zis.nextEntry
                             }
@@ -311,7 +396,17 @@ object PythonExtraModules2 {
                             val srcPath = (wArgs.getOrNull(0) ?: wKwargs["filename"])?.toString()
                                 ?: throw PyInterpreterException("TypeError: write() missing required argument 'filename'", 0, "TypeError")
                             val resolvedSrc = PythonStdlib.resolveFile(workspaceDir, srcPath, interp.sandboxedExtensionMode)
+                            if (!resolvedSrc.exists()) {
+                                throw PyInterpreterException("FileNotFoundError: No such file or directory: '$srcPath'", 0, "FileNotFoundError")
+                            }
+                            if (resolvedSrc.length() > 16L * 1024L * 1024L) {
+                                throw PyInterpreterException("MemoryError: file exceeds 16 MB zip entry limit", 0, "MemoryError")
+                            }
                             val arcname = (wArgs.getOrNull(1) ?: wKwargs["arcname"])?.toString() ?: resolvedSrc.name
+                            val newTotal = entries.values.sumOf { it.size.toLong() } - (entries[arcname]?.size?.toLong() ?: 0L) + resolvedSrc.length()
+                            if (newTotal > 32L * 1024L * 1024L) {
+                                throw PyInterpreterException("MemoryError: zip archive exceeds 32 MB total limit", 0, "MemoryError")
+                            }
                             entries[arcname] = resolvedSrc.readBytes()
                             dirty = true
                             null
@@ -322,10 +417,15 @@ object PythonExtraModules2 {
                             destRoot.mkdirs()
                             val canonicalRoot = destRoot.canonicalPath
                             for ((entryName, entryBytes) in entries) {
-                                val outFile = File(destRoot, entryName).canonicalFile
-                                if (outFile.path == canonicalRoot || outFile.path.startsWith(canonicalRoot + File.separator)) {
-                                    outFile.parentFile?.mkdirs()
-                                    outFile.writeBytes(entryBytes)
+                                val normalized = entryName.replace('\\', '/')
+                                val outFile = File(destRoot, normalized).canonicalFile
+                                if (outFile.path.startsWith(canonicalRoot + File.separator)) {
+                                    if (normalized.endsWith("/")) {
+                                        outFile.mkdirs()
+                                    } else {
+                                        outFile.parentFile?.mkdirs()
+                                        outFile.writeBytes(entryBytes)
+                                    }
                                 }
                             }
                             null
@@ -753,32 +853,55 @@ object PythonExtraModules2 {
                 fun sequenceRatio(a: String, b: String): Double {
                     val total = a.length + b.length
                     if (total == 0) return 1.0
-                    fun matchCount(aLo: Int, aHi: Int, bLo: Int, bHi: Int): Int {
+                    if (a == b) return 1.0
+                    if (a.length > 4_000 || b.length > 4_000 || a.length.toLong() * b.length.toLong() > 250_000L) {
+                        val bCounts = HashMap<Char, Int>()
+                        for (c in b) bCounts[c] = (bCounts[c] ?: 0) + 1
+                        var matches = 0
+                        for (c in a) {
+                            val rem = bCounts[c] ?: 0
+                            if (rem > 0) {
+                                matches++
+                                bCounts[c] = rem - 1
+                            }
+                        }
+                        return 2.0 * matches / total.toDouble()
+                    }
+                    var prevRow = IntArray(b.length + 1)
+                    var curRow = IntArray(b.length + 1)
+                    fun matchCount(aLo: Int, aHi: Int, bLo: Int, bHi: Int, depth: Int): Int {
+                        if (depth > 128 || aLo >= aHi || bLo >= bHi) return 0
+                        val width = bHi - bLo + 1
                         var bestI = aLo
                         var bestJ = bLo
                         var bestSize = 0
-                        var prevRow = IntArray(bHi - bLo + 1)
+                        java.util.Arrays.fill(prevRow, 0, width, 0)
                         for (i in aLo until aHi) {
-                            val curRow = IntArray(bHi - bLo + 1)
+                            curRow[0] = 0
                             for (j in bLo until bHi) {
+                                val col = j - bLo + 1
                                 if (a[i] == b[j]) {
-                                    val k = prevRow[j - bLo] + 1
-                                    curRow[j - bLo + 1] = k
+                                    val k = prevRow[col - 1] + 1
+                                    curRow[col] = k
                                     if (k > bestSize) {
                                         bestSize = k
                                         bestI = i - k + 1
                                         bestJ = j - k + 1
                                     }
+                                } else {
+                                    curRow[col] = 0
                                 }
                             }
+                            val tmp = prevRow
                             prevRow = curRow
+                            curRow = tmp
                         }
                         if (bestSize == 0) return 0
                         return bestSize +
-                            matchCount(aLo, bestI, bLo, bestJ) +
-                            matchCount(bestI + bestSize, aHi, bestJ + bestSize, bHi)
+                            matchCount(aLo, bestI, bLo, bestJ, depth + 1) +
+                            matchCount(bestI + bestSize, aHi, bestJ + bestSize, bHi, depth + 1)
                     }
-                    val m = matchCount(0, a.length, 0, b.length)
+                    val m = matchCount(0, a.length, 0, b.length, 0)
                     return 2.0 * m / total.toDouble()
                 }
                 val smCls = PyClass("SequenceMatcher", emptyList(), linkedMapOf())
@@ -878,25 +1001,55 @@ object PythonExtraModules2 {
                         }
                     ))
                 }
+                fun escapeXmlText(s: String): String =
+                    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                fun escapeXmlAttr(s: String): String =
+                    escapeXmlText(s).replace("\"", "&quot;")
                 fun parseXmlElementTree(raw: String): PyInstance {
+                    if (Regex("""<!\s*ENTITY\b""", RegexOption.IGNORE_CASE).containsMatchIn(raw)) {
+                        throw PyInterpreterException("ValueError: XML ENTITY declarations are not allowed", 0, "ValueError")
+                    }
+                    val maxDepth = 128
+                    val maxNodes = 10_000
+                    var nodeCount = 0
                     var pos = 0
                     val len = raw.length
                     fun skipDecl() {
                         while (pos < len) {
                             while (pos < len && raw[pos].isWhitespace()) pos++
-                            if (raw.startsWith("<?", pos)) {
-                                val end = raw.indexOf("?>", pos + 2)
-                                pos = if (end == -1) len else end + 2
-                            } else if (raw.startsWith("<!--", pos)) {
-                                val end = raw.indexOf("-->", pos + 4)
-                                pos = if (end == -1) len else end + 3
-                            } else break
+                            when {
+                                raw.startsWith("<?", pos) -> {
+                                    val end = raw.indexOf("?>", pos + 2)
+                                    pos = if (end == -1) len else end + 2
+                                }
+                                raw.startsWith("<!--", pos) -> {
+                                    val end = raw.indexOf("-->", pos + 4)
+                                    pos = if (end == -1) len else end + 3
+                                }
+                                raw.startsWith("<!DOCTYPE", pos, ignoreCase = true) -> {
+                                    var bracketDepth = 0
+                                    pos += 9
+                                    while (pos < len) {
+                                        val ch = raw[pos++]
+                                        if (ch == '[') bracketDepth++
+                                        else if (ch == ']') bracketDepth = (bracketDepth - 1).coerceAtLeast(0)
+                                        else if (ch == '>' && bracketDepth == 0) break
+                                    }
+                                }
+                                else -> break
+                            }
                         }
                     }
-                    fun parseNode(): PyInstance? {
+                    fun parseNode(depth: Int): PyInstance? {
+                        if (depth > maxDepth) {
+                            throw PyInterpreterException("RecursionError: maximum XML nesting depth exceeded", 0, "RecursionError")
+                        }
                         skipDecl()
                         if (pos >= len || raw[pos] != '<') return null
                         if (raw.startsWith("</", pos)) return null
+                        if (++nodeCount > maxNodes) {
+                            throw PyInterpreterException("MemoryError: XML document exceeds maximum element count ($maxNodes)", 0, "MemoryError")
+                        }
                         pos++ // skip '<'
                         val nameStart = pos
                         while (pos < len && !raw[pos].isWhitespace() && raw[pos] != '>' && raw[pos] != '/') pos++
@@ -942,7 +1095,7 @@ object PythonExtraModules2 {
                                     val cEnd = raw.indexOf("-->", pos + 4)
                                     pos = if (cEnd == -1) len else cEnd + 3
                                 } else {
-                                    val child = parseNode()
+                                    val child = parseNode(depth + 1)
                                     if (child != null) childList.add(child) else pos++
                                 }
                             } else {
@@ -955,23 +1108,39 @@ object PythonExtraModules2 {
                         elem.fields["text"] = if (t.isNotEmpty()) t else null
                         return elem
                     }
-                    return parseNode() ?: makeElement("root")
+                    return parseNode(0) ?: makeElement("root")
                 }
-                fun serializeXml(inst: PyInstance): String {
-                    val tag = inst.fields["tag"]?.toString() ?: "element"
-                    val attrib = inst.fields["attrib"] as? Map<*, *>
-                    val attrStr = if (attrib.isNullOrEmpty()) "" else attrib.entries.joinToString("") { (k, v) -> " $k=\"$v\"" }
-                    val text = inst.fields["text"]?.toString() ?: ""
-                    @Suppress("UNCHECKED_CAST")
-                    val children = inst.fields["_children"] as? List<PyInstance> ?: emptyList()
-                    return if (text.isEmpty() && children.isEmpty()) {
-                        "<$tag$attrStr />"
-                    } else {
-                        val inner = buildString {
-                            append(text)
-                            for (c in children) append(serializeXml(c))
+                fun serializeXml(
+                    inst: PyInstance,
+                    depth: Int = 0,
+                    seen: java.util.IdentityHashMap<PyInstance, Boolean> = java.util.IdentityHashMap()
+                ): String {
+                    if (depth > 128) {
+                        throw PyInterpreterException("RecursionError: maximum XML serialization depth exceeded", 0, "RecursionError")
+                    }
+                    if (seen.put(inst, true) != null) {
+                        throw PyInterpreterException("ValueError: Circular reference detected in XML tree", 0, "ValueError")
+                    }
+                    try {
+                        val tag = inst.fields["tag"]?.toString() ?: "element"
+                        val attrib = inst.fields["attrib"] as? Map<*, *>
+                        val attrStr = if (attrib.isNullOrEmpty()) "" else attrib.entries.joinToString("") { (k, v) ->
+                            " $k=\"${escapeXmlAttr(v?.toString() ?: "")}\""
                         }
-                        "<$tag$attrStr>$inner</$tag>"
+                        val text = inst.fields["text"]?.toString() ?: ""
+                        @Suppress("UNCHECKED_CAST")
+                        val children = inst.fields["_children"] as? List<PyInstance> ?: emptyList()
+                        return if (text.isEmpty() && children.isEmpty()) {
+                            "<$tag$attrStr />"
+                        } else {
+                            val inner = buildString {
+                                append(escapeXmlText(text))
+                                for (c in children) append(serializeXml(c, depth + 1, seen))
+                            }
+                            "<$tag$attrStr>$inner</$tag>"
+                        }
+                    } finally {
+                        seen.remove(inst)
                     }
                 }
                 elementCls.members["__call_override__"] = PyBuiltin("Element") { args, kwargs ->

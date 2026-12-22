@@ -32,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Close
@@ -39,7 +40,6 @@ import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.Menu
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -1293,7 +1293,7 @@ private fun IdeTopBar(
                         )
                         DropdownMenuItem(
                             text = { Text("Docs & Code Snippets", color = SlateWhite) },
-                            leadingIcon = { Icon(Icons.Outlined.MenuBook, contentDescription = null, tint = SlateLightGray) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.MenuBook, contentDescription = null, tint = SlateLightGray) },
                             onClick = { overflowExpanded = false; onOpenDocsHub() },
                             modifier = Modifier.testTag("overflow_docs_hub_button")
                         )

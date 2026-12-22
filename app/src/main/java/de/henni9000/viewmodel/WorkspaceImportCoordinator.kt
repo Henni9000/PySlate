@@ -34,7 +34,8 @@ internal class WorkspaceImportCoordinator(
     private val onSelectTab: (Int) -> Unit,
     private val onScheduleTabAnalysis: (EditorTab, Boolean) -> Unit,
     private val onRefreshGit: () -> Unit,
-    private val onResetRepl: (File?, Set<String>) -> Unit
+    private val onResetRepl: (File?, Set<String>) -> Unit,
+    private val onCancelAutoSave: () -> Unit = {}
 ) {
     fun createShareActiveFileIntent(): Intent? {
         val tab = uiState.value.activeTab ?: return null
@@ -116,6 +117,10 @@ internal class WorkspaceImportCoordinator(
                 if (scheme == "file") {
                     val path = uri.path ?: throw IllegalArgumentException("Missing file path")
                     val f = File(path)
+                    if (isPrivateAppPath(appContext, f)) {
+                        uiState.update { it.copy(snackbarMessage = "Blocked access to private app data") }
+                        return@launch
+                    }
                     if (f.exists()) {
                         openDeviceFile(f)
                         return@launch
@@ -125,7 +130,13 @@ internal class WorkspaceImportCoordinator(
                     ?: queryUriDisplayName(uri)
                     ?: uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null }
                     ?: "external_script.py"
-                val safeName = resolvedName.substringAfterLast('/').ifBlank { "external_script.py" }
+                val safeName = resolvedName
+                    .substringAfterLast('/')
+                    .substringAfterLast('\\')
+                    .replace(Regex("""[\u0000-\u001F<>:"|?*]"""), "_")
+                    .replace(Regex("""\.{2,}"""), "_")
+                    .trim('.', ' ')
+                    .ifBlank { "external_script.py" }
                 val maxBytes = 2 * 1024 * 1024
                 val readResult = withContext(Dispatchers.IO) {
                     appContext.contentResolver.openInputStream(uri)?.use { input ->
@@ -164,7 +175,9 @@ internal class WorkspaceImportCoordinator(
                     return@launch
                 }
                 val importsDir = File(workspaceRepo.workspacesRoot, "imported_files").apply { mkdirs() }
-                val localCopy = File(importsDir, safeName)
+                val localCopy = File(importsDir, safeName).canonicalFile
+                val importsCanon = importsDir.canonicalFile
+                require(localCopy.parentFile == importsCanon) { "Unsafe imported file name" }
                 withContext(Dispatchers.IO) {
                     localCopy.writeText(textContent)
                 }
@@ -198,28 +211,38 @@ internal class WorkspaceImportCoordinator(
     fun openSharedCodeText(sharedText: String, subject: String? = null) {
         if (sharedText.isBlank()) return
         val baseName = (subject ?: "shared_snippet")
+            .trim()
             .replace(Regex("""[^a-zA-Z0-9_\-.]"""), "_")
-            .let { if (it.endsWith(".py")) it else "$it.py" }
+            .replace(Regex("""\.{2,}"""), "_")
+            .trim('_', '.')
+            .ifBlank { "shared_snippet" }
+            .let { if (it.endsWith(".py", ignoreCase = true)) it else "$it.py" }
         val id = "shared:${System.currentTimeMillis()}"
-        val importsDir = File(workspaceRepo.workspacesRoot, "imported_files").apply { mkdirs() }
-        val localFile = File(importsDir, baseName)
-        localFile.writeText(sharedText)
-        val tab = EditorTab(
-            id = id,
-            name = baseName,
-            relativePath = baseName,
-            absolutePath = localFile.absolutePath,
-            content = sharedText,
-            savedContent = sharedText,
-            isExternalDeviceFile = true
-        )
-        uiState.update { state ->
-            val updated = state.openTabs + tab
-            state.copy(
-                openTabs = updated,
-                activeTabIndex = updated.lastIndex,
-                snackbarMessage = "Opened shared snippet as $baseName"
+        scope.launch {
+            val localFile = withContext(Dispatchers.IO) {
+                val importsDir = File(workspaceRepo.workspacesRoot, "imported_files").apply { mkdirs() }
+                val importsCanon = importsDir.canonicalFile
+                val target = File(importsDir, baseName).canonicalFile
+                require(target.parentFile == importsCanon) { "Unsafe shared file name" }
+                target.apply { writeText(sharedText) }
+            }
+            val tab = EditorTab(
+                id = id,
+                name = baseName,
+                relativePath = baseName,
+                absolutePath = localFile.absolutePath,
+                content = sharedText,
+                savedContent = sharedText,
+                isExternalDeviceFile = true
             )
+            uiState.update { state ->
+                val updated = state.openTabs + tab
+                state.copy(
+                    openTabs = updated,
+                    activeTabIndex = updated.lastIndex,
+                    snackbarMessage = "Opened shared snippet as $baseName"
+                )
+            }
         }
     }
 
@@ -291,11 +314,12 @@ internal class WorkspaceImportCoordinator(
             openFileNode(node, targetLine)
         } else {
             val projectDir = uiState.value.activeProjectDir
-            val file = projectDir?.let { File(it, relativePath) }
+            val file = projectDir?.let { WorkspaceRepository.resolveWithin(it, relativePath) }
             if (file != null && file.exists()) {
+                val safeRel = file.relativeTo(projectDir).path.replace('\\', '/')
                 val tempNode = WorkspaceFileNode(
                     name = file.name,
-                    relativePath = relativePath,
+                    relativePath = safeRel,
                     absolutePath = file.absolutePath,
                     isDirectory = file.isDirectory,
                     sizeBytes = file.length(),
@@ -374,7 +398,7 @@ internal class WorkspaceImportCoordinator(
         val dir = state.activeProjectDir ?: return
         scope.launch {
             runCatching {
-                val initial = if (clean.endsWith(".py")) "\"\"\"${clean.substringAfterLast('/')}\"\"\"\n\n" else ""
+                val initial = if (clean.endsWith(".py", ignoreCase = true)) "\"\"\"${clean.substringAfterLast('/')}\"\"\"\n\n" else ""
                 val node = workspaceRepo.createLocalFile(dir, clean, initial)
                 val tree = workspaceRepo.buildLocalTree(dir)
                 node to tree
@@ -416,20 +440,42 @@ internal class WorkspaceImportCoordinator(
             }.onSuccess { renamed ->
                 if (renamed != null) {
                     val tree = workspaceRepo.buildLocalTree(dir)
+                    val oldAbsPrefix = node.absolutePath.trimEnd(File.separatorChar) + File.separatorChar
+                    val newAbsBase = renamed.absolutePath.trimEnd(File.separatorChar)
+                    val oldRelPrefix = node.relativePath.trimEnd('/') + "/"
+                    val newRelBase = renamed.relativePath.trimEnd('/')
                     uiState.update { cur ->
                         val tabs = cur.openTabs.map { tab ->
-                            if (tab.absolutePath == node.absolutePath) {
-                                tab.copy(
+                            when {
+                                tab.absolutePath == node.absolutePath -> tab.copy(
                                     id = renamed.relativePath,
                                     name = renamed.name,
                                     relativePath = renamed.relativePath,
                                     absolutePath = renamed.absolutePath
                                 )
-                            } else tab
+                                tab.absolutePath.startsWith(oldAbsPrefix) -> {
+                                    val subAbs = tab.absolutePath.removePrefix(oldAbsPrefix)
+                                    val nextAbs = "$newAbsBase${File.separator}$subAbs"
+                                    val nextRel = if (tab.relativePath.startsWith(oldRelPrefix)) {
+                                        "$newRelBase/${tab.relativePath.removePrefix(oldRelPrefix)}"
+                                    } else {
+                                        runCatching { File(nextAbs).relativeTo(dir).path.replace('\\', '/') }
+                                            .getOrDefault(tab.relativePath)
+                                    }
+                                    tab.copy(
+                                        id = nextRel,
+                                        relativePath = nextRel,
+                                        absolutePath = nextAbs
+                                    )
+                                }
+                                else -> tab
+                            }
                         }
                         cur.copy(fileTree = tree, openTabs = tabs, snackbarMessage = "Renamed to ${renamed.name}")
                     }
                     onRefreshGit()
+                } else {
+                    uiState.update { it.copy(snackbarMessage = "Rename failed: invalid or existing name") }
                 }
             }.onFailure { e ->
                 uiState.update { it.copy(snackbarMessage = "Rename failed: ${e.message ?: "error"}") }
@@ -440,20 +486,36 @@ internal class WorkspaceImportCoordinator(
     fun deleteFile(node: WorkspaceFileNode) {
         val dir = uiState.value.activeProjectDir ?: return
         if (node.isSafUri) return
+        onCancelAutoSave()
         scope.launch {
             runCatching {
                 workspaceRepo.deleteLocalFile(node.absolutePath)
             }.onSuccess { deleted ->
                 if (deleted) {
                     val tree = workspaceRepo.buildLocalTree(dir)
+                    val deletedPrefix = node.absolutePath.trimEnd(File.separatorChar) + File.separatorChar
+                    var nextActiveTab: EditorTab? = null
+                    var activeChanged = false
                     uiState.update { cur ->
-                        val tabs = cur.openTabs.filterNot { it.absolutePath == node.absolutePath }
+                        val prevActiveId = cur.activeTab?.id
+                        val tabs = cur.openTabs.filterNot {
+                            it.absolutePath == node.absolutePath || it.absolutePath.startsWith(deletedPrefix)
+                        }
+                        val nextActiveIdx = prevActiveId?.let { id -> tabs.indexOfFirst { it.id == id } }
+                            ?.takeIf { it >= 0 }
+                            ?: cur.activeTabIndex.coerceAtMost((tabs.lastIndex).coerceAtLeast(0))
+                        val newActive = tabs.getOrNull(nextActiveIdx)
+                        activeChanged = newActive?.id != prevActiveId
+                        nextActiveTab = newActive
                         cur.copy(
                             fileTree = tree,
                             openTabs = tabs,
-                            activeTabIndex = cur.activeTabIndex.coerceAtMost((tabs.lastIndex).coerceAtLeast(0)),
+                            activeTabIndex = nextActiveIdx,
                             snackbarMessage = "Deleted ${node.name}"
                         )
+                    }
+                    if (activeChanged) {
+                        nextActiveTab?.let { onScheduleTabAnalysis(it, true) }
                     }
                     onRefreshGit()
                 }
@@ -479,6 +541,7 @@ internal class WorkspaceImportCoordinator(
         bannerMessage: String,
         preferredEntry: WorkspaceFileNode? = null
     ) {
+        onCancelAutoSave()
         val summaries = workspaceRepo.listProjectSummaries()
         val projects = summaries.map { it.name }
         val tree = workspaceRepo.buildLocalTree(dir)
@@ -518,6 +581,7 @@ internal class WorkspaceImportCoordinator(
     }
 
     fun renameProject(oldName: String, newName: String) {
+        if (uiState.value.activeProjectName == oldName) onCancelAutoSave()
         scope.launch {
             val renamedDir = workspaceRepo.renameLocalProject(oldName, newName)
             if (renamedDir == null) {
@@ -541,6 +605,7 @@ internal class WorkspaceImportCoordinator(
     }
 
     fun deleteProject(name: String) {
+        if (uiState.value.activeProjectName == name) onCancelAutoSave()
         scope.launch {
             val deleted = workspaceRepo.deleteLocalProject(name)
             if (!deleted) {
@@ -820,5 +885,32 @@ internal class WorkspaceImportCoordinator(
             |print(out.read_text())
             |
         """.trimMargin()
+    }
+
+    companion object {
+        private val PRIVATE_APP_SUBDIRS = listOf(
+            "datastore",
+            "shared_prefs",
+            "databases",
+            "no_backup",
+            "code_cache",
+            "files/extensions",
+            "files/checkpoints",
+            "files/python_runtime",
+            "cache/temp_ext_"
+        )
+
+        fun isPrivateAppPath(context: Context, candidate: File): Boolean {
+            val targetCanon = runCatching { candidate.canonicalPath }.getOrNull() ?: return true
+            val dataDirCanon = runCatching { File(context.applicationInfo.dataDir).canonicalPath }.getOrNull()
+                ?: return false
+            val dataPrefix = dataDirCanon.trimEnd(File.separatorChar) + File.separatorChar
+            if (!targetCanon.startsWith(dataPrefix)) return false
+            val relative = targetCanon.removePrefix(dataPrefix).replace('\\', '/')
+            return PRIVATE_APP_SUBDIRS.any { blocked ->
+                if (blocked.endsWith("_")) relative.startsWith(blocked)
+                else relative == blocked || relative.startsWith("$blocked/")
+            }
+        }
     }
 }

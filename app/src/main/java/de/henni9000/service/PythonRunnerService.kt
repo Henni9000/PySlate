@@ -13,15 +13,18 @@ import androidx.core.app.NotificationCompat
 import de.henni9000.MainActivity
 import de.henni9000.R
 import de.henni9000.runtime.PythonInterpreter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
@@ -84,14 +87,17 @@ class PythonRunnerService : Service() {
             var secs = 0L
             while (isActive && _status.value.isRunning) {
                 delay(1000L)
+                if (!isActive) break
                 secs++
-                _status.value = _status.value.copy(elapsedSeconds = secs)
+                _status.update { cur -> if (cur.isRunning) cur.copy(elapsedSeconds = secs) else cur }
                 val mgr = getSystemService(NotificationManager::class.java)
                 mgr.notify(NOTIFICATION_ID, buildNotification(scriptName, secs))
             }
         }
 
+        val currentTicker = tickerJob
         executionJob = serviceScope.launch {
+            val myJob = currentCoroutineContext()[Job]
             var windowStart = System.currentTimeMillis()
             var windowCount = 0
             val workspaceDir = workspacePath?.let { File(it) }
@@ -109,31 +115,57 @@ class PythonRunnerService : Service() {
                         throw InterruptedException("Watchdog terminated runaway output (>$maxLinesPerSec lines/sec)")
                     }
                     val prefix = if (isErr) "[stderr] " else ""
-                    val updated = (_status.value.outputLines + "$prefix$text").takeLast(200)
-                    _status.value = _status.value.copy(outputLines = updated)
+                    _status.update { cur ->
+                        cur.copy(outputLines = (cur.outputLines + "$prefix$text").takeLast(200))
+                    }
                 }
             )
             try {
                 interpreter.executeScript(scriptName, scriptContent)
-                val updated = (_status.value.outputLines + "[Background Service] Completed cleanly").takeLast(200)
-                _status.value = _status.value.copy(isRunning = false, outputLines = updated)
+                if (executionJob === myJob) {
+                    _status.update { cur ->
+                        cur.copy(
+                            isRunning = false,
+                            outputLines = (cur.outputLines + "[Background Service] Completed cleanly").takeLast(200)
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                val updated = (_status.value.outputLines + "[Background Service] ${e.message ?: "Stopped"}").takeLast(200)
-                _status.value = _status.value.copy(isRunning = false, outputLines = updated)
+                if (executionJob === myJob) {
+                    _status.update { cur ->
+                        cur.copy(
+                            isRunning = false,
+                            outputLines = (cur.outputLines + "[Background Service] ${e.message ?: "Stopped"}").takeLast(200)
+                        )
+                    }
+                }
             } finally {
-                tickerJob?.cancel()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                if (executionJob === myJob) {
+                    currentTicker?.cancel()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
         }
     }
 
     private fun stopExecution(reason: String) {
-        executionJob?.cancel()
-        tickerJob?.cancel()
-        val updated = (_status.value.outputLines + "[Background Service] $reason").takeLast(200)
-        _status.value = _status.value.copy(isRunning = false, outputLines = updated)
+        val jobToCancel = executionJob
+        val tickerToCancel = tickerJob
+        executionJob = null
+        tickerJob = null
+        jobToCancel?.cancel()
+        tickerToCancel?.cancel()
+        _status.update { cur ->
+            cur.copy(
+                isRunning = false,
+                outputLines = (cur.outputLines + "[Background Service] $reason").takeLast(200)
+            )
+        }
         stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun ensureNotificationChannel() {

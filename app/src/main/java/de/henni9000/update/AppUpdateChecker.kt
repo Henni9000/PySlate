@@ -6,6 +6,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.URI
 import java.util.concurrent.TimeUnit
 
 data class AppReleaseInfo(
@@ -41,6 +43,7 @@ class GitHubUpdateChecker(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
+        .followSslRedirects(false)
         .build()
 ) : UpdateCheckService {
 
@@ -50,7 +53,7 @@ class GitHubUpdateChecker(
         includePreReleases: Boolean
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
         val cleanRepo = repoSlug.trim()
-        if (!REPO_SLUG_REGEX.matches(cleanRepo)) {
+        if (!isValidRepoSlug(cleanRepo)) {
             return@withContext UpdateCheckResult.Failed(
                 "Invalid repository format '$cleanRepo'. Expected owner/repo."
             )
@@ -67,7 +70,7 @@ class GitHubUpdateChecker(
             client.newCall(request).execute().use { response ->
                 when (response.code) {
                     200 -> {
-                        val body = response.body?.string().orEmpty()
+                        val body = readBodyBounded(response.body, MAX_RELEASES_JSON_BYTES).orEmpty()
                         val eval = evaluateReleasesPayload(
                             jsonPayload = body,
                             currentVersion = currentVersion,
@@ -107,7 +110,10 @@ class GitHubUpdateChecker(
     private fun fetchUpdateNoticeForRelease(repoSlug: String, release: AppReleaseInfo): String? {
         val candidateUrls = buildList {
             release.noticeAssetUrl?.let { add(it) }
-            add("https://raw.githubusercontent.com/$repoSlug/${release.rawTag}/UPDATE_NOTICE.md")
+            val safeTag = release.rawTag.trim()
+            if (safeTag.matches(Regex("^[A-Za-z0-9._+-]+$")) && !safeTag.contains("..")) {
+                add("https://raw.githubusercontent.com/$repoSlug/$safeTag/UPDATE_NOTICE.md")
+            }
             add("https://raw.githubusercontent.com/$repoSlug/main/UPDATE_NOTICE.md")
         }.distinct()
 
@@ -119,7 +125,7 @@ class GitHubUpdateChecker(
                     .header("User-Agent", "PySlate-Android/${release.version.formatted}")
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) resp.body?.string() else null
+                    if (resp.isSuccessful) readBodyBounded(resp.body, MAX_NOTICE_BYTES) else null
                 }
             }.getOrNull()
             val parsed = parseUpdateNotice(text.orEmpty(), release.version.normalizedEpoch)
@@ -133,11 +139,46 @@ class GitHubUpdateChecker(
         private val VERSION_CODE_HINT_REGEX = Regex("""(?i)version[_\s-]*code\s*[:=]\s*(\d+)""")
         private val NOTICE_MARKER_REGEX = Regex("""<!--\s*UPDATE_NOTICE_START\s*-->(.*?)<!--\s*UPDATE_NOTICE_END\s*-->""", RegexOption.DOT_MATCHES_ALL)
 
-        fun isValidRepoSlug(repoSlug: String): Boolean = REPO_SLUG_REGEX.matches(repoSlug.trim())
+        private const val MAX_RELEASES_JSON_BYTES = 2 * 1024 * 1024
+        private const val MAX_NOTICE_BYTES = 256 * 1024
+
+        private fun readBodyBounded(body: okhttp3.ResponseBody?, maxBytes: Int): String? {
+            body ?: return null
+            val contentLength = body.contentLength()
+            if (contentLength > maxBytes) return null
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            body.byteStream().use { input ->
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) return null
+                    out.write(buf, 0, read)
+                }
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
+
+        fun isValidRepoSlug(repoSlug: String): Boolean {
+            val trimmed = repoSlug.trim()
+            if (!REPO_SLUG_REGEX.matches(trimmed)) return false
+            val parts = trimmed.split('/')
+            return parts.size == 2 && parts.none { it == "." || it == ".." }
+        }
 
         fun sanitizeHttpsUrl(url: String?): String? {
             val trimmed = url?.trim() ?: return null
-            return trimmed.takeIf { it.startsWith("https://", ignoreCase = true) }
+            if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) {
+                return null
+            }
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+            if (!uri.scheme.equals("https", ignoreCase = true)) return null
+            if (uri.rawUserInfo != null) return null
+            val host = uri.host?.trim().orEmpty()
+            if (host.isEmpty() || host.contains('@')) return null
+            return uri.toASCIIString()
         }
 
         fun parseUpdateNotice(rawText: String, targetEpoch: String? = null): String? {

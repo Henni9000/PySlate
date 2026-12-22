@@ -166,7 +166,7 @@ private class PythonNewlineHandler(
     ): NewlineHandleResult {
         val line = text.getLineString(position.line)
         val beforeCursor = line.substring(0, position.column.coerceAtMost(line.length))
-        val indent = beforeCursor.takeWhile { it == ' ' }
+        val indent = beforeCursor.takeWhile { it == ' ' || it == '\t' }
         val trimmed = beforeCursor.trim()
         val extraIndent = if (trimmed.endsWith(":")) " ".repeat(tabWidthProvider()) else ""
         val dedent = if (
@@ -255,8 +255,9 @@ private class PythonAnalyzeManager(
             }
 
             var i = 0
-            if (inTripleQuote != null) {
-                val closeIdx = line.indexOf(inTripleQuote!!)
+            val activeTriple = inTripleQuote
+            if (activeTriple != null) {
+                val closeIdx = line.indexOf(activeTriple)
                 if (closeIdx == -1) {
                     spans.addIfNeeded(lineIdx, 0, TextStyle.makeStyle(EditorColorScheme.LITERAL))
                     continue

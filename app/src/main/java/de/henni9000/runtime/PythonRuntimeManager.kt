@@ -17,7 +17,11 @@ class PythonRuntimeManager(private val context: Context) {
     private val envsFile = File(pythonRootDir, "environments.tsv")
 
     fun sitePackagesDir(envId: String): File {
-        val cleanId = envId.ifBlank { "base-py313" }.replace(Regex("""[^a-zA-Z0-9_\-.]"""), "_")
+        val cleanId = envId.ifBlank { "base-py313" }
+            .replace(Regex("""[^a-zA-Z0-9_\-.]"""), "_")
+            .replace(Regex("""\.{2,}"""), "_")
+            .trim('.')
+            .ifBlank { "base-py313" }
         return File(pythonRootDir, "envs/$cleanId/site-packages").apply { mkdirs() }
     }
 
@@ -94,11 +98,13 @@ class PythonRuntimeManager(private val context: Context) {
     }
 
     suspend fun persistEnvironments(envs: List<PythonEnvironment>) = withContext(Dispatchers.IO) {
+        fun cleanField(s: String): String = s.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
+        fun cleanPkgField(s: String): String = cleanField(s).replace("|", " ").replace(";", ",")
         val serialized = envs.joinToString("\n") { env ->
             val pkgStr = env.packages.joinToString(";") { p ->
-                "${p.name}|${p.version}|${p.summary.replace("|", " ").replace(";", ",")}|${p.isPurePython}"
+                "${cleanPkgField(p.name)}|${cleanPkgField(p.version)}|${cleanPkgField(p.summary)}|${p.isPurePython}"
             }
-            "${env.id}\t${env.name}\t${env.pythonVersion}\t${env.isDefault}\t$pkgStr"
+            "${cleanField(env.id)}\t${cleanField(env.name)}\t${cleanField(env.pythonVersion)}\t${env.isDefault}\t$pkgStr"
         }
         envsFile.writeText(serialized)
     }
@@ -153,22 +159,26 @@ class PythonRuntimeManager(private val context: Context) {
             .directory(scriptFile.parentFile)
         pb.environment()["PYTHONUNBUFFERED"] = "1"
         val proc = pb.start()
-        val stdoutThread = Thread {
-            proc.inputStream.bufferedReader().forEachLine { line ->
-                kotlinx.coroutines.runBlocking { onOutput(line, false) }
+        try {
+            val stdoutThread = Thread {
+                proc.inputStream.bufferedReader().forEachLine { line ->
+                    kotlinx.coroutines.runBlocking { onOutput(line, false) }
+                }
             }
-        }
-        val stderrThread = Thread {
-            proc.errorStream.bufferedReader().forEachLine { line ->
-                kotlinx.coroutines.runBlocking { onOutput(line, true) }
+            val stderrThread = Thread {
+                proc.errorStream.bufferedReader().forEachLine { line ->
+                    kotlinx.coroutines.runBlocking { onOutput(line, true) }
+                }
             }
+            stdoutThread.start()
+            stderrThread.start()
+            val code = proc.waitFor()
+            stdoutThread.join(1000)
+            stderrThread.join(1000)
+            onOutput("Process exited with code $code", code != 0)
+        } finally {
+            proc.destroy()
         }
-        stdoutThread.start()
-        stderrThread.start()
-        val code = proc.waitFor()
-        stdoutThread.join(1000)
-        stderrThread.join(1000)
-        onOutput("Process exited with code $code", code != 0)
         true
     }
 }

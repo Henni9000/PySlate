@@ -135,6 +135,10 @@ object PythonNicheModules2 {
                 val factory = DocumentBuilderFactory.newInstance().apply {
                     isExpandEntityReferences = false
                     runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                    runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                    runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+                    runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
+                    runCatching { setFeature("http://javax.xml.XMLConstants/feature/secure-processing", true) }
                 }
                 val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(raw)))
                 wrapNode(doc)
@@ -276,7 +280,13 @@ object PythonNicheModules2 {
             fun peek(): PyToken? = tokens.getOrNull(idx)
             fun next(): PyToken = tokens.getOrNull(idx++)
                 ?: throw PyInterpreterException("ValueError: malformed node or string", 0, "ValueError")
+            var depth = 0
             fun parseExpr(): Any? {
+                if (++depth > 128) {
+                    depth--
+                    throw PyInterpreterException("RecursionError: maximum literal_eval nesting depth exceeded", 0, "RecursionError")
+                }
+                try {
                 val tok = peek() ?: throw PyInterpreterException("ValueError: malformed node or string", 0, "ValueError")
                 if (tok.type == PyTokenType.SYMBOL && (tok.text == "-" || tok.text == "+")) {
                     val op = next().text
@@ -366,6 +376,9 @@ object PythonNicheModules2 {
                     else -> throw PyInterpreterException("ValueError: malformed node or string", 0, "ValueError")
                 }
                 return base
+                } finally {
+                    depth--
+                }
             }
             val result = parseExpr()
             if (idx != tokens.size) {
@@ -385,7 +398,15 @@ object PythonNicheModules2 {
     // ── plistlib ─────────────────────────────────────────────────────────────
     private fun createPlistlibModule(): PyModule {
         fun escapeXml(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        fun writeVal(v: Any?, sb: StringBuilder, indent: Int) {
+        fun writeVal(
+            v: Any?,
+            sb: StringBuilder,
+            indent: Int,
+            seen: java.util.IdentityHashMap<Any, Boolean> = java.util.IdentityHashMap()
+        ) {
+            if (indent > 128) {
+                throw PyInterpreterException("RecursionError: maximum plistlib nesting depth exceeded", 0, "RecursionError")
+            }
             val pad = "\t".repeat(indent)
             when (v) {
                 is Boolean -> sb.append("$pad<${if (v) "true" else "false"}/>\n")
@@ -394,21 +415,38 @@ object PythonNicheModules2 {
                 is String -> sb.append("$pad<string>${escapeXml(v)}</string>\n")
                 is PyBytes -> sb.append("$pad<data>${Base64.getEncoder().encodeToString(v.bytes)}</data>\n")
                 is List<*> -> {
-                    sb.append("$pad<array>\n")
-                    v.forEach { writeVal(it, sb, indent + 1) }
-                    sb.append("$pad</array>\n")
+                    if (seen.put(v, true) != null) {
+                        throw PyInterpreterException("ValueError: Circular reference detected", 0, "ValueError")
+                    }
+                    try {
+                        sb.append("$pad<array>\n")
+                        v.forEach { writeVal(it, sb, indent + 1, seen) }
+                        sb.append("$pad</array>\n")
+                    } finally {
+                        seen.remove(v)
+                    }
                 }
                 is Map<*, *> -> {
-                    sb.append("$pad<dict>\n")
-                    v.forEach { (k, mv) ->
-                        sb.append("${pad}\t<key>${escapeXml(k.toString())}</key>\n")
-                        writeVal(mv, sb, indent + 1)
+                    if (seen.put(v, true) != null) {
+                        throw PyInterpreterException("ValueError: Circular reference detected", 0, "ValueError")
                     }
-                    sb.append("$pad</dict>\n")
+                    try {
+                        sb.append("$pad<dict>\n")
+                        v.forEach { (k, mv) ->
+                            sb.append("${pad}\t<key>${escapeXml(k.toString())}</key>\n")
+                            writeVal(mv, sb, indent + 1, seen)
+                        }
+                        sb.append("$pad</dict>\n")
+                    } finally {
+                        seen.remove(v)
+                    }
                 }
             }
         }
-        fun parseNode(el: org.w3c.dom.Element): Any? {
+        fun parseNode(el: org.w3c.dom.Element, depth: Int = 0): Any? {
+            if (depth > 128) {
+                throw PyInterpreterException("RecursionError: maximum plistlib nesting depth exceeded", 0, "RecursionError")
+            }
             return when (el.tagName) {
                 "true" -> true
                 "false" -> false
@@ -421,7 +459,7 @@ object PythonNicheModules2 {
                     val nl = el.childNodes
                     for (i in 0 until nl.length) {
                         val c = nl.item(i)
-                        if (c is org.w3c.dom.Element) out.add(parseNode(c))
+                        if (c is org.w3c.dom.Element) out.add(parseNode(c, depth + 1))
                     }
                     out
                 }
@@ -433,7 +471,7 @@ object PythonNicheModules2 {
                         val c = nl.item(i)
                         if (c is org.w3c.dom.Element) {
                             if (c.tagName == "key") lastKey = c.textContent
-                            else if (lastKey != null) { map[lastKey] = parseNode(c); lastKey = null }
+                            else if (lastKey != null) { map[lastKey] = parseNode(c, depth + 1); lastKey = null }
                         }
                     }
                     map
@@ -455,6 +493,9 @@ object PythonNicheModules2 {
             "loads" to PyBuiltin("loads") { args, _ ->
                 val raw = (args.firstOrNull() as? PyBytes)?.bytes?.toString(Charsets.UTF_8)
                     ?: args.firstOrNull()?.toString() ?: ""
+                if (Regex("""<!\s*ENTITY\b""", RegexOption.IGNORE_CASE).containsMatchIn(raw)) {
+                    throw PyInterpreterException("ValueError: XML ENTITY declarations are not allowed in plistlib", 0, "ValueError")
+                }
                 val factory = DocumentBuilderFactory.newInstance().apply {
                     isExpandEntityReferences = false
                     runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
@@ -506,15 +547,38 @@ object PythonNicheModules2 {
         }
         fun parseTarBytes(bytes: ByteArray): LinkedHashMap<String, ByteArray> {
             val map = linkedMapOf<String, ByteArray>()
-            var pos = 0
-            while (pos + 512 <= bytes.size) {
-                val name = bytes.copyOfRange(pos, pos + 100).takeWhile { it.toInt() != 0 }.toByteArray().toString(Charsets.UTF_8)
+            val maxEntries = 2_000
+            val maxTotalBytes = 32L * 1024L * 1024L
+            var totalBytes = 0L
+            var pos = 0L
+            val limit = bytes.size.toLong()
+            while (pos + 512L <= limit) {
+                val pInt = pos.toInt()
+                val name = bytes.copyOfRange(pInt, pInt + 100).takeWhile { it.toInt() != 0 }.toByteArray().toString(Charsets.UTF_8)
                 if (name.isEmpty()) break
-                val sizeStr = bytes.copyOfRange(pos + 124, pos + 136).takeWhile { it.toInt() != 0 && it.toInt() != 32 }.toByteArray().toString(Charsets.US_ASCII).trim()
-                val size = sizeStr.toIntOrNull(8) ?: 0
-                pos += 512
-                if (pos + size <= bytes.size) map[name] = bytes.copyOfRange(pos, pos + size)
-                val pad = (512 - (size % 512)) % 512
+                if (map.size >= maxEntries) {
+                    throw PyInterpreterException("MemoryError: tar archive exceeds $maxEntries entries", 0, "MemoryError")
+                }
+                val sizeStr = bytes.copyOfRange(pInt + 124, pInt + 136)
+                    .takeWhile { it.toInt() != 0 && it.toInt() != 32 }
+                    .toByteArray()
+                    .toString(Charsets.US_ASCII)
+                    .trim()
+                val size = sizeStr.toLongOrNull(8) ?: 0L
+                if (size < 0L || size > maxTotalBytes) {
+                    throw PyInterpreterException("ValueError: invalid tar entry size", 0, "ValueError")
+                }
+                pos += 512L
+                val remaining = limit - pos
+                if (size > remaining) {
+                    break
+                }
+                totalBytes += size
+                if (totalBytes > maxTotalBytes) {
+                    throw PyInterpreterException("MemoryError: tar archive exceeds 32 MB safety limit", 0, "MemoryError")
+                }
+                map[name] = bytes.copyOfRange(pos.toInt(), (pos + size).toInt())
+                val pad = (512L - (size % 512L)) % 512L
                 pos += size + pad
             }
             return map
@@ -574,7 +638,25 @@ object PythonNicheModules2 {
         "cmp" to PyBuiltin("cmp") { args, _ ->
             val f1 = PythonStdlib.resolveFile(workspaceDir, args[0].toString(), sandboxed)
             val f2 = PythonStdlib.resolveFile(workspaceDir, args[1].toString(), sandboxed)
-            f1.exists() && f2.exists() && f1.readBytes().contentEquals(f2.readBytes())
+            if (!f1.exists() || !f2.exists() || !f1.isFile || !f2.isFile) return@PyBuiltin false
+            if (f1.length() != f2.length()) return@PyBuiltin false
+            val buf1 = ByteArray(8192)
+            val buf2 = ByteArray(8192)
+            f1.inputStream().use { s1 ->
+                f2.inputStream().use { s2 ->
+                    while (true) {
+                        val n1 = s1.read(buf1)
+                        val n2 = s2.read(buf2)
+                        if (n1 != n2) return@PyBuiltin false
+                        if (n1 <= 0) return@PyBuiltin true
+                        for (i in 0 until n1) {
+                            if (buf1[i] != buf2[i]) return@PyBuiltin false
+                        }
+                    }
+                }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            true
         }
     ))
 

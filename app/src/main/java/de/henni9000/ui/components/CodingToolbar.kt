@@ -98,6 +98,7 @@ fun CodingToolbar(
                     .pointerInput(Unit) {
                         detectHorizontalDragGestures(
                             onDragEnd = { dragAccum = 0f },
+                            onDragCancel = { dragAccum = 0f },
                             onHorizontalDrag = { _, dragAmount ->
                                 dragAccum += dragAmount
                                 val stepPx = 18f

@@ -24,11 +24,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.AutoFixHigh
-import androidx.compose.material.icons.outlined.FormatAlignLeft
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import de.henni9000.R
 import de.henni9000.editor.PySlateEditorScheme
@@ -262,6 +263,15 @@ class EditorBridge {
         }
     }
 
+    private fun findActivityWindow(ctx: Context): android.view.Window? {
+        var cur: Context? = ctx
+        while (cur is android.content.ContextWrapper) {
+            if (cur is android.app.Activity) return cur.window
+            cur = cur.baseContext
+        }
+        return (cur as? android.app.Activity)?.window
+    }
+
     fun showSoftKeyboard(editor: CodeEditor? = editorRef) {
         val target = editor ?: return
         target.isDisableSoftKbdIfHardKbdAvailable = false
@@ -275,8 +285,9 @@ class EditorBridge {
             val imm = target.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             val shown = imm?.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT) ?: false
             if (!shown) {
-                ViewCompat.getWindowInsetsController(target)
-                    ?.show(WindowInsetsCompat.Type.ime())
+                findActivityWindow(target.context)?.let { win ->
+                    WindowCompat.getInsetsController(win, target).show(WindowInsetsCompat.Type.ime())
+                }
             }
         }
     }
@@ -286,8 +297,9 @@ class EditorBridge {
         target.hideSoftInput()
         val imm = target.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(target.windowToken, 0)
-        ViewCompat.getWindowInsetsController(target)
-            ?.hide(WindowInsetsCompat.Type.ime())
+        findActivityWindow(target.context)?.let { win ->
+            WindowCompat.getInsetsController(win, target).hide(WindowInsetsCompat.Type.ime())
+        }
     }
 
     fun toggleSoftKeyboard(isImeVisible: Boolean) {
@@ -380,7 +392,7 @@ class EditorBridge {
         if (isReadOnly) return false
         val line = editor.cursor.leftLine
         val currentLineStr = editor.text.getLineString(line)
-        val baseIndent = currentLineStr.takeWhile { it == ' ' }
+        val baseIndent = currentLineStr.takeWhile { it == ' ' || it == '\t' }
         val normalized = snippetText.replace("\r\n", "\n")
         val indented = if (baseIndent.isNotEmpty() && normalized.contains("\n")) {
             normalized.lines().mapIndexed { idx, l ->
@@ -685,13 +697,13 @@ fun SoraEditorView(
                     onClick = { bridge.redo() }
                 )
                 EditorActionIcon(
-                    icon = Icons.Outlined.MenuBook,
+                    icon = Icons.AutoMirrored.Outlined.MenuBook,
                     contentDescription = "Quick docs",
                     testTag = "inspect_docs_button",
                     onClick = { onInspectDocs(bridge.wordUnderCursor()) }
                 )
                 EditorActionIcon(
-                    icon = Icons.Outlined.FormatAlignLeft,
+                    icon = Icons.AutoMirrored.Outlined.FormatAlignLeft,
                     contentDescription = "Format code",
                     testTag = "format_code_button",
                     onClick = onFormatCode

@@ -10,11 +10,13 @@ import de.henni9000.model.SearchMatch
 import de.henni9000.model.SearchScope
 import de.henni9000.workspace.WorkspaceRepository
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 internal class SearchAndCheckpointCoordinator(
@@ -24,7 +26,8 @@ internal class SearchAndCheckpointCoordinator(
     private val workspaceRepo: WorkspaceRepository,
     private val checkpointManager: CodeCheckpointManager,
     private val openFileByPath: (String, Int?, String?) -> Unit,
-    private val refreshDocumentSymbols: () -> Unit
+    private val refreshDocumentSymbols: () -> Unit,
+    private val onCancelAutoSave: () -> Unit = {}
 ) {
     private var searchJob: Job? = null
 
@@ -119,14 +122,26 @@ internal class SearchAndCheckpointCoordinator(
         val match = matches.getOrNull(idx) ?: return
         val tab = state.openTabs.firstOrNull { it.relativePath == match.relativePath }
         scope.launch {
-            val originalContent = tab?.content ?: runCatching {
-                if (match.safUriString != null) {
-                    appContext.contentResolver.openInputStream(Uri.parse(match.safUriString))?.bufferedReader()?.use { it.readText() } ?: ""
-                } else {
-                    File(match.absolutePath).readText()
-                }
-            }.getOrDefault("")
+            val originalContent = tab?.content ?: withContext(Dispatchers.IO) {
+                runCatching {
+                    if (match.safUriString != null) {
+                        appContext.contentResolver.openInputStream(Uri.parse(match.safUriString))?.bufferedReader()?.use { it.readText() } ?: ""
+                    } else {
+                        val target = File(match.absolutePath)
+                        val projectRoot = state.activeProjectDir?.let { dir -> runCatching { dir.canonicalPath }.getOrNull() }
+                        val targetCanon = runCatching { target.canonicalPath }.getOrNull()
+                        if (projectRoot != null && (targetCanon == null || !targetCanon.startsWith(projectRoot + File.separator))) {
+                            return@runCatching null
+                        }
+                        if (!target.isFile || target.length() > 5L * 1024L * 1024L) {
+                            return@runCatching null
+                        }
+                        target.readText()
+                    }
+                }.getOrNull()
+            } ?: return@launch
 
+            val lineSeparator = if (originalContent.contains("\r\n")) "\r\n" else "\n"
             val lines = originalContent.lines().toMutableList()
             val lineIdx = match.lineNumber - 1
             if (lineIdx in lines.indices) {
@@ -135,9 +150,10 @@ internal class SearchAndCheckpointCoordinator(
                 val endCol = (match.endColumn - 1).coerceIn(startCol, lineStr.length)
                 val newLineStr = lineStr.substring(0, startCol) + state.replaceQuery + lineStr.substring(endCol)
                 lines[lineIdx] = newLineStr
-                val newContent = lines.joinToString("\n")
+                val newContent = lines.joinToString(lineSeparator)
 
                 if (tab != null) {
+                    onCancelAutoSave()
                     uiState.update { cur ->
                         val tabs = cur.openTabs.map {
                             if (it.relativePath == tab.relativePath) {
@@ -175,6 +191,9 @@ internal class SearchAndCheckpointCoordinator(
                 targetRelativePath = targetRelative,
                 openTabsMap = openTabsMap
             )
+            if (res.updatedOpenTabContents.isNotEmpty()) {
+                onCancelAutoSave()
+            }
             val updatedTabs = state.openTabs.map { tab ->
                 val newContent = res.updatedOpenTabContents[tab.relativePath]
                 if (newContent != null) {
@@ -233,6 +252,7 @@ internal class SearchAndCheckpointCoordinator(
             val relPath = checkpoint.targetFileRelativePath ?: return@launch
             val tab = uiState.value.openTabs.firstOrNull { it.relativePath == relPath }
             if (tab != null) {
+                onCancelAutoSave()
                 runCatching { workspaceRepo.writeFile(tab.absolutePath, tab.safUriString, content) }
                 uiState.update { cur ->
                     val tabs = cur.openTabs.map {
@@ -241,9 +261,11 @@ internal class SearchAndCheckpointCoordinator(
                     cur.copy(openTabs = tabs)
                 }
             } else {
-                val file = uiState.value.activeProjectDir?.let { File(it, relPath) }
-                file?.parentFile?.mkdirs()
-                file?.writeText(content)
+                val file = uiState.value.activeProjectDir?.let { WorkspaceRepository.resolveWithin(it, relPath) } ?: return@launch
+                withContext(Dispatchers.IO) {
+                    file.parentFile?.mkdirs()
+                    file.writeText(content)
+                }
                 openFileByPath(relPath, null, null)
             }
             refreshDocumentSymbols()
@@ -272,9 +294,13 @@ internal class SearchAndCheckpointCoordinator(
             val snapshotContent = checkpointManager.getSnapshotContent(projectName, checkpoint.id) ?: ""
             val relPath = checkpoint.targetFileRelativePath ?: ""
             val curContent = uiState.value.openTabs.firstOrNull { it.relativePath == relPath }?.content
-                ?: runCatching {
-                    uiState.value.activeProjectDir?.let { File(it, relPath).readText() } ?: ""
-                }.getOrDefault("")
+                ?: withContext(Dispatchers.IO) {
+                    runCatching {
+                        uiState.value.activeProjectDir?.let {
+                            WorkspaceRepository.resolveWithin(it, relPath)?.readText()
+                        } ?: ""
+                    }.getOrDefault("")
+                }
 
             val diffLines = checkpointManager.computeDiff(snapshotContent, curContent)
             uiState.update {

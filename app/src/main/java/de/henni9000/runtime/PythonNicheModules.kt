@@ -979,8 +979,16 @@ object PythonNicheModules {
                 val abs = paths[0].startsWith("/")
                 if (paths.any { it.startsWith("/") != abs }) throw PyInterpreterException("ValueError: Can't mix absolute and relative paths", 0, "ValueError")
                 val splitList = paths.map { it.split('/').filter { c -> c.isNotEmpty() && c != "." } }
-                val s1 = splitList.minByOrNull { it.joinToString("/") }!!
-                val s2 = splitList.maxByOrNull { it.joinToString("/") }!!
+                val comp = Comparator<List<String>> { a, b ->
+                    val minLen = minOf(a.size, b.size)
+                    for (idx in 0 until minLen) {
+                        val c = a[idx].compareTo(b[idx])
+                        if (c != 0) return@Comparator c
+                    }
+                    a.size.compareTo(b.size)
+                }
+                val s1 = splitList.minWith(comp)
+                val s2 = splitList.maxWith(comp)
                 var k = 0
                 while (k < s1.size && k < s2.size && s1[k] == s2[k]) k++
                 val prefix = if (abs) "/" else ""

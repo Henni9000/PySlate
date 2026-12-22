@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Build
@@ -42,7 +43,6 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Redo
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.SubdirectoryArrowRight
@@ -505,9 +505,10 @@ private fun TerminalReplPane(
 
         Spacer(Modifier.height(6.dp))
 
-        val isWaitingForInput = pendingInputPrompt != null
-        val promptLabel = if (isWaitingForInput) {
-            pendingInputPrompt?.takeIf { it.isNotEmpty() }?.trimEnd() ?: ">"
+        val activePrompt = pendingInputPrompt
+        val isWaitingForInput = activePrompt != null
+        val promptLabel = if (activePrompt != null) {
+            activePrompt.takeIf { it.isNotEmpty() }?.trimEnd() ?: ">"
         } else {
             ">>>"
         }
@@ -655,7 +656,7 @@ private fun DebuggerPane(
             DebugControlButton(Icons.Outlined.PlayArrow, "Continue", enabled = paused, testTag = "debug_continue_button") {
                 onCommand(DebugStepCommand.CONTINUE)
             }
-            DebugControlButton(Icons.Outlined.Redo, "Step Over", enabled = paused, testTag = "debug_step_over_button") {
+            DebugControlButton(Icons.AutoMirrored.Outlined.Redo, "Step Over", enabled = paused, testTag = "debug_step_over_button") {
                 onCommand(DebugStepCommand.STEP_OVER)
             }
             DebugControlButton(Icons.Outlined.SubdirectoryArrowRight, "Step Into", enabled = paused, testTag = "debug_step_into_button") {

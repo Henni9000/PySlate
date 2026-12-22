@@ -176,20 +176,126 @@ object PythonDiagnosticsEngine {
         lines.forEachIndexed { idx, rawLine ->
             val lineNum = idx + 1
             val trimmed = rawLine.trim()
+            val startedInTriple = inTripleQuote != null
 
-            // Track triple quotes naively for multi-line strings
-            if (inTripleQuote != null) {
-                if (rawLine.contains(inTripleQuote!!)) {
-                    inTripleQuote = null
+            // Character-level scan for triple-quoted strings, single-line strings, comments, and brackets
+            var inSingle = false
+            var inDouble = false
+            var escaped = false
+            var hasCodeOutsideStrings = false
+            var cIdx = 0
+            while (cIdx < rawLine.length) {
+                val ch = rawLine[cIdx]
+                val activeTriple = inTripleQuote
+                if (activeTriple != null) {
+                    if (escaped) {
+                        escaped = false
+                        cIdx++
+                        continue
+                    }
+                    if (ch == '\\') {
+                        escaped = true
+                        cIdx++
+                        continue
+                    }
+                    if (rawLine.startsWith(activeTriple, cIdx)) {
+                        inTripleQuote = null
+                        cIdx += 3
+                        continue
+                    }
+                    cIdx++
+                    continue
                 }
-                return@forEachIndexed
+
+                if (inSingle || inDouble) {
+                    if (escaped) {
+                        escaped = false
+                        cIdx++
+                        continue
+                    }
+                    if (ch == '\\') {
+                        escaped = true
+                        cIdx++
+                        continue
+                    }
+                    if ((ch == '\'' && inSingle) || (ch == '"' && inDouble)) {
+                        inSingle = false
+                        inDouble = false
+                    }
+                    cIdx++
+                    continue
+                }
+
+                if (ch == '#') break
+                if (rawLine.startsWith("\"\"\"", cIdx)) {
+                    hasCodeOutsideStrings = true
+                    inTripleQuote = "\"\"\""
+                    cIdx += 3
+                    continue
+                }
+                if (rawLine.startsWith("'''", cIdx)) {
+                    hasCodeOutsideStrings = true
+                    inTripleQuote = "'''"
+                    cIdx += 3
+                    continue
+                }
+                if (ch == '\'') {
+                    hasCodeOutsideStrings = true
+                    inSingle = true
+                    cIdx++
+                    continue
+                }
+                if (ch == '"') {
+                    hasCodeOutsideStrings = true
+                    inDouble = true
+                    cIdx++
+                    continue
+                }
+                if (!ch.isWhitespace()) {
+                    hasCodeOutsideStrings = true
+                }
+                when (ch) {
+                    '(', '[', '{' -> stack.addLast(ch to lineNum)
+                    ')', ']', '}' -> {
+                        val expectedOpen = when (ch) {
+                            ')' -> '('
+                            ']' -> '['
+                            else -> '{'
+                        }
+                        if (stack.isEmpty() || stack.last().first != expectedOpen) {
+                            issues.add(
+                                DiagnosticIssue(
+                                    filePath = filePath,
+                                    line = lineNum,
+                                    column = cIdx + 1,
+                                    message = "Unmatched closing '$ch'",
+                                    code = "E999",
+                                    severity = DiagnosticSeverity.ERROR
+                                )
+                            )
+                        } else {
+                            stack.removeLast()
+                        }
+                    }
+                }
+                cIdx++
             }
-            if (trimmed.startsWith("\"\"\"") && trimmed.indexOf("\"\"\"", 3) == -1) {
-                inTripleQuote = "\"\"\""
-                return@forEachIndexed
+
+            if ((inSingle || inDouble) && !escaped) {
+                issues.add(
+                    DiagnosticIssue(
+                        filePath = filePath,
+                        line = lineNum,
+                        column = rawLine.length.coerceAtLeast(1),
+                        message = "Unterminated string literal",
+                        code = "E999",
+                        severity = DiagnosticSeverity.ERROR
+                    )
+                )
             }
-            if (trimmed.startsWith("'''") && trimmed.indexOf("'''", 3) == -1) {
-                inTripleQuote = "'''"
+
+            val isPureTripleBodyLine = startedInTriple && !hasCodeOutsideStrings
+            if (isPureTripleBodyLine) {
                 return@forEachIndexed
             }
 
@@ -260,70 +366,6 @@ object PythonDiagnosticsEngine {
                         )
                     )
                 }
-            }
-
-            // Bracket stack check outside quotes/comments
-            var inSingle = false
-            var inDouble = false
-            var escaped = false
-            for (cIdx in rawLine.indices) {
-                val ch = rawLine[cIdx]
-                if (escaped) {
-                    escaped = false
-                    continue
-                }
-                if (ch == '\\') {
-                    escaped = true
-                    continue
-                }
-                if (ch == '#' && !inSingle && !inDouble) break
-                if (ch == '\'' && !inDouble) {
-                    inSingle = !inSingle
-                    continue
-                }
-                if (ch == '"' && !inSingle) {
-                    inDouble = !inDouble
-                    continue
-                }
-                if (!inSingle && !inDouble) {
-                    when (ch) {
-                        '(', '[', '{' -> stack.addLast(ch to lineNum)
-                        ')', ']', '}' -> {
-                            val expectedOpen = when (ch) {
-                                ')' -> '('
-                                ']' -> '['
-                                else -> '{'
-                            }
-                            if (stack.isEmpty() || stack.last().first != expectedOpen) {
-                                issues.add(
-                                    DiagnosticIssue(
-                                        filePath = filePath,
-                                        line = lineNum,
-                                        column = cIdx + 1,
-                                        message = "Unmatched closing '$ch'",
-                                        code = "E999",
-                                        severity = DiagnosticSeverity.ERROR
-                                    )
-                                )
-                            } else {
-                                stack.removeLast()
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (inSingle || inDouble) {
-                issues.add(
-                    DiagnosticIssue(
-                        filePath = filePath,
-                        line = lineNum,
-                        column = rawLine.length.coerceAtLeast(1),
-                        message = "Unterminated string literal",
-                        code = "E999",
-                        severity = DiagnosticSeverity.ERROR
-                    )
-                )
             }
         }
 

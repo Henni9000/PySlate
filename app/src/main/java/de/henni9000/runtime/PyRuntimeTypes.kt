@@ -32,17 +32,22 @@ class DebugSessionController {
     @Volatile
     var stopRequested: Boolean = false
 
+    @Volatile
     private var pendingResume: CompletableDeferred<DebugStepCommand>? = null
+    @Volatile
     private var stepMode: DebugStepCommand = DebugStepCommand.CONTINUE
+    @Volatile
     private var stepDepthTarget: Int = Int.MAX_VALUE
 
     fun reset(debugMode: Boolean, initialBreakpoints: Set<Int>) {
+        val stale = pendingResume
+        pendingResume = null
+        stopRequested = false
         isDebugMode = debugMode
         breakpoints = initialBreakpoints
-        stopRequested = false
         stepMode = DebugStepCommand.CONTINUE
         stepDepthTarget = Int.MAX_VALUE
-        pendingResume = null
+        stale?.complete(DebugStepCommand.STOP)
     }
 
     fun sendCommand(command: DebugStepCommand) {
@@ -88,8 +93,14 @@ class DebugSessionController {
 
         val deferred = CompletableDeferred<DebugStepCommand>()
         pendingResume = deferred
+        if (stopRequested) {
+            pendingResume = null
+            throw InterruptedException("Execution stopped by user")
+        }
         val cmd = deferred.await()
-        pendingResume = null
+        if (pendingResume === deferred) {
+            pendingResume = null
+        }
         when (cmd) {
             DebugStepCommand.CONTINUE -> {
                 stepMode = DebugStepCommand.CONTINUE

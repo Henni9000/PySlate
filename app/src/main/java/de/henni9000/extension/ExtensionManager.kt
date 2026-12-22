@@ -23,11 +23,27 @@ class ExtensionManager(private val context: Context) {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
+        .followSslRedirects(false)
         .build()
 
     private val defaultRegistryUrl = "https://raw.githubusercontent.com/Henni9000/PySlate/main/community-extensions/registry.json"
 
     fun getExtensionsDir(): File = extensionsDir
+
+    private fun isSafeExtensionId(id: String): Boolean =
+        id.matches(Regex("^[a-zA-Z0-9._-]+$")) &&
+            id != "." &&
+            id != ".." &&
+            !id.contains("..") &&
+            id.lowercase() !in BUILTIN_EXTENSION_IDS
+
+    private fun resolveExtensionDir(id: String): File? {
+        if (!isSafeExtensionId(id)) return null
+        val rootCanon = runCatching { extensionsDir.canonicalFile }.getOrNull() ?: return null
+        val target = File(extensionsDir, id)
+        val targetCanon = runCatching { target.canonicalFile }.getOrNull() ?: return null
+        return if (targetCanon.parentFile == rootCanon) target else null
+    }
 
     suspend fun listInstalledExtensions(disabledIds: Set<String>): List<IdeExtension> = withContext(Dispatchers.IO) {
         val out = mutableListOf<IdeExtension>()
@@ -93,7 +109,8 @@ class ExtensionManager(private val context: Context) {
             if (manifestFile.isFile) {
                 runCatching {
                     val json = JSONObject(manifestFile.readText())
-                    val id = json.optString("id", extFolder.name)
+                    val id = json.optString("id", extFolder.name).trim()
+                    if (!isSafeExtensionId(id) || id != extFolder.name) return@runCatching
                     val name = json.optString("name", id)
                     val version = json.optString("version", "1.0.0")
                     val desc = json.optString("description", "Community extension")
@@ -128,12 +145,16 @@ class ExtensionManager(private val context: Context) {
         fetchCommunityExtensionsRegistry(customRegistryUrl)
 
     suspend fun fetchCommunityExtensionsRegistry(customRegistryUrl: String? = null): List<IdeExtension> = withContext(Dispatchers.IO) {
-        val targetUrl = customRegistryUrl?.ifBlank { null } ?: defaultRegistryUrl
+        val targetUrl = customRegistryUrl?.trim()?.ifBlank { null } ?: defaultRegistryUrl
+        if (!targetUrl.startsWith("https://", ignoreCase = true)) {
+            return@withContext getBundledCommunityRegistry()
+        }
         val remoteList = runCatching {
             val req = Request.Builder().url(targetUrl).build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string() ?: return@use null
+                if (body.length > MAX_REGISTRY_JSON_CHARS) return@use null
                 parseRegistryJson(body)
             }
         }.getOrNull()
@@ -152,8 +173,8 @@ class ExtensionManager(private val context: Context) {
         for (i in 0 until array.length()) {
             val obj = array.getJSONObject(i)
             val id = obj.optString("id")
-            if (id.isBlank()) continue
-            val installedFolder = File(extensionsDir, id)
+            if (!isSafeExtensionId(id)) continue
+            val installedFolder = resolveExtensionDir(id) ?: continue
             list.add(
                 IdeExtension(
                     id = id,
@@ -165,7 +186,7 @@ class ExtensionManager(private val context: Context) {
                     source = ExtensionSource.COMMUNITY_GITHUB,
                     capabilities = parseCapabilities(obj.optJSONArray("capabilities")),
                     permissions = parseStringList(obj.optJSONArray("permissions")),
-                    repoUrl = obj.optString("repoUrl", "").takeIf { it.startsWith("http") },
+                    repoUrl = obj.optString("repoUrl", "").takeIf { it.startsWith("https://", ignoreCase = true) },
                     isInstalled = installedFolder.isDirectory && File(installedFolder, "manifest.json").isFile
                 )
             )
@@ -213,7 +234,7 @@ class ExtensionManager(private val context: Context) {
     }
 
     suspend fun installCommunityExtension(ext: IdeExtension): Boolean = withContext(Dispatchers.IO) {
-        val targetFolder = File(extensionsDir, ext.id).apply { mkdirs() }
+        val targetFolder = resolveExtensionDir(ext.id)?.apply { mkdirs() } ?: return@withContext false
         runCatching {
             // Write standard manifest
             val manifest = JSONObject().apply {
@@ -270,58 +291,84 @@ class ExtensionManager(private val context: Context) {
     }
 
     private fun installExtensionFromZipInternal(zipStream: InputStream): IdeExtension? {
-        return runCatching {
-            var extId = "local_ext_" + System.currentTimeMillis()
-            val tempFolder = File(context.cacheDir, "temp_ext_${System.currentTimeMillis()}").apply { mkdirs() }
-            ZipInputStream(zipStream.buffered()).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    val name = entry.name.replace('\\', '/')
-                    if (!entry.isDirectory && !name.contains("..") && !name.startsWith("/")) {
-                        val out = File(tempFolder, name)
-                        out.parentFile?.mkdirs()
-                        out.outputStream().use { zis.copyTo(it) }
+        val tempFolder = File(context.cacheDir, "temp_ext_${System.nanoTime()}").apply { mkdirs() }
+        return try {
+            runCatching {
+                var extId = "local_ext_" + System.currentTimeMillis()
+                val tempCanonical = tempFolder.canonicalPath
+                ZipInputStream(zipStream.buffered()).use { zis ->
+                    var entryCount = 0
+                    var totalBytes = 0L
+                    val buf = ByteArray(8192)
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (++entryCount > MAX_ZIP_ENTRIES) {
+                            throw SecurityException("Extension archive exceeds maximum entry count ($MAX_ZIP_ENTRIES)")
+                        }
+                        val name = entry.name.replace('\\', '/')
+                        val hasDotDotSegment = name.split('/').any { it == ".." }
+                        if (!entry.isDirectory && name.isNotBlank() && !name.startsWith("/") && !hasDotDotSegment) {
+                            val out = File(tempFolder, name)
+                            val outCanonical = out.canonicalPath
+                            if (outCanonical.startsWith(tempCanonical + File.separator)) {
+                                out.parentFile?.mkdirs()
+                                var entryBytes = 0L
+                                out.outputStream().use { fos ->
+                                    while (true) {
+                                        val read = zis.read(buf)
+                                        if (read <= 0) break
+                                        entryBytes += read
+                                        totalBytes += read
+                                        if (entryBytes > MAX_ZIP_SINGLE_ENTRY_BYTES || totalBytes > MAX_ZIP_TOTAL_BYTES) {
+                                            throw SecurityException("Extension archive exceeds maximum extracted size limit")
+                                        }
+                                        fos.write(buf, 0, read)
+                                    }
+                                }
+                            }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
                     }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
                 }
-            }
 
-            val manifest = File(tempFolder, "manifest.json").takeIf { it.isFile }
-                ?: tempFolder.listFiles()?.firstOrNull { File(it, "manifest.json").isFile }?.let { File(it, "manifest.json") }
+                val manifest = File(tempFolder, "manifest.json").takeIf { it.isFile }
+                    ?: tempFolder.listFiles()?.firstOrNull { File(it, "manifest.json").isFile }?.let { File(it, "manifest.json") }
 
-            if (manifest != null) {
-                val json = JSONObject(manifest.readText())
-                extId = json.optString("id", extId)
-                val destDir = File(extensionsDir, extId).apply { mkdirs() }
-                manifest.parentFile?.copyRecursively(destDir, overwrite = true)
-                val installedExt = IdeExtension(
-                    id = extId,
-                    name = json.optString("name", extId),
-                    version = json.optString("version", "1.0.0"),
-                    description = json.optString("description", "Local sideloaded extension"),
-                    enabled = true,
-                    author = json.optString("author", "Local"),
-                    source = ExtensionSource.LOCAL,
-                    capabilities = parseCapabilities(json.optJSONArray("capabilities")),
-                    permissions = parseStringList(json.optJSONArray("permissions")),
-                    hookScriptPath = File(destDir, "hooks.py").takeIf { it.isFile }?.absolutePath,
-                    isInstalled = true
-                )
-                tempFolder.deleteRecursively()
-                installedExt
-            } else {
-                tempFolder.deleteRecursively()
-                null
-            }
-        }.getOrNull()
+                if (manifest != null) {
+                    val json = JSONObject(manifest.readText())
+                    if (json.has("id")) {
+                        extId = json.optString("id", "").trim()
+                    }
+                    val destDir = resolveExtensionDir(extId) ?: return@runCatching null
+                    destDir.mkdirs()
+                    manifest.parentFile?.copyRecursively(destDir, overwrite = true)
+                    IdeExtension(
+                        id = extId,
+                        name = json.optString("name", extId),
+                        version = json.optString("version", "1.0.0"),
+                        description = json.optString("description", "Local sideloaded extension"),
+                        enabled = true,
+                        author = json.optString("author", "Local"),
+                        source = ExtensionSource.LOCAL,
+                        capabilities = parseCapabilities(json.optJSONArray("capabilities")),
+                        permissions = parseStringList(json.optJSONArray("permissions")),
+                        hookScriptPath = File(destDir, "hooks.py").takeIf { it.isFile }?.absolutePath,
+                        isInstalled = true
+                    )
+                } else {
+                    null
+                }
+            }.getOrNull()
+        } finally {
+            tempFolder.deleteRecursively()
+        }
     }
 
     suspend fun uninstallExtension(id: String): Boolean = withContext(Dispatchers.IO) {
-        val folder = File(extensionsDir, id)
+        val folder = resolveExtensionDir(id) ?: return@withContext false
         if (folder.isDirectory) {
             folder.deleteRecursively()
-            true
         } else false
     }
 
@@ -337,8 +384,8 @@ class ExtensionManager(private val context: Context) {
             val manifestFile = File(folder, "manifest.json")
             val hookFile = File(folder, "hooks.py")
             if (manifestFile.isFile && hookFile.isFile) {
-                val id = runCatching { JSONObject(manifestFile.readText()).optString("id", folder.name) }.getOrDefault(folder.name)
-                if (id in enabledExtensionIds) {
+                val id = runCatching { JSONObject(manifestFile.readText()).optString("id", folder.name).trim() }.getOrDefault("")
+                if (isSafeExtensionId(id) && id == folder.name && id in enabledExtensionIds) {
                     val transformed = try {
                         kotlinx.coroutines.withTimeout(timeoutMs) {
                             val interp = de.henni9000.runtime.PythonInterpreter(
@@ -374,16 +421,17 @@ class ExtensionManager(private val context: Context) {
             extensionsDir.listFiles()?.filter { it.isDirectory }?.forEach { folder ->
                 val manifestFile = File(folder, "manifest.json")
                 val snippetsFile = File(folder, "snippets.json")
-                if (manifestFile.isFile && snippetsFile.isFile) {
-                    val id = runCatching { JSONObject(manifestFile.readText()).optString("id", folder.name) }.getOrDefault(folder.name)
-                    if (id in enabledExtensionIds) {
+                if (manifestFile.isFile && snippetsFile.isFile && snippetsFile.length() <= MAX_SNIPPETS_JSON_BYTES) {
+                    val id = runCatching { JSONObject(manifestFile.readText()).optString("id", folder.name).trim() }.getOrDefault("")
+                    if (isSafeExtensionId(id) && id == folder.name && id in enabledExtensionIds) {
                         runCatching {
                             val arr = JSONArray(snippetsFile.readText())
-                            for (i in 0 until arr.length()) {
+                            val limit = arr.length().coerceAtMost(MAX_SNIPPETS_PER_EXTENSION)
+                            for (i in 0 until limit) {
                                 val obj = arr.getJSONObject(i)
-                                val trigger = obj.optString("trigger")
-                                val title = obj.optString("title", trigger)
-                                val code = obj.optString("code")
+                                val trigger = obj.optString("trigger").take(80)
+                                val title = obj.optString("title", trigger).take(120)
+                                val code = obj.optString("code").take(8_000)
                                 if (trigger.isNotBlank() && code.isNotBlank()) {
                                     out.add(Triple(trigger, title, code))
                                 }
@@ -417,5 +465,18 @@ class ExtensionManager(private val context: Context) {
 
     companion object {
         const val HOOK_EXECUTION_TIMEOUT_MS = 1_500L
+        const val MAX_ZIP_ENTRIES = 500
+        const val MAX_ZIP_SINGLE_ENTRY_BYTES = 2L * 1024L * 1024L
+        const val MAX_ZIP_TOTAL_BYTES = 8L * 1024L * 1024L
+        const val MAX_REGISTRY_JSON_CHARS = 1_000_000
+        const val MAX_SNIPPETS_JSON_BYTES = 512L * 1024L
+        const val MAX_SNIPPETS_PER_EXTENSION = 200
+        val BUILTIN_EXTENSION_IDS = setOf(
+            "ruff-lint",
+            "black-fmt",
+            "pytest-runner",
+            "doc-hover",
+            "manifest-watch"
+        )
     }
 }

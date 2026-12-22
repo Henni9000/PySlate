@@ -106,6 +106,8 @@ class WorkspaceRepository(private val context: Context) {
     }
 
     companion object {
+        const val MAX_SEARCHABLE_FILE_BYTES = 5L * 1024L * 1024L
+
         fun starterMainPy(): String {
             val q = "\"\"\""
             return """
@@ -161,11 +163,22 @@ class WorkspaceRepository(private val context: Context) {
             """.trimMargin()
         }
 
-        fun sanitizeProjectName(raw: String, fallback: String = "project"): String =
-            raw.trim()
+        fun sanitizeProjectName(raw: String, fallback: String = "project"): String {
+            val cleaned = raw.trim()
                 .replace(Regex("""[^a-zA-Z0-9_\-.]"""), "_")
-                .trim('_')
-                .ifBlank { fallback }
+                .replace(Regex("""\.{2,}"""), "_")
+                .trim('_', '.')
+            return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") fallback else cleaned
+        }
+
+        internal fun resolveWithin(baseDir: File, relativePath: String): File? {
+            val cleanRel = relativePath.trim().trimStart('/', '\\')
+            if (cleanRel.isBlank()) return null
+            val baseCanon = runCatching { baseDir.canonicalPath }.getOrNull() ?: return null
+            val target = File(baseDir, cleanRel)
+            val targetCanon = runCatching { target.canonicalPath }.getOrNull() ?: return null
+            return if (targetCanon.startsWith(baseCanon + File.separator)) target else null
+        }
     }
 
     suspend fun listLocalProjects(): List<File> = withContext(Dispatchers.IO) {
@@ -253,20 +266,31 @@ class WorkspaceRepository(private val context: Context) {
     }
 
     suspend fun renameLocalProject(oldName: String, newName: String): File? = withContext(Dispatchers.IO) {
+        if (oldName.isBlank() || oldName == "." || oldName == ".." || oldName.contains('/') || oldName.contains('\\')) {
+            return@withContext null
+        }
         val cleanNew = sanitizeProjectName(newName, "")
         if (cleanNew.isBlank() || cleanNew == "imported_files") return@withContext null
+        val rootCanon = runCatching { workspacesRoot.canonicalFile }.getOrNull() ?: return@withContext null
         val oldDir = File(workspacesRoot, oldName)
+        if (runCatching { oldDir.canonicalFile.parentFile }.getOrNull() != rootCanon) return@withContext null
         if (!oldDir.exists() || !oldDir.isDirectory) return@withContext null
         if (oldName == cleanNew) return@withContext oldDir
         val newDir = File(workspacesRoot, cleanNew)
+        if (runCatching { newDir.canonicalFile.parentFile }.getOrNull() != rootCanon) return@withContext null
         if (newDir.exists()) return@withContext null
         if (oldDir.renameTo(newDir)) newDir else null
     }
 
     suspend fun deleteLocalProject(name: String): Boolean = withContext(Dispatchers.IO) {
+        if (name.isBlank() || name == "." || name == ".." || name.contains('/') || name.contains('\\')) {
+            return@withContext false
+        }
         val projects = listLocalProjects()
         if (projects.size <= 1) return@withContext false
+        val rootCanon = runCatching { workspacesRoot.canonicalFile }.getOrNull() ?: return@withContext false
         val target = File(workspacesRoot, name)
+        if (runCatching { target.canonicalFile.parentFile }.getOrNull() != rootCanon) return@withContext false
         if (!target.exists() || !target.isDirectory) return@withContext false
         target.deleteRecursively()
     }
@@ -397,6 +421,7 @@ class WorkspaceRepository(private val context: Context) {
             if (copied.isSuccess) {
                 imported.add(destFile)
             } else {
+                destFile.delete()
                 warnings.add("Skipped $safeName: ${copied.exceptionOrNull()?.message ?: "read error"}")
             }
         }
@@ -431,7 +456,17 @@ class WorkspaceRepository(private val context: Context) {
         var createdDirs = if (preserveRootFolderName) 1 else 0
         val warnings = mutableListOf<String>()
 
-        fun copyChildren(parentDocId: String, destFolder: File) {
+        val maxDepth = 24
+        val maxFiles = 5_000
+        val maxTotalBytes = 256L * 1024L * 1024L
+        var totalBytesCopied = 0L
+        val targetRootCanon = runCatching { targetRoot.canonicalFile }.getOrNull()
+
+        fun copyChildren(parentDocId: String, destFolder: File, depth: Int) {
+            if (depth > maxDepth || imported.size >= maxFiles || totalBytesCopied >= maxTotalBytes) {
+                warnings.add("Stopped SAF import: safety limit reached")
+                return
+            }
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
             val projection = arrayOf(
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -448,6 +483,10 @@ class WorkspaceRepository(private val context: Context) {
                         return@use
                     }
                     while (cursor.moveToNext()) {
+                        if (imported.size >= maxFiles || totalBytesCopied >= maxTotalBytes) {
+                            warnings.add("Stopped SAF import: safety limit reached")
+                            break
+                        }
                         val docId = runCatching { cursor.getString(idIdx) }.getOrNull() ?: continue
                         val rawName = runCatching { cursor.getString(nameIdx) }.getOrNull() ?: continue
                         if (rawName in setOf("__pycache__", ".git", "venv", ".venv", ".DS_Store")) continue
@@ -455,22 +494,44 @@ class WorkspaceRepository(private val context: Context) {
                         val mime = if (mimeIdx >= 0) runCatching { cursor.getString(mimeIdx) }.getOrNull() ?: "" else ""
                         if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                             val sub = File(destFolder, safeName)
+                            val subCanon = runCatching { sub.canonicalFile }.getOrNull()
+                            if (targetRootCanon != null && (subCanon == null || !subCanon.path.startsWith(targetRootCanon.path + File.separator))) {
+                                warnings.add("Skipped unsafe folder $safeName")
+                                continue
+                            }
                             if (!sub.exists()) createdDirs++
                             sub.mkdirs()
-                            copyChildren(docId, sub)
+                            copyChildren(docId, sub, depth + 1)
                         } else {
                             val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                             val outFile = File(destFolder, safeName)
+                            val outCanon = runCatching { outFile.canonicalFile }.getOrNull()
+                            if (targetRootCanon != null && (outCanon == null || !outCanon.path.startsWith(targetRootCanon.path + File.separator))) {
+                                warnings.add("Skipped unsafe file $safeName")
+                                continue
+                            }
                             val res = runCatching {
                                 context.contentResolver.openInputStream(docUri)?.use { input ->
                                     FileOutputStream(outFile).use { output ->
-                                        input.copyTo(output)
+                                        val buf = ByteArray(8192)
+                                        var fileBytes = 0L
+                                        while (true) {
+                                            val n = input.read(buf)
+                                            if (n == -1) break
+                                            fileBytes += n
+                                            if (totalBytesCopied + fileBytes > maxTotalBytes) {
+                                                throw IllegalStateException("Archive exceeds 256 MB import limit")
+                                            }
+                                            output.write(buf, 0, n)
+                                        }
+                                        totalBytesCopied += fileBytes
                                     }
                                 } ?: error("Stream unavailable")
                             }
                             if (res.isSuccess) {
                                 imported.add(outFile)
                             } else {
+                                outFile.delete()
                                 warnings.add("Failed $safeName")
                             }
                         }
@@ -482,7 +543,7 @@ class WorkspaceRepository(private val context: Context) {
             }
         }
 
-        copyChildren(rootDocId, targetRoot)
+        copyChildren(rootDocId, targetRoot, 0)
         ImportResult(
             importedFiles = imported.size,
             createdFolders = createdDirs,
@@ -565,16 +626,19 @@ class WorkspaceRepository(private val context: Context) {
         // First scan entry names with bounded buffer to see if the ZIP wraps everything in a single root folder
         val entryNames = mutableListOf<String>()
         var rawEntryCount = 0
+        val maxZipEntries = 5_000
         ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
             while (true) {
-                val entry = zis.nextEntry ?: break
-                rawEntryCount++
+                val entry = runCatching { zis.nextEntry }.getOrNull() ?: break
+                if (++rawEntryCount > maxZipEntries) {
+                    throw IllegalStateException("ZIP archive exceeds maximum entry limit ($maxZipEntries)")
+                }
                 val norm = entry.name.replace('\\', '/').trimStart('/')
                 val isTraversal = norm.split('/').any { it == ".." }
                 if (norm.isNotBlank() && !norm.startsWith("__MACOSX/") && !isTraversal) {
                     entryNames.add(norm)
                 }
-                zis.closeEntry()
+                runCatching { zis.closeEntry() }
             }
         }
         if (rawEntryCount == 0) {
@@ -602,10 +666,17 @@ class WorkspaceRepository(private val context: Context) {
         val createdFolders = mutableSetOf<String>()
         val warnings = mutableListOf<String>()
         val maxSingleEntryBytes = 64L * 1024L * 1024L
+        val maxTotalArchiveBytes = 256L * 1024L * 1024L
+        var totalExtractedBytes = 0L
+        var extractedEntryCount = 0
 
         ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
             while (true) {
                 val entry = runCatching { zis.nextEntry }.getOrNull() ?: break
+                if (++extractedEntryCount > maxZipEntries) {
+                    warnings.add("Stopped extraction: archive exceeds $maxZipEntries entries")
+                    break
+                }
                 var relName = entry.name.replace('\\', '/').trimStart('/')
                 if (stripPrefix != null && relName.startsWith(stripPrefix)) {
                     relName = relName.removePrefix(stripPrefix)
@@ -645,8 +716,12 @@ class WorkspaceRepository(private val context: Context) {
                                 val read = zis.read(buf)
                                 if (read <= 0) break
                                 written += read
+                                totalExtractedBytes += read
                                 if (written > maxSingleEntryBytes) {
                                     error("Entry exceeds 64 MB limit")
+                                }
+                                if (totalExtractedBytes > maxTotalArchiveBytes) {
+                                    error("Archive exceeds 256 MB extracted size limit")
                                 }
                                 fos.write(buf, 0, read)
                             }
@@ -986,8 +1061,8 @@ class WorkspaceRepository(private val context: Context) {
 
     suspend fun createLocalFile(projectDir: File, relativePath: String, initialContent: String = ""): WorkspaceFileNode =
         withContext(Dispatchers.IO) {
-            val cleanRel = relativePath.trim().trimStart('/')
-            val target = File(projectDir, cleanRel)
+            val target = resolveWithin(projectDir, relativePath)
+                ?: throw IllegalArgumentException("Invalid file path: $relativePath")
             target.parentFile?.mkdirs()
             if (!target.exists()) {
                 target.writeText(initialContent)
@@ -1002,17 +1077,25 @@ class WorkspaceRepository(private val context: Context) {
         }
 
     suspend fun createLocalFolder(projectDir: File, relativePath: String) = withContext(Dispatchers.IO) {
-        val cleanRel = relativePath.trim().trimStart('/')
-        File(projectDir, cleanRel).mkdirs()
+        val target = resolveWithin(projectDir, relativePath)
+            ?: throw IllegalArgumentException("Invalid folder path: $relativePath")
+        target.mkdirs()
     }
 
     suspend fun renameLocalFile(projectDir: File, oldAbsolutePath: String, newName: String): WorkspaceFileNode? =
         withContext(Dispatchers.IO) {
+            val projCanon = runCatching { projectDir.canonicalPath }.getOrNull() ?: return@withContext null
             val oldFile = File(oldAbsolutePath)
-            if (!oldFile.exists()) return@withContext null
+            val oldCanon = runCatching { oldFile.canonicalPath }.getOrNull() ?: return@withContext null
+            if (!oldCanon.startsWith(projCanon + File.separator) || !oldFile.exists()) return@withContext null
             val cleanName = newName.trim()
-            if (cleanName.isBlank()) return@withContext null
-            val target = File(oldFile.parentFile, cleanName)
+            if (cleanName.isBlank() || cleanName == "." || cleanName == ".." || cleanName.contains('/') || cleanName.contains('\\')) {
+                return@withContext null
+            }
+            val parent = oldFile.parentFile ?: return@withContext null
+            val target = File(parent, cleanName)
+            val targetCanon = runCatching { target.canonicalPath }.getOrNull() ?: return@withContext null
+            if (!targetCanon.startsWith(projCanon + File.separator)) return@withContext null
             if (oldFile.renameTo(target)) {
                 WorkspaceFileNode(
                     name = target.name,
@@ -1025,7 +1108,10 @@ class WorkspaceRepository(private val context: Context) {
         }
 
     suspend fun deleteLocalFile(absolutePath: String): Boolean = withContext(Dispatchers.IO) {
+        val rootCanon = runCatching { workspacesRoot.canonicalPath }.getOrNull() ?: return@withContext false
         val file = File(absolutePath)
+        val fileCanon = runCatching { file.canonicalPath }.getOrNull() ?: return@withContext false
+        if (!fileCanon.startsWith(rootCanon + File.separator)) return@withContext false
         if (!file.exists()) return@withContext false
         file.deleteRecursively()
     }
@@ -1144,13 +1230,14 @@ class WorkspaceRepository(private val context: Context) {
                 if (node.isDirectory) {
                     visit(node.children)
                 } else if (scope == SearchScope.WORKSPACE || node.relativePath == targetRelativePath) {
-                    if (isSearchableTextFile(node.name)) {
+                    if (isSearchableTextFile(node.name) && node.sizeBytes <= MAX_SEARCHABLE_FILE_BYTES) {
                         visitedRelPaths.add(node.relativePath)
                         val content = openTabsMap[node.relativePath] ?: runCatching {
                             if (node.isSafUri && node.safUriString != null) {
                                 context.contentResolver.openInputStream(node.safUriString.toUri())?.bufferedReader()?.use { it.readText() } ?: ""
                             } else {
-                                File(node.absolutePath).readText()
+                                val f = File(node.absolutePath)
+                                if (f.length() <= MAX_SEARCHABLE_FILE_BYTES) f.readText() else ""
                             }
                         }.getOrDefault("")
                         scanContent(node.name, node.relativePath, node.absolutePath, node.safUriString, content)
@@ -1180,7 +1267,10 @@ class WorkspaceRepository(private val context: Context) {
         openTabsMap: Map<String, String> = emptyMap()
     ): ReplaceResult = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext ReplaceResult(0, 0)
-        val options = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+        val options = buildSet {
+            if (!caseSensitive) add(RegexOption.IGNORE_CASE)
+            if (useRegex) add(RegexOption.MULTILINE)
+        }
         val regex = try {
             val basePattern = if (useRegex) query else Regex.escape(query)
             val finalPattern = if (wholeWord) "\\b$basePattern\\b" else basePattern
@@ -1188,6 +1278,7 @@ class WorkspaceRepository(private val context: Context) {
         } catch (_: Exception) {
             return@withContext ReplaceResult(0, 0)
         }
+        val safeReplacement = if (useRegex) replacement else Regex.escapeReplacement(replacement)
 
         var filesChanged = 0
         var totalReplaced = 0
@@ -1199,19 +1290,20 @@ class WorkspaceRepository(private val context: Context) {
                 if (node.isDirectory) {
                     visit(node.children)
                 } else if (scope == SearchScope.WORKSPACE || node.relativePath == targetRelativePath) {
-                    if (isSearchableTextFile(node.name)) {
+                    if (isSearchableTextFile(node.name) && node.sizeBytes <= MAX_SEARCHABLE_FILE_BYTES) {
                         visitedRelPaths.add(node.relativePath)
                         val original = openTabsMap[node.relativePath] ?: runCatching {
                             if (node.isSafUri && node.safUriString != null) {
                                 context.contentResolver.openInputStream(node.safUriString.toUri())?.bufferedReader()?.use { it.readText() } ?: ""
                             } else {
-                                File(node.absolutePath).readText()
+                                val f = File(node.absolutePath)
+                                if (f.length() <= MAX_SEARCHABLE_FILE_BYTES) f.readText() else ""
                             }
                         }.getOrDefault("")
 
                         val matchCount = regex.findAll(original).count()
                         if (matchCount > 0) {
-                            val updated = regex.replace(original, replacement)
+                            val updated = regex.replace(original, safeReplacement)
                             totalReplaced += matchCount
                             filesChanged++
                             if (openTabsMap.containsKey(node.relativePath)) {
@@ -1237,7 +1329,7 @@ class WorkspaceRepository(private val context: Context) {
             openTabsMap[targetRelativePath]?.let { original ->
                 val matchCount = regex.findAll(original).count()
                 if (matchCount > 0) {
-                    val updated = regex.replace(original, replacement)
+                    val updated = regex.replace(original, safeReplacement)
                     totalReplaced += matchCount
                     filesChanged++
                     updatedTabs[targetRelativePath] = updated

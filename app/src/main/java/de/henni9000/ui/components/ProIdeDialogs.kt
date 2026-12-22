@@ -304,11 +304,11 @@ fun PackageVersionPickerDialog(
                                             )
                                         }
                                     }
-                                    if (rel.requiresPython != null || rel.uploadDate != null) {
+                                    if (!rel.requiresPython.isNullOrBlank() || rel.uploadDate.isNotBlank()) {
                                         Text(
                                             text = listOfNotNull(
-                                                rel.requiresPython?.let { "Py $it" },
-                                                rel.uploadDate
+                                                rel.requiresPython?.takeIf { it.isNotBlank() }?.let { "Py $it" },
+                                                rel.uploadDate.takeIf { it.isNotBlank() }
                                             ).joinToString(" · "),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = SlateMutedGray

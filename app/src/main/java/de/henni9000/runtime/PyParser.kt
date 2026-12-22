@@ -109,7 +109,16 @@ object PyParser {
         return lastTopColon
     }
 
-    private fun parseBlock(nodes: List<RawBlockNode>): List<PyAstStmt> {
+    private const val MAX_PARSE_DEPTH = 128
+
+    private fun parseBlock(nodes: List<RawBlockNode>, depth: Int = 0): List<PyAstStmt> {
+        if (depth > MAX_PARSE_DEPTH) {
+            throw PyInterpreterException(
+                "RecursionError: maximum nesting depth exceeded while parsing",
+                nodes.firstOrNull()?.line ?: 0,
+                "RecursionError"
+            )
+        }
         val result = mutableListOf<PyAstStmt>()
         val pendingDecorators = mutableListOf<List<PyToken>>()
         var i = 0
@@ -131,30 +140,30 @@ object PyParser {
             if (first.type == PyTokenType.IDENT) {
                 when (first.text) {
                     "def", "async" -> if (first.text == "def" || toks.getOrNull(1)?.text == "def") {
-                        result.add(parseFuncDef(node, pendingDecorators.toList()))
+                        result.add(parseFuncDef(node, pendingDecorators.toList(), depth + 1))
                         pendingDecorators.clear()
                         i++
                         continue
                     }
                     "class" -> {
-                        result.add(parseClassDef(node, pendingDecorators.toList()))
+                        result.add(parseClassDef(node, pendingDecorators.toList(), depth + 1))
                         pendingDecorators.clear()
                         i++
                         continue
                     }
                     "if" -> {
                         pendingDecorators.clear()
-                        val branches = mutableListOf(IfBranch(node.line, toks.drop(1), parseBlock(node.children)))
+                        val branches = mutableListOf(IfBranch(node.line, toks.drop(1), parseBlock(node.children, depth + 1)))
                         var elseBody: List<PyAstStmt> = emptyList()
                         var j = i + 1
                         while (j < nodes.size) {
                             val next = nodes[j]
                             val head = next.tokens.firstOrNull()?.text
                             if (head == "elif") {
-                                branches.add(IfBranch(next.line, next.tokens.drop(1), parseBlock(next.children)))
+                                branches.add(IfBranch(next.line, next.tokens.drop(1), parseBlock(next.children, depth + 1)))
                                 j++
                             } else if (head == "else" && next.tokens.size == 1) {
-                                elseBody = parseBlock(next.children)
+                                elseBody = parseBlock(next.children, depth + 1)
                                 j++
                                 break
                             } else {
@@ -172,11 +181,11 @@ object PyParser {
                         if (inIdx <= 0) throw PyInterpreterException("SyntaxError: invalid for loop syntax", node.line, "SyntaxError")
                         val target = parseTarget(header.subList(0, inIdx), node.line)
                         val iterToks = header.subList(inIdx + 1, header.size)
-                        val body = parseBlock(node.children)
+                        val body = parseBlock(node.children, depth + 1)
                         var elseBody: List<PyAstStmt> = emptyList()
                         var nextIdx = i + 1
                         if (nextIdx < nodes.size && nodes[nextIdx].tokens.let { it.size == 1 && it[0].text == "else" }) {
-                            elseBody = parseBlock(nodes[nextIdx].children)
+                            elseBody = parseBlock(nodes[nextIdx].children, depth + 1)
                             nextIdx++
                         }
                         result.add(ForStmt(node.line, target, iterToks, body, elseBody))
@@ -186,11 +195,11 @@ object PyParser {
                     "while" -> {
                         pendingDecorators.clear()
                         val condToks = toks.drop(1)
-                        val body = parseBlock(node.children)
+                        val body = parseBlock(node.children, depth + 1)
                         var elseBody: List<PyAstStmt> = emptyList()
                         var nextIdx = i + 1
                         if (nextIdx < nodes.size && nodes[nextIdx].tokens.let { it.size == 1 && it[0].text == "else" }) {
-                            elseBody = parseBlock(nodes[nextIdx].children)
+                            elseBody = parseBlock(nodes[nextIdx].children, depth + 1)
                             nextIdx++
                         }
                         result.add(WhileStmt(node.line, condToks, body, elseBody))
@@ -211,13 +220,13 @@ object PyParser {
                                 WithItem(itemToks, null)
                             }
                         }
-                        result.add(WithStmt(node.line, items, parseBlock(node.children)))
+                        result.add(WithStmt(node.line, items, parseBlock(node.children, depth + 1)))
                         i++
                         continue
                     }
                     "try" -> if (toks.size == 1) {
                         pendingDecorators.clear()
-                        val tryBody = parseBlock(node.children)
+                        val tryBody = parseBlock(node.children, depth + 1)
                         val excepts = mutableListOf<ExceptClause>()
                         var elseBody: List<PyAstStmt> = emptyList()
                         var finallyBody: List<PyAstStmt> = emptyList()
@@ -227,15 +236,15 @@ object PyParser {
                             val bHead = branch.tokens.firstOrNull()?.text
                             when {
                                 bHead == "except" -> {
-                                    excepts.add(parseExceptClause(branch))
+                                    excepts.add(parseExceptClause(branch, depth + 1))
                                     k++
                                 }
                                 bHead == "else" && branch.tokens.size == 1 -> {
-                                    elseBody = parseBlock(branch.children)
+                                    elseBody = parseBlock(branch.children, depth + 1)
                                     k++
                                 }
                                 bHead == "finally" && branch.tokens.size == 1 -> {
-                                    finallyBody = parseBlock(branch.children)
+                                    finallyBody = parseBlock(branch.children, depth + 1)
                                     k++
                                     break
                                 }
@@ -259,7 +268,7 @@ object PyParser {
                                 line = cNode.line,
                                 pattern = parsePattern(patToks),
                                 guardTokens = guardToks,
-                                body = parseBlock(cNode.children)
+                                body = parseBlock(cNode.children, depth + 1)
                             )
                         }
                         result.add(MatchStmt(node.line, subjectToks, cases))
@@ -276,7 +285,7 @@ object PyParser {
         return result
     }
 
-    private fun parseFuncDef(node: RawBlockNode, decorators: List<List<PyToken>>): FuncDefStmt {
+    private fun parseFuncDef(node: RawBlockNode, decorators: List<List<PyToken>>, depth: Int): FuncDefStmt {
         val toks = node.tokens
         val isAsync = toks.firstOrNull()?.text == "async"
         val defIdx = if (isAsync) 1 else 0
@@ -287,7 +296,7 @@ object PyParser {
         val closeIdx = if (openIdx != -1) findMatchingDelimiter(toks, openIdx, "(", ")") else -1
         val paramToks = if (openIdx != -1 && closeIdx > openIdx) toks.subList(openIdx + 1, closeIdx) else emptyList()
         val params = parseParamDefs(paramToks)
-        val body = parseBlock(node.children)
+        val body = parseBlock(node.children, depth)
         return FuncDefStmt(
             line = node.line,
             name = fnName,
@@ -299,7 +308,7 @@ object PyParser {
         )
     }
 
-    private fun parseClassDef(node: RawBlockNode, decorators: List<List<PyToken>>): ClassDefStmt {
+    private fun parseClassDef(node: RawBlockNode, decorators: List<List<PyToken>>, depth: Int): ClassDefStmt {
         val toks = node.tokens
         val clsName = toks.getOrNull(1)?.text
             ?: throw PyInterpreterException("SyntaxError: expected class name", node.line, "SyntaxError")
@@ -314,12 +323,12 @@ object PyParser {
             line = node.line,
             name = clsName,
             baseExprs = baseExprs,
-            body = parseBlock(node.children),
+            body = parseBlock(node.children, depth),
             decorators = decorators
         )
     }
 
-    private fun parseExceptClause(node: RawBlockNode): ExceptClause {
+    private fun parseExceptClause(node: RawBlockNode, depth: Int): ExceptClause {
         val header = node.tokens.drop(1)
         val asIdx = findTopLevelIdent(header, "as")
         val typePart = if (asIdx != -1) header.subList(0, asIdx) else header
@@ -329,7 +338,7 @@ object PyParser {
         val typeNames = splitTopLevelSymbol(unwrapped, ",")
             .filter { it.isNotEmpty() }
             .map { tokensToCompactText(it) }
-        return ExceptClause(node.line, typeNames, alias, parseBlock(node.children))
+        return ExceptClause(node.line, typeNames, alias, parseBlock(node.children, depth))
     }
 
     private fun parseSimpleStmt(line: Int, toks: List<PyToken>): PyAstStmt {

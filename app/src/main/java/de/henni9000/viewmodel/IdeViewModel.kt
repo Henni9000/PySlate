@@ -141,7 +141,8 @@ class IdeViewModel(
         onSelectTab = ::selectTab,
         onScheduleTabAnalysis = ::scheduleTabAnalysis,
         onRefreshGit = ::refreshGitStatus,
-        onResetRepl = { dir, pkgs -> executionCoordinator.resetReplInterpreter(dir, pkgs) }
+        onResetRepl = { dir, pkgs -> executionCoordinator.resetReplInterpreter(dir, pkgs) },
+        onCancelAutoSave = { autoSaveJob?.cancel() }
     )
 
     private val searchAndCheckpointCoordinator: SearchAndCheckpointCoordinator = SearchAndCheckpointCoordinator(
@@ -151,7 +152,8 @@ class IdeViewModel(
         workspaceRepo = workspaceRepo,
         checkpointManager = checkpointManager,
         openFileByPath = { rel, line, saf -> workspaceCoordinator.openFileByPath(rel, line, saf) },
-        refreshDocumentSymbols = ::refreshDocumentSymbols
+        refreshDocumentSymbols = ::refreshDocumentSymbols,
+        onCancelAutoSave = { autoSaveJob?.cancel() }
     )
 
     init {
@@ -240,6 +242,8 @@ class IdeViewModel(
                         checkForAppUpdates(manual = false)
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -401,8 +405,10 @@ class IdeViewModel(
 
     fun closeTab(index: Int) {
         var nextTab: EditorTab? = null
+        var closedActive = false
         _uiState.update { state ->
             if (index !in state.openTabs.indices) return@update state
+            if (index == state.activeTabIndex) closedActive = true
             val updated = state.openTabs.toMutableList().apply { removeAt(index) }
             val nextIdx = (index.coerceAtMost(updated.lastIndex)).coerceAtLeast(0)
             nextTab = updated.getOrNull(nextIdx)
@@ -413,6 +419,7 @@ class IdeViewModel(
                 missingAutoImports = if (nextTab == null) emptyList() else state.missingAutoImports
             )
         }
+        if (closedActive) autoSaveJob?.cancel()
         nextTab?.let { scheduleTabAnalysis(it, immediate = true) }
     }
 
@@ -517,12 +524,13 @@ class IdeViewModel(
             _uiState.update { it.copy(snackbarMessage = "${tab.name} is read-only") }
             return
         }
+        autoSaveJob?.cancel()
         viewModelScope.launch {
             var contentToSave = tab.content
-            if (state.settings.formatOnSave && packageAndExtensionCoordinator.isExtensionEnabled("black-fmt") && tab.name.endsWith(".py")) {
+            if (state.settings.formatOnSave && packageAndExtensionCoordinator.isExtensionEnabled("black-fmt") && tab.name.endsWith(".py", ignoreCase = true)) {
                 contentToSave = PythonDiagnosticsEngine.formatPythonCode(contentToSave, state.settings.tabWidth)
             }
-            if (tab.name.endsWith(".py")) {
+            if (tab.name.endsWith(".py", ignoreCase = true)) {
                 val enabledIds = state.extensions.filter { it.enabled }.map { it.id }.toSet()
                 val scopedWorkspace = if (tab.isExternalDeviceFile || state.isSafWorkspace) null else state.activeProjectDir
                 contentToSave = extensionManager.applyEnabledPreSaveHooks(
@@ -543,8 +551,9 @@ class IdeViewModel(
             }
             _uiState.update { cur ->
                 val tabs = cur.openTabs.toMutableList()
-                if (idx in tabs.indices) {
-                    tabs[idx] = tabs[idx].copy(content = contentToSave, savedContent = contentToSave)
+                val matchIdx = tabs.indexOfFirst { it.id == tab.id }
+                if (matchIdx != -1) {
+                    tabs[matchIdx] = tabs[matchIdx].copy(content = contentToSave, savedContent = contentToSave)
                 }
                 cur.copy(openTabs = tabs, snackbarMessage = "Saved ${tab.name}")
             }

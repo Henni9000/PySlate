@@ -260,6 +260,9 @@ fun PygameWindowDialog(
                                         },
                                         onDragEnd = {
                                             onTouchEvent(PygameSession.MOUSEBUTTONUP, 0f, 0f)
+                                        },
+                                        onDragCancel = {
+                                            onTouchEvent(PygameSession.MOUSEBUTTONUP, 0f, 0f)
                                         }
                                     )
                                 }
@@ -378,8 +381,11 @@ private fun VirtualKeyButton(
                 detectTapGestures(
                     onPress = {
                         onStateChange(true)
-                        tryAwaitRelease()
-                        onStateChange(false)
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            onStateChange(false)
+                        }
                     }
                 )
             }

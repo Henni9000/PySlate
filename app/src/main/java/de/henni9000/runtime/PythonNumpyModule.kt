@@ -2,6 +2,7 @@ package de.henni9000.runtime
 
 import java.util.Random
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
@@ -10,6 +11,9 @@ import kotlin.math.round
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
+
+private const val MAX_NDARRAY_ELEMENTS = 1_000_000
+private const val MAX_ARRAY_DEPTH = 32
 
 class PyNdArray(
     val data: DoubleArray,
@@ -98,19 +102,55 @@ object PythonNumpyModule {
                     }
                 }
                 val vals = mutableListOf<Double>()
+                if (!start.isFinite() || !stop.isFinite() || !step.isFinite()) {
+                    throw PyInterpreterException("ValueError: arange arguments must be finite numbers", 0, "ValueError")
+                }
+                if (step == 0.0) {
+                    throw PyInterpreterException("ZeroDivisionError: arange step must not be zero", 0, "ZeroDivisionError")
+                }
+                val estimated = if ((step > 0.0 && start < stop) || (step < 0.0 && start > stop)) {
+                    ceil((stop - start) / step)
+                } else 0.0
+                if (!estimated.isFinite() || estimated > MAX_NDARRAY_ELEMENTS.toDouble()) {
+                    throw PyInterpreterException("MemoryError: arange result exceeds $MAX_NDARRAY_ELEMENTS elements", 0, "MemoryError")
+                }
                 if (step > 0.0) {
                     var cur = start
-                    while (cur < stop) { vals.add(cur); cur += step }
+                    while (cur < stop) {
+                        if (vals.size >= MAX_NDARRAY_ELEMENTS) {
+                            throw PyInterpreterException("MemoryError: arange result exceeds $MAX_NDARRAY_ELEMENTS elements", 0, "MemoryError")
+                        }
+                        val next = cur + step
+                        if (next == cur) {
+                            throw PyInterpreterException("ValueError: arange step is too small to make progress", 0, "ValueError")
+                        }
+                        vals.add(cur); cur = next
+                    }
                 } else if (step < 0.0) {
                     var cur = start
-                    while (cur > stop) { vals.add(cur); cur += step }
+                    while (cur > stop) {
+                        if (vals.size >= MAX_NDARRAY_ELEMENTS) {
+                            throw PyInterpreterException("MemoryError: arange result exceeds $MAX_NDARRAY_ELEMENTS elements", 0, "MemoryError")
+                        }
+                        val next = cur + step
+                        if (next == cur) {
+                            throw PyInterpreterException("ValueError: arange step is too small to make progress", 0, "ValueError")
+                        }
+                        vals.add(cur); cur = next
+                    }
                 }
                 PyNdArray(vals.toDoubleArray(), listOf(vals.size), kwargs["dtype"]?.toString() ?: "int64")
             },
             "linspace" to PyBuiltin("linspace") { args, _ ->
                 val start = PythonStdlib.toDouble(args.getOrNull(0) ?: 0.0)
                 val stop = PythonStdlib.toDouble(args.getOrNull(1) ?: 1.0)
-                val num = (args.getOrNull(2)?.let { PythonStdlib.toLong(it).toInt() } ?: 50).coerceAtLeast(1)
+                val numLong = args.getOrNull(2)?.let { PythonStdlib.toLong(it) } ?: 50L
+                if (numLong < 0L) throw PyInterpreterException("ValueError: Number of samples, $numLong, must be non-negative.", 0, "ValueError")
+                if (numLong > MAX_NDARRAY_ELEMENTS.toLong()) {
+                    throw PyInterpreterException("MemoryError: linspace result exceeds $MAX_NDARRAY_ELEMENTS elements", 0, "MemoryError")
+                }
+                val num = numLong.toInt()
+                if (num == 0) return@PyBuiltin PyNdArray(DoubleArray(0), listOf(0), "float64")
                 val vals = DoubleArray(num)
                 if (num == 1) {
                     vals[0] = start
@@ -121,7 +161,11 @@ object PythonNumpyModule {
                 PyNdArray(vals, listOf(num), "float64")
             },
             "eye" to PyBuiltin("eye") { args, _ ->
-                val n = (args.firstOrNull()?.let { PythonStdlib.toLong(it).toInt() } ?: 1).coerceAtLeast(1)
+                val nLong = (args.firstOrNull()?.let { PythonStdlib.toLong(it) } ?: 1L).coerceAtLeast(1L)
+                if (nLong > 1_000L || nLong * nLong > MAX_NDARRAY_ELEMENTS.toLong()) {
+                    throw PyInterpreterException("MemoryError: eye matrix exceeds $MAX_NDARRAY_ELEMENTS elements", 0, "MemoryError")
+                }
+                val n = nLong.toInt()
                 val d = DoubleArray(n * n)
                 for (i in 0 until n) d[i * n + i] = 1.0
                 PyNdArray(d, listOf(n, n), "float64")
@@ -134,7 +178,7 @@ object PythonNumpyModule {
             },
             "reshape" to PyBuiltin("reshape") { args, _ ->
                 val arr = args.firstOrNull() as? PyNdArray ?: makeArray(args.firstOrNull())
-                val sh = parseShape(if (args.size > 2) args.drop(1) else args.getOrNull(1))
+                val sh = parseShape(if (args.size > 2) args.drop(1) else args.getOrNull(1), allowNegative = true)
                 reshape(arr, sh)
             },
             "transpose" to PyBuiltin("transpose") { args, _ ->
@@ -188,12 +232,14 @@ object PythonNumpyModule {
             },
             "rand" to PyBuiltin("rand") { args, _ ->
                 val sh = if (args.isEmpty()) listOf(1) else args.map { PythonStdlib.toLong(it).toInt() }
+                if (sh.any { it < 0 }) throw PyInterpreterException("ValueError: negative dimensions are not allowed", 0, "ValueError")
                 val sz = totalSize(sh)
                 val d = DoubleArray(sz) { rng.nextDouble() }
                 PyNdArray(d, sh, "float64")
             },
             "randn" to PyBuiltin("randn") { args, _ ->
                 val sh = if (args.isEmpty()) listOf(1) else args.map { PythonStdlib.toLong(it).toInt() }
+                if (sh.any { it < 0 }) throw PyInterpreterException("ValueError: negative dimensions are not allowed", 0, "ValueError")
                 val sz = totalSize(sh)
                 val d = DoubleArray(sz) { rng.nextGaussian() }
                 PyNdArray(d, sh, "float64")
@@ -233,10 +279,20 @@ object PythonNumpyModule {
             },
             "det" to PyBuiltin("det") { args, _ ->
                 val arr = args.firstOrNull() as? PyNdArray ?: makeArray(args.firstOrNull())
-                if (arr.ndim == 2 && arr.shape[0] == 2 && arr.shape[1] == 2) {
-                    arr.data[0] * arr.data[3] - arr.data[1] * arr.data[2]
-                } else {
-                    0.0
+                if (arr.ndim != 2 || arr.shape[0] != arr.shape[1]) {
+                    throw PyInterpreterException("LinAlgError: Array must be square 2D matrix", 0, "LinAlgError")
+                }
+                when (arr.shape[0]) {
+                    0 -> 1.0
+                    1 -> arr.data[0]
+                    2 -> arr.data[0] * arr.data[3] - arr.data[1] * arr.data[2]
+                    3 -> {
+                        val m = arr.data
+                        m[0] * (m[4] * m[8] - m[5] * m[7]) -
+                            m[1] * (m[3] * m[8] - m[5] * m[6]) +
+                            m[2] * (m[3] * m[7] - m[4] * m[6])
+                    }
+                    else -> throw PyInterpreterException("LinAlgError: determinant only implemented up to 3x3 matrices", 0, "LinAlgError")
                 }
             }
         )
@@ -259,6 +315,9 @@ object PythonNumpyModule {
         val shape = mutableListOf<Int>()
         val flat = mutableListOf<Double>()
         fun extract(current: Any?, depth: Int) {
+            if (depth > MAX_ARRAY_DEPTH) {
+                throw PyInterpreterException("RecursionError: maximum array nesting depth exceeded", 0, "RecursionError")
+            }
             val iter = when (current) {
                 is List<*> -> current
                 is PyTuple -> current.items
@@ -269,6 +328,9 @@ object PythonNumpyModule {
                 if (shape.size <= depth) shape.add(iter.size)
                 for (item in iter) extract(item, depth + 1)
             } else {
+                if (flat.size >= MAX_NDARRAY_ELEMENTS) {
+                    throw PyInterpreterException("MemoryError: array exceeds $MAX_NDARRAY_ELEMENTS elements", 0, "MemoryError")
+                }
                 flat.add(PythonStdlib.toDouble(current))
             }
         }
@@ -277,49 +339,175 @@ object PythonNumpyModule {
         return PyNdArray(flat.toDoubleArray(), finalShape, dtype ?: "float64")
     }
 
-    private fun parseShape(v: Any?): List<Int> = when (v) {
-        is Number -> listOf(v.toLong().toInt().coerceAtLeast(0))
-        is List<*> -> v.map { PythonStdlib.toLong(it).toInt().coerceAtLeast(0) }
-        is PyTuple -> v.items.map { PythonStdlib.toLong(it).toInt().coerceAtLeast(0) }
-        else -> listOf(1)
+    private fun parseShape(v: Any?, allowNegative: Boolean = false): List<Int> {
+        fun norm(x: Any?): Int {
+            val nLong = PythonStdlib.toLong(x)
+            if (nLong > MAX_NDARRAY_ELEMENTS.toLong() || nLong < Int.MIN_VALUE.toLong()) {
+                throw PyInterpreterException("MemoryError: array dimension $nLong exceeds limit", 0, "MemoryError")
+            }
+            val n = nLong.toInt()
+            return if (allowNegative) n else n.coerceAtLeast(0)
+        }
+        return when (v) {
+            is Number -> listOf(norm(v))
+            is List<*> -> v.map(::norm)
+            is PyTuple -> v.items.map(::norm)
+            else -> listOf(1)
+        }
     }
 
-    private fun totalSize(shape: List<Int>): Int = if (shape.isEmpty()) 0 else shape.reduce { a, b -> a * b }
+    private fun totalSize(shape: List<Int>): Int {
+        if (shape.isEmpty()) return 0
+        var acc = 1L
+        for (d in shape) {
+            if (d < 0) throw PyInterpreterException("ValueError: negative dimension $d not allowed", 0, "ValueError")
+            if (d == 0) return 0
+            if (acc > MAX_NDARRAY_ELEMENTS.toLong() / d.toLong()) {
+                throw PyInterpreterException("MemoryError: array shape $shape exceeds $MAX_NDARRAY_ELEMENTS elements", 0, "MemoryError")
+            }
+            acc *= d.toLong()
+        }
+        return acc.toInt()
+    }
 
     fun reshape(arr: PyNdArray, newShape: List<Int>): PyNdArray {
-        val total = totalSize(newShape)
+        val inferred = newShape.toMutableList()
+        val negIndices = inferred.indices.filter { inferred[it] < 0 }
+        if (negIndices.size > 1) {
+            throw PyInterpreterException("ValueError: can only specify one unknown dimension", 0, "ValueError")
+        }
+        if (negIndices.size == 1) {
+            val idx = negIndices[0]
+            val knownProd = inferred.filterIndexed { i, _ -> i != idx }.fold(1) { a, b -> a * b }
+            if (knownProd == 0 || arr.size % knownProd != 0) {
+                throw PyInterpreterException("ValueError: cannot reshape array of size ${arr.size} into shape $newShape", 0, "ValueError")
+            }
+            inferred[idx] = arr.size / knownProd
+        }
+        val total = totalSize(inferred)
         if (total != arr.size) {
             throw PyInterpreterException("ValueError: cannot reshape array of size ${arr.size} into shape $newShape", 0, "ValueError")
         }
-        return PyNdArray(arr.data.clone(), newShape, arr.dtype)
+        return PyNdArray(arr.data.clone(), inferred, arr.dtype)
     }
 
     fun transpose(arr: PyNdArray): PyNdArray {
-        if (arr.ndim != 2) return arr.copy()
-        val rows = arr.shape[0]
-        val cols = arr.shape[1]
-        val out = DoubleArray(arr.size)
-        for (r in 0 until rows) {
-            for (c in 0 until cols) {
-                out[c * rows + r] = arr.data[r * cols + c]
+        if (arr.ndim <= 1) return arr.copy()
+        if (arr.ndim == 2) {
+            val rows = arr.shape[0]
+            val cols = arr.shape[1]
+            val out = DoubleArray(arr.size)
+            for (r in 0 until rows) {
+                for (c in 0 until cols) {
+                    out[c * rows + r] = arr.data[r * cols + c]
+                }
             }
+            return PyNdArray(out, listOf(cols, rows), arr.dtype)
         }
-        return PyNdArray(out, listOf(cols, rows), arr.dtype)
+        val newShape = arr.shape.reversed()
+        val out = DoubleArray(arr.size)
+        val oldStrides = computeStrides(arr.shape)
+        val newStrides = computeStrides(newShape)
+        val coords = IntArray(arr.ndim)
+        for (flat in 0 until arr.size) {
+            var rem = flat
+            for (d in 0 until arr.ndim) {
+                coords[d] = if (oldStrides[d] == 0) 0 else rem / oldStrides[d]
+                rem %= if (oldStrides[d] == 0) 1 else oldStrides[d]
+            }
+            var newFlat = 0
+            for (d in 0 until arr.ndim) {
+                newFlat += coords[arr.ndim - 1 - d] * newStrides[d]
+            }
+            out[newFlat] = arr.data[flat]
+        }
+        return PyNdArray(out, newShape, arr.dtype)
+    }
+
+    private fun computeStrides(shape: List<Int>): IntArray {
+        val strides = IntArray(shape.size)
+        var acc = 1
+        for (i in shape.lastIndex downTo 0) {
+            strides[i] = acc
+            acc *= shape[i]
+        }
+        return strides
     }
 
     fun dot(a: Any?, b: Any?): Any {
+        val isScalarA = a is Number || a is Boolean
+        val isScalarB = b is Number || b is Boolean
+        if (isScalarA && isScalarB) {
+            return PythonStdlib.toDouble(a) * PythonStdlib.toDouble(b)
+        }
+        if (isScalarA) {
+            val s = PythonStdlib.toDouble(a)
+            val arrB = b as? PyNdArray ?: makeArray(b)
+            return PyNdArray(DoubleArray(arrB.size) { s * arrB.data[it] }, arrB.shape, "float64")
+        }
+        if (isScalarB) {
+            val s = PythonStdlib.toDouble(b)
+            val arrA = a as? PyNdArray ?: makeArray(a)
+            return PyNdArray(DoubleArray(arrA.size) { arrA.data[it] * s }, arrA.shape, "float64")
+        }
         val arrA = a as? PyNdArray ?: makeArray(a)
         val arrB = b as? PyNdArray ?: makeArray(b)
+        if (arrA.ndim == 0 && arrB.ndim == 0) {
+            return (arrA.data.firstOrNull() ?: 0.0) * (arrB.data.firstOrNull() ?: 0.0)
+        }
+        if (arrA.ndim == 0) {
+            val s = arrA.data.firstOrNull() ?: 0.0
+            return PyNdArray(DoubleArray(arrB.size) { s * arrB.data[it] }, arrB.shape, "float64")
+        }
+        if (arrB.ndim == 0) {
+            val s = arrB.data.firstOrNull() ?: 0.0
+            return PyNdArray(DoubleArray(arrA.size) { arrA.data[it] * s }, arrA.shape, "float64")
+        }
         if (arrA.ndim == 1 && arrB.ndim == 1) {
-            val n = minOf(arrA.size, arrB.size)
+            if (arrA.size != arrB.size) {
+                throw PyInterpreterException("ValueError: shapes (${arrA.size},) and (${arrB.size},) not aligned", 0, "ValueError")
+            }
             var sum = 0.0
-            for (i in 0 until n) sum += arrA.data[i] * arrB.data[i]
+            for (i in 0 until arrA.size) sum += arrA.data[i] * arrB.data[i]
             return sum
+        }
+        if (arrA.ndim == 2 && arrB.ndim == 1) {
+            val (rA, cA) = arrA.shape[0] to arrA.shape[1]
+            if (cA != arrB.size) {
+                throw PyInterpreterException("ValueError: shapes ($rA,$cA) and (${arrB.size},) not aligned", 0, "ValueError")
+            }
+            val res = DoubleArray(rA)
+            for (i in 0 until rA) {
+                var s = 0.0
+                for (k in 0 until cA) {
+                    s += arrA.data[i * cA + k] * arrB.data[k]
+                }
+                res[i] = s
+            }
+            return PyNdArray(res, listOf(rA), "float64")
+        }
+        if (arrA.ndim == 1 && arrB.ndim == 2) {
+            val (rB, cB) = arrB.shape[0] to arrB.shape[1]
+            if (arrA.size != rB) {
+                throw PyInterpreterException("ValueError: shapes (${arrA.size},) and ($rB,$cB) not aligned", 0, "ValueError")
+            }
+            val res = DoubleArray(cB)
+            for (j in 0 until cB) {
+                var s = 0.0
+                for (k in 0 until rB) {
+                    s += arrA.data[k] * arrB.data[k * cB + j]
+                }
+                res[j] = s
+            }
+            return PyNdArray(res, listOf(cB), "float64")
         }
         if (arrA.ndim == 2 && arrB.ndim == 2) {
             val (rA, cA) = arrA.shape[0] to arrA.shape[1]
             val (rB, cB) = arrB.shape[0] to arrB.shape[1]
             if (cA != rB) throw PyInterpreterException("ValueError: shapes ($rA,$cA) and ($rB,$cB) not aligned", 0, "ValueError")
+            if (rA.toLong() * cB.toLong() > MAX_NDARRAY_ELEMENTS.toLong()) {
+                throw PyInterpreterException("MemoryError: dot product output exceeds $MAX_NDARRAY_ELEMENTS elements", 0, "MemoryError")
+            }
             val res = DoubleArray(rA * cB)
             for (i in 0 until rA) {
                 for (j in 0 until cB) {
@@ -332,7 +520,7 @@ object PythonNumpyModule {
             }
             return PyNdArray(res, listOf(rA, cB), "float64")
         }
-        return dot(arrA, arrB)
+        throw PyInterpreterException("ValueError: shapes ${arrA.shape} and ${arrB.shape} not aligned for dot", 0, "ValueError")
     }
 
     fun applyBinary(op: String, left: Any?, right: Any?, line: Int): Any? {
@@ -340,15 +528,45 @@ object PythonNumpyModule {
         val arrL = left as? PyNdArray
         val arrR = right as? PyNdArray
         if (arrL != null && arrR != null) {
-            val sz = maxOf(arrL.size, arrR.size)
-            val d = DoubleArray(sz)
-            for (i in 0 until sz) {
-                val vl = arrL.data[i % arrL.size]
-                val vr = arrR.data[i % arrR.size]
-                d[i] = computeBinaryOp(op, vl, vr)
+            val ndim = maxOf(arrL.ndim, arrR.ndim)
+            val padL = List(ndim - arrL.ndim) { 1 } + arrL.shape
+            val padR = List(ndim - arrR.ndim) { 1 } + arrR.shape
+            val outShape = MutableList(ndim) { 0 }
+            for (d in 0 until ndim) {
+                val dl = padL[d]
+                val dr = padR[d]
+                outShape[d] = when {
+                    dl == dr -> dl
+                    dl == 1 -> dr
+                    dr == 1 -> dl
+                    else -> throw PyInterpreterException(
+                        "ValueError: operands could not be broadcast together with shapes ${arrL.shape} ${arrR.shape}",
+                        line,
+                        "ValueError"
+                    )
+                }
             }
-            val sh = if (arrL.size >= arrR.size) arrL.shape else arrR.shape
-            return PyNdArray(d, sh, arrL.dtype)
+            val outSize = totalSize(outShape)
+            if (outSize == 0) {
+                return PyNdArray(DoubleArray(0), outShape, arrL.dtype)
+            }
+            val stridesOut = computeStrides(outShape)
+            val stridesL = computeStrides(padL)
+            val stridesR = computeStrides(padR)
+            val d = DoubleArray(outSize)
+            for (i in 0 until outSize) {
+                var rem = i
+                var idxL = 0
+                var idxR = 0
+                for (dim in 0 until ndim) {
+                    val coord = rem / stridesOut[dim]
+                    rem %= stridesOut[dim]
+                    if (padL[dim] > 1) idxL += coord * stridesL[dim]
+                    if (padR[dim] > 1) idxR += coord * stridesR[dim]
+                }
+                d[i] = computeBinaryOp(op, arrL.data[idxL], arrR.data[idxR])
+            }
+            return PyNdArray(d, outShape, arrL.dtype)
         }
         if (arrL != null) {
             val scalar = PythonStdlib.toDouble(right)
@@ -441,17 +659,23 @@ object PythonNumpyModule {
         if (k is PySlice) {
             val dim = arr.shape[axis]
             val step = k.step?.let { PythonStdlib.toLong(it).toInt() } ?: 1
+            if (step == 0) throw PyInterpreterException("ValueError: slice step cannot be zero", line, "ValueError")
             var start = k.start?.let { PythonStdlib.toLong(it).toInt() } ?: if (step > 0) 0 else dim - 1
             var stop = k.stop?.let { PythonStdlib.toLong(it).toInt() } ?: if (step > 0) dim else -1
             if (start < 0) start += dim
             if (stop < 0 && k.stop != null) stop += dim
-            start = start.coerceIn(0, (dim - 1).coerceAtLeast(0))
-            stop = stop.coerceIn(if (step < 0) -1 else 0, dim)
+            if (step > 0) {
+                start = start.coerceIn(0, dim)
+                stop = stop.coerceIn(0, dim)
+            } else {
+                start = start.coerceIn(-1, dim - 1)
+                stop = stop.coerceIn(-1, dim - 1)
+            }
             val indices = mutableListOf<Int>()
             var cur = start
             if (step > 0) {
                 while (cur < stop) { indices.add(cur); cur += step }
-            } else if (step < 0) {
+            } else {
                 while (cur > stop) { indices.add(cur); cur += step }
             }
             val innerStride = if (axis + 1 < arr.ndim) arr.shape.drop(axis + 1).reduce { a, b -> a * b } else 1
@@ -476,18 +700,24 @@ object PythonNumpyModule {
     fun sliceArray(arr: PyNdArray, startVal: Any?, stopVal: Any?, stepVal: Any?, line: Int): Any? {
         val len = arr.shape.firstOrNull() ?: 0
         val step = stepVal?.let { PythonStdlib.toLong(it).toInt() } ?: 1
+        if (step == 0) throw PyInterpreterException("ValueError: slice step cannot be zero", line, "ValueError")
         var start = startVal?.let { PythonStdlib.toLong(it).toInt() } ?: if (step > 0) 0 else len - 1
         var stop = stopVal?.let { PythonStdlib.toLong(it).toInt() } ?: if (step > 0) len else -1
         if (start < 0) start += len
         if (stop < 0 && stopVal != null) stop += len
-        start = start.coerceIn(0, (len - 1).coerceAtLeast(0))
-        stop = stop.coerceIn(if (step < 0) -1 else 0, len)
+        if (step > 0) {
+            start = start.coerceIn(0, len)
+            stop = stop.coerceIn(0, len)
+        } else {
+            start = start.coerceIn(-1, len - 1)
+            stop = stop.coerceIn(-1, len - 1)
+        }
 
         val indices = mutableListOf<Int>()
         var cur = start
         if (step > 0) {
             while (cur < stop) { indices.add(cur); cur += step }
-        } else if (step < 0) {
+        } else {
             while (cur > stop) { indices.add(cur); cur += step }
         }
 
@@ -513,7 +743,7 @@ object PythonNumpyModule {
         "tolist" -> PyBuiltin("tolist") { _, _ -> arr.tolist() }
         "copy" -> PyBuiltin("copy") { _, _ -> arr.copy() }
         "reshape" -> PyBuiltin("reshape") { args, _ ->
-            val sh = parseShape(if (args.size > 1) args else args.firstOrNull())
+            val sh = parseShape(if (args.size > 1) args else args.firstOrNull(), allowNegative = true)
             reshape(arr, sh)
         }
         "flatten" -> PyBuiltin("flatten") { _, _ -> PyNdArray(arr.data.clone(), listOf(arr.size), arr.dtype) }

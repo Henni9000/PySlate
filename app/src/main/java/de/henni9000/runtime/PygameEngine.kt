@@ -677,7 +677,7 @@ class PygameSession {
         }
         members["Surface"] = PyBuiltin("Surface") { args, _ ->
             val (w, h) = parseSizePair(args.firstOrNull(), 200, 200)
-            PySurfaceData(w, h, Color.TRANSPARENT)
+            PySurfaceData(w.coerceIn(1, 2048), h.coerceIn(1, 2048), Color.TRANSPARENT)
         }
         members["Color"] = colorCls
 
@@ -957,11 +957,11 @@ class PygameSession {
                         "FileNotFoundError"
                     )
                 }
-                val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                val bmp = decodeBitmapBounded(file)
                     ?: throw PyInterpreterException("RuntimeError: Unable to decode image '${file.name}'", 0, "RuntimeError")
                 PySurfaceData(
-                    width = bmp.width.coerceAtLeast(1),
-                    height = bmp.height.coerceAtLeast(1),
+                    width = bmp.width.coerceIn(1, 2048),
+                    height = bmp.height.coerceIn(1, 2048),
                     bgColorArgb = Color.TRANSPARENT,
                     bitmap = bmp
                 )
@@ -1743,9 +1743,9 @@ class PygameSession {
                 val path = args.firstOrNull()?.toString() ?: ""
                 val file = resolveWorkspaceFile(workspaceDir, path, sandboxed)
                 if (!file.exists()) throw PyInterpreterException("FileNotFoundError: '$path'", 0, "FileNotFoundError")
-                val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                val bmp = decodeBitmapBounded(file)
                     ?: throw PyInterpreterException("RuntimeError: Cannot decode '${file.name}'", 0, "RuntimeError")
-                PySurfaceData(bmp.width, bmp.height, Color.TRANSPARENT, bitmap = bmp)
+                PySurfaceData(bmp.width.coerceIn(1, 2048), bmp.height.coerceIn(1, 2048), Color.TRANSPARENT, bitmap = bmp)
             }
         ))
 
@@ -2007,4 +2007,27 @@ fun parsePyColor(arg: Any?): Int {
 
 fun resolveWorkspaceFile(workspaceDir: File?, path: String, sandboxed: Boolean = false): File {
     return PythonStdlib.resolveFile(workspaceDir, path.trim(), sandboxed)
+}
+
+internal fun decodeBitmapBounded(file: File, maxDecodeDim: Int = 2048, maxHeaderDim: Int = 16384): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    val rawW = bounds.outWidth
+    val rawH = bounds.outHeight
+    if (rawW <= 0 || rawH <= 0) {
+        return BitmapFactory.decodeFile(file.absolutePath)
+    }
+    if (rawW > maxHeaderDim || rawH > maxHeaderDim) {
+        throw PyInterpreterException(
+            "MemoryError: Image dimensions ${rawW}x${rawH} exceed safety limit (${maxHeaderDim}px)",
+            0,
+            "MemoryError"
+        )
+    }
+    var sampleSize = 1
+    while (rawW / sampleSize > maxDecodeDim || rawH / sampleSize > maxDecodeDim) {
+        sampleSize *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    return BitmapFactory.decodeFile(file.absolutePath, opts)
 }

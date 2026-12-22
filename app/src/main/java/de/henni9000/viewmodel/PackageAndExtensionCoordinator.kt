@@ -12,6 +12,7 @@ import de.henni9000.runtime.PythonRuntimeManager
 import de.henni9000.workspace.WorkspaceRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
@@ -95,13 +96,27 @@ internal class PackageAndExtensionCoordinator(
     }
 
     fun exportRequirementsTxt() {
-        val dir = uiState.value.activeProjectDir ?: return
-        val pkgs = uiState.value.activeEnv?.packages?.filter { it.name != "pip" && it.name != "setuptools" } ?: emptyList()
+        val state = uiState.value
+        if (state.isSafWorkspace) {
+            uiState.update { it.copy(snackbarMessage = "Requirements export is supported in local workspaces") }
+            return
+        }
+        val dir = state.activeProjectDir ?: return
+        val pkgs = state.activeEnv?.packages?.filter { it.name != "pip" && it.name != "setuptools" } ?: emptyList()
         scope.launch {
             val content = pkgs.joinToString("\n") { "${it.name}==${it.version}" } + "\n"
             workspaceRepo.createLocalFile(dir, "requirements.txt", "")
-            workspaceRepo.writeFile(File(dir, "requirements.txt").absolutePath, null, content)
-            uiState.update { it.copy(fileTree = workspaceRepo.buildLocalTree(dir), snackbarMessage = "Exported requirements.txt") }
+            val reqFile = File(dir, "requirements.txt")
+            workspaceRepo.writeFile(reqFile.absolutePath, null, content)
+            val tree = workspaceRepo.buildLocalTree(dir)
+            uiState.update { cur ->
+                val tabs = cur.openTabs.map { tab ->
+                    if (tab.relativePath == "requirements.txt" || tab.absolutePath == reqFile.absolutePath) {
+                        tab.copy(content = content, savedContent = content)
+                    } else tab
+                }
+                cur.copy(fileTree = tree, openTabs = tabs, snackbarMessage = "Exported requirements.txt")
+            }
         }
     }
 
@@ -284,7 +299,7 @@ internal class PackageAndExtensionCoordinator(
 
     fun refreshExtensions() {
         scope.launch {
-            val disabled = uiState.value.extensions.filter { !it.enabled }.map { it.id }.toSet()
+            val disabled = settingsStore.disabledExtensionsFlow.first()
             val list = extensionManager.listInstalledExtensions(disabled)
             uiState.update { it.copy(extensions = list) }
         }

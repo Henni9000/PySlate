@@ -11,6 +11,19 @@ import kotlin.math.pow
 internal class PyExprEvaluator(private val interp: PythonInterpreter) {
 
     private val exprTokenCache = HashMap<String, List<PyToken>>(256)
+    private var exprDepth = 0
+
+    private suspend inline fun <T> withExprDepth(line: Int, block: () -> T): T {
+        if (++exprDepth > MAX_EXPR_DEPTH) {
+            exprDepth--
+            throw PyInterpreterException("RecursionError: maximum expression nesting depth exceeded", line, "RecursionError")
+        }
+        return try {
+            block()
+        } finally {
+            exprDepth--
+        }
+    }
 
     suspend fun evalExpr(expr: String, scope: PyScope, line: Int): Any? {
         val trimmed = expr.trim()
@@ -72,7 +85,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
             return first
         }
 
-        suspend fun parseLambda(): Any? {
+        suspend fun parseLambda(): Any? = withExprDepth(line) {
             if (peek()?.type == PyTokenType.IDENT && peek()?.text == "lambda") {
                 consume()
                 val paramTokens = collectUntilTopLevel(listOf(":"))
@@ -105,7 +118,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                 scope.set(targetName, assigned)
                 return assigned
             }
-            return parseTernary()
+            parseTernary()
         }
 
         private fun skipExpressionUntil(stopWords: Set<String>) {
@@ -191,7 +204,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         }
 
         suspend fun parseNot(): Any? {
-            if (match("not")) return !PythonStdlib.isTruthy(parseNot(), interp)
+            if (match("not")) return withExprDepth(line) { !PythonStdlib.isTruthy(parseNot(), interp) }
             return parseComparison()
         }
 
@@ -287,8 +300,8 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
             return left
         }
 
-        suspend fun parseUnary(): Any? {
-            return when {
+        suspend fun parseUnary(): Any? = withExprDepth(line) {
+            when {
                 match("-") -> {
                     val v = parseUnary()
                     when (v) {
@@ -1002,13 +1015,19 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         if (op == "+" && left is PyByteArray && right is PyByteArray) return PyByteArray(left.toByteArray() + right.toByteArray())
         if (op == "+" && left is PyByteArray && right is PyBytes) return PyByteArray(left.toByteArray() + right.bytes)
         if (op == "*" && left is PyBytes && right is Number) {
-            val count = right.toInt().coerceIn(0, 50_000)
+            val count = right.toInt().coerceAtLeast(0)
+            if (left.bytes.isNotEmpty() && count.toLong() * left.bytes.size.toLong() > 5_000_000L) {
+                throw PyInterpreterException("MemoryError: bytes repetition exceeds 5 MB safety limit", line, "MemoryError")
+            }
             val baos = java.io.ByteArrayOutputStream(left.bytes.size * count)
             repeat(count) { baos.write(left.bytes) }
             return PyBytes(baos.toByteArray())
         }
         if (op == "*" && left is Number && right is PyBytes) {
-            val count = left.toInt().coerceIn(0, 50_000)
+            val count = left.toInt().coerceAtLeast(0)
+            if (right.bytes.isNotEmpty() && count.toLong() * right.bytes.size.toLong() > 5_000_000L) {
+                throw PyInterpreterException("MemoryError: bytes repetition exceeds 5 MB safety limit", line, "MemoryError")
+            }
             val baos = java.io.ByteArrayOutputStream(right.bytes.size * count)
             repeat(count) { baos.write(right.bytes) }
             return PyBytes(baos.toByteArray())
@@ -1016,26 +1035,54 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         if (op == "+" && left is String && right is String) return left + right
         if (op == "+" && left is PyTuple && right is PyTuple) return PyTuple(left.items + right.items)
         if (op == "+" && left is List<*> && right is List<*>) return (left + right).toMutableList()
-        if (op == "*" && left is String && right is Number) return left.repeat(right.toInt().coerceIn(0, 50_000))
-        if (op == "*" && left is Number && right is String) return right.repeat(left.toInt().coerceIn(0, 50_000))
+        if (op == "*" && left is String && right is Number) {
+            val count = right.toInt().coerceAtLeast(0)
+            if (left.isNotEmpty() && count.toLong() * left.length.toLong() > 5_000_000L) {
+                throw PyInterpreterException("MemoryError: string repetition exceeds 5M character safety limit", line, "MemoryError")
+            }
+            return left.repeat(count)
+        }
+        if (op == "*" && left is Number && right is String) {
+            val count = left.toInt().coerceAtLeast(0)
+            if (right.isNotEmpty() && count.toLong() * right.length.toLong() > 5_000_000L) {
+                throw PyInterpreterException("MemoryError: string repetition exceeds 5M character safety limit", line, "MemoryError")
+            }
+            return right.repeat(count)
+        }
         if (op == "*" && left is PyTuple && right is Number) {
+            val count = right.toInt().coerceAtLeast(0)
+            if (left.items.isNotEmpty() && count.toLong() * left.items.size.toLong() > 200_000L) {
+                throw PyInterpreterException("MemoryError: tuple repetition exceeds 200k element safety limit", line, "MemoryError")
+            }
             val out = mutableListOf<Any?>()
-            repeat(right.toInt().coerceIn(0, 50_000)) { out.addAll(left.items) }
+            repeat(count) { out.addAll(left.items) }
             return PyTuple(out)
         }
         if (op == "*" && left is Number && right is PyTuple) {
+            val count = left.toInt().coerceAtLeast(0)
+            if (right.items.isNotEmpty() && count.toLong() * right.items.size.toLong() > 200_000L) {
+                throw PyInterpreterException("MemoryError: tuple repetition exceeds 200k element safety limit", line, "MemoryError")
+            }
             val out = mutableListOf<Any?>()
-            repeat(left.toInt().coerceIn(0, 50_000)) { out.addAll(right.items) }
+            repeat(count) { out.addAll(right.items) }
             return PyTuple(out)
         }
         if (op == "*" && left is List<*> && right is Number) {
+            val count = right.toInt().coerceAtLeast(0)
+            if (left.isNotEmpty() && count.toLong() * left.size.toLong() > 200_000L) {
+                throw PyInterpreterException("MemoryError: list repetition exceeds 200k element safety limit", line, "MemoryError")
+            }
             val out = mutableListOf<Any?>()
-            repeat(right.toInt().coerceIn(0, 50_000)) { out.addAll(left) }
+            repeat(count) { out.addAll(left) }
             return out
         }
         if (op == "*" && left is Number && right is List<*>) {
+            val count = left.toInt().coerceAtLeast(0)
+            if (right.isNotEmpty() && count.toLong() * right.size.toLong() > 200_000L) {
+                throw PyInterpreterException("MemoryError: list repetition exceeds 200k element safety limit", line, "MemoryError")
+            }
             val out = mutableListOf<Any?>()
-            repeat(left.toInt().coerceIn(0, 50_000)) { out.addAll(right) }
+            repeat(count) { out.addAll(right) }
             return out
         }
         if (op == "/" && left is PyInstance && left.pyClass.name == "Path") {
@@ -1183,7 +1230,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         else -> throw PyInterpreterException("TypeError: expected numeric value, got ${PythonStdlib.pyTypeName(v)}", 0, "TypeError")
     }
 
-    private suspend fun interpolateFString(raw: String, scope: PyScope, line: Int): String {
+    private suspend fun interpolateFString(raw: String, scope: PyScope, line: Int): String = withExprDepth(line) {
         val sb = StringBuilder()
         var i = 0
         while (i < raw.length) {
@@ -1251,7 +1298,7 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
                 sb.append(ch); i++
             }
         }
-        return sb.toString()
+        sb.toString()
     }
 
     private fun findMatchingClosingBrace(raw: String, openIdx: Int): Int {
@@ -1404,5 +1451,9 @@ internal class PyExprEvaluator(private val interp: PythonInterpreter) {
         if (clean.startsWith("0b", ignoreCase = true)) return clean.drop(2).toLong(2)
         if (clean.startsWith("0o", ignoreCase = true)) return clean.drop(2).toLong(8)
         return if (clean.contains(".") || clean.contains("e", ignoreCase = true)) clean.toDouble() else clean.toLong()
+    }
+
+    companion object {
+        private const val MAX_EXPR_DEPTH = 128
     }
 }

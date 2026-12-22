@@ -39,8 +39,8 @@ import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Colorize
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Login
-import androidx.compose.material.icons.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.Login
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Search
@@ -368,6 +368,7 @@ fun SettingsScreen(
                                         val selected = settings.syntaxThemeId == preset.id
                                         Column(
                                             modifier = Modifier
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(if (selected) accent.copy(alpha = 0.16f) else SlateSurfaceContainer)
                                                 .clickable {
@@ -1471,7 +1472,7 @@ fun SyncCenterDialog(
                         Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = accent)
                         Text("Cloud Sync", style = MaterialTheme.typography.titleMedium, color = SlateWhite)
                     }
-                    IconButton(onClick = onClose) {
+                    IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.Close, contentDescription = "Close sync dialog", tint = SlateMutedGray)
                     }
                 }
@@ -1516,7 +1517,7 @@ fun SyncCenterDialog(
                                     strokeWidth = 2.dp
                                 )
                             } else {
-                                Icon(Icons.Outlined.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Outlined.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Sign In")
                             }
@@ -1529,7 +1530,7 @@ fun SyncCenterDialog(
                                 .height(48.dp)
                                 .testTag("sync_signout_button")
                         ) {
-                            Icon(Icons.Outlined.Logout, contentDescription = null, tint = SlateWhite, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = SlateWhite, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Sign Out", color = SlateWhite)
                         }

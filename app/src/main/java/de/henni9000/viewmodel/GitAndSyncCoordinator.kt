@@ -7,11 +7,14 @@ import de.henni9000.model.SyncConflict
 import de.henni9000.sync.CloudSyncRepository
 import de.henni9000.workspace.WorkspaceRepository
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -140,7 +143,9 @@ internal class GitAndSyncCoordinator(
             uiState.update { it.copy(gitState = it.gitState.copy(isBusy = true)) }
             val res = gitManager.pull(dir, uiState.value.gitToken)
             res.onSuccess { git ->
-                uiState.update { it.copy(gitState = git, fileTree = workspaceRepo.buildLocalTree(dir), snackbarMessage = "Pulled remote updates") }
+                val tree = workspaceRepo.buildLocalTree(dir)
+                val updatedTabs = reloadUnmodifiedOpenTabs(dir, uiState.value.openTabs)
+                uiState.update { it.copy(gitState = git, fileTree = tree, openTabs = updatedTabs, snackbarMessage = "Pulled remote updates") }
             }
             res.onFailure { e ->
                 uiState.update { it.copy(gitState = it.gitState.copy(isBusy = false, statusMessage = "Pull failed: ${e.localizedMessage}")) }
@@ -176,7 +181,7 @@ internal class GitAndSyncCoordinator(
             val settingsRes = repo.pushSettings(uiState.value.settings)
             val syncRes = repo.syncProject(
                 projectDir = dir,
-                gitRemoteUrl = uiState.value.gitState.remoteUrl,
+                gitRemoteUrl = de.henni9000.git.GitRepositoryManager.stripUrlCredentials(uiState.value.gitState.remoteUrl),
                 pythonVersion = uiState.value.activeEnv?.pythonVersion ?: "Python subset"
             )
             if (settingsRes.isFailure) {
@@ -188,9 +193,11 @@ internal class GitAndSyncCoordinator(
             syncRes.onSuccess { summary ->
                 val timeLabel = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
                 val tree = workspaceRepo.buildLocalTree(dir)
+                val updatedTabs = reloadUnmodifiedOpenTabs(dir, uiState.value.openTabs)
                 uiState.update {
                     it.copy(
                         fileTree = tree,
+                        openTabs = updatedTabs,
                         syncState = it.syncState.copy(
                             isSyncing = false,
                             lastSyncedLabel = "Synced at $timeLabel",
@@ -243,9 +250,12 @@ internal class GitAndSyncCoordinator(
             val res = repo.resolveConflict(dir, conflict, choice)
             res.onSuccess {
                 val tree = workspaceRepo.buildLocalTree(dir)
+                val forceReloadPaths = if (choice == ConflictResolutionChoice.KEEP_CLOUD) setOf(conflict.relativePath) else emptySet()
+                val updatedTabs = reloadUnmodifiedOpenTabs(dir, uiState.value.openTabs, forceReloadPaths)
                 uiState.update { cur ->
                     cur.copy(
                         fileTree = tree,
+                        openTabs = updatedTabs,
                         syncState = cur.syncState.copy(
                             conflicts = cur.syncState.conflicts.filterNot { it.relativePath == conflict.relativePath },
                             statusMessage = "Resolved ${conflict.relativePath}"
@@ -257,6 +267,28 @@ internal class GitAndSyncCoordinator(
                     cur.copy(syncState = cur.syncState.copy(errorMessage = e.localizedMessage ?: "Conflict resolution failed"))
                 }
             }
+        }
+    }
+
+    private suspend fun reloadUnmodifiedOpenTabs(
+        projectDir: File,
+        tabs: List<de.henni9000.model.EditorTab>,
+        forcePaths: Set<String> = emptySet()
+    ): List<de.henni9000.model.EditorTab> = withContext(Dispatchers.IO) {
+        val projCanon = runCatching { projectDir.canonicalPath }.getOrNull() ?: return@withContext tabs
+        tabs.map { tab ->
+            if (tab.isExternalDeviceFile || tab.safUriString != null) return@map tab
+            val force = tab.relativePath in forcePaths
+            if (tab.isDirty && !force) return@map tab
+            val file = File(tab.absolutePath)
+            val canon = runCatching { file.canonicalPath }.getOrNull() ?: return@map tab
+            if (!canon.startsWith(projCanon + File.separator) || !file.isFile) return@map tab
+            val ext = file.extension.lowercase()
+            if (ext in setOf("png", "jpg", "jpeg", "webp", "bmp", "gif")) return@map tab
+            val diskText = runCatching { file.readText() }.getOrNull() ?: return@map tab
+            if (diskText != tab.content || diskText != tab.savedContent) {
+                tab.copy(content = diskText, savedContent = diskText)
+            } else tab
         }
     }
 }

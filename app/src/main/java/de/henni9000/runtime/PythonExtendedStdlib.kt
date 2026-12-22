@@ -1788,11 +1788,19 @@ object PythonExtendedStdlib {
             }
             val basePrefix = base.canonicalPath.trimEnd(File.separatorChar) + File.separatorChar
             val cleanPat = patternRaw.trim()
-            val regexStr = cleanPat
-                .replace(".", "\\.")
-                .replace("**/", ".*")
-                .replace("*", "[^/]*")
-                .replace("?", ".")
+            val regexStr = buildString {
+                var i = 0
+                while (i < cleanPat.length) {
+                    val ch = cleanPat[i]
+                    when {
+                        cleanPat.startsWith("**/", i) -> { append(".*"); i += 3 }
+                        ch == '*' -> { append("[^/]*"); i++ }
+                        ch == '?' -> { append('.'); i++ }
+                        ch in ".+()[]{}^$|\\" -> { append('\\'); append(ch); i++ }
+                        else -> { append(ch); i++ }
+                    }
+                }
+            }
             val rx = Regex("^$regexStr$")
             val matches = mutableListOf<String>()
             base.walkTopDown().maxDepth(6).forEach { f ->
@@ -1802,6 +1810,7 @@ object PythonExtendedStdlib {
                         if (canon != base.canonicalPath && !canon.startsWith(basePrefix)) return@forEach
                     }
                     val rel = runCatching { f.relativeTo(base).path.replace('\\', '/') }.getOrDefault(f.name)
+                    if (sandboxed && PythonStdlib.isSensitiveWorkspaceRelativePath(rel)) return@forEach
                     if (rx.matches(rel) || rx.matches(f.name)) {
                         matches.add(rel)
                     }
@@ -1834,6 +1843,11 @@ object PythonExtendedStdlib {
             "copytree" to PyBuiltin("copytree") { args, _ ->
                 val src = res(args[0].toString())
                 val dst = res(args[1].toString())
+                val srcCanon = src.canonicalFile
+                val dstCanon = dst.canonicalFile
+                if (dstCanon == srcCanon || dstCanon.path.startsWith(srcCanon.path + File.separator)) {
+                    throw PyInterpreterException("ValueError: Cannot copy directory '${src.path}' into itself", 0, "ValueError")
+                }
                 src.copyRecursively(dst, overwrite = true)
                 dst.absolutePath
             },
@@ -1843,9 +1857,32 @@ object PythonExtendedStdlib {
             },
             "move" to PyBuiltin("move") { args, _ ->
                 val src = res(args[0].toString())
-                val dst = res(args[1].toString())
-                src.copyRecursively(dst, overwrite = true)
-                src.deleteRecursively()
+                if (!src.exists()) {
+                    throw PyInterpreterException("FileNotFoundError: No such file or directory: '${args[0]}'", 0, "FileNotFoundError")
+                }
+                val dstRaw = res(args[1].toString())
+                val dst = if (dstRaw.isDirectory && src.canonicalFile != dstRaw.canonicalFile) {
+                    File(dstRaw, src.name)
+                } else {
+                    dstRaw
+                }
+                val srcCanon = src.canonicalFile
+                val dstCanon = dst.canonicalFile
+                if (srcCanon == dstCanon) {
+                    return@PyBuiltin dst.absolutePath
+                }
+                if (src.isDirectory && dstCanon.path.startsWith(srcCanon.path + File.separator)) {
+                    throw PyInterpreterException("Error: Cannot move a directory '${src.path}' into itself '${dst.path}'", 0, "OSError")
+                }
+                dst.parentFile?.mkdirs()
+                if (!src.renameTo(dst)) {
+                    val copied = src.copyRecursively(dst, overwrite = true)
+                    if (copied) {
+                        src.deleteRecursively()
+                    } else {
+                        throw PyInterpreterException("OSError: Failed to move '${src.path}' to '${dst.path}'", 0, "OSError")
+                    }
+                }
                 dst.absolutePath
             },
             "which" to PyBuiltin("which") { args, _ ->
@@ -1855,40 +1892,47 @@ object PythonExtendedStdlib {
     }
 
     private fun createStructModule(): PyModule {
+        val maxStructFmtLen = 1_000
+        fun checkFmt(fmt: String) {
+            if (fmt.length > maxStructFmtLen) {
+                throw PyInterpreterException("ValueError: struct format string exceeds $maxStructFmtLen characters", 0, "ValueError")
+            }
+        }
+        fun calcSizeBytes(fmt: String): Long {
+            checkFmt(fmt)
+            var size = 0L
+            for (c in fmt) {
+                size += when (c) {
+                    'b', 'B', 'c', '?' -> 1L
+                    'h', 'H' -> 2L
+                    'i', 'I', 'f' -> 4L
+                    'q', 'Q', 'd' -> 8L
+                    else -> 0L
+                }
+            }
+            return size
+        }
         return PyModule("struct", linkedMapOf(
             "calcsize" to PyBuiltin("calcsize") { args, _ ->
-                val fmt = args.firstOrNull()?.toString() ?: ""
-                var size = 0L
-                for (c in fmt) {
-                    size += when (c) {
-                        'b', 'B', 'c', '?' -> 1L
-                        'h', 'H' -> 2L
-                        'i', 'I', 'f' -> 4L
-                        'q', 'Q', 'd' -> 8L
-                        else -> 0L
-                    }
-                }
-                size
+                calcSizeBytes(args.firstOrNull()?.toString() ?: "")
             },
             "pack" to PyBuiltin("pack") { args, _ ->
                 val fmt = args.firstOrNull()?.toString() ?: ""
+                val needed = calcSizeBytes(fmt)
+                if (needed > 16L * 1024L * 1024L) {
+                    throw PyInterpreterException("MemoryError: struct pack output exceeds size limit", 0, "MemoryError")
+                }
                 val order = if (fmt.startsWith("<")) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN
                 val codes = fmt.filter { it !in setOf('<', '>', '!', '@', '=') }
                 val vals = args.drop(1)
-                val cap = codes.sumOf {
-                    when (it) {
-                        'b', 'B', 'c', '?' -> 1
-                        'h', 'H' -> 2
-                        'i', 'I', 'f' -> 4
-                        'q', 'Q', 'd' -> 8
-                        else -> 0
-                    }
-                }.coerceAtLeast(1)
+                val cap = needed.toInt()
                 val buf = ByteBuffer.allocate(cap).order(order)
                 codes.forEachIndexed { idx, code ->
                     val v = vals.getOrNull(idx)
                     when (code) {
                         'b', 'B' -> buf.put(PythonStdlib.toLong(v).toByte())
+                        'c' -> buf.put((v?.toString()?.firstOrNull()?.code ?: 0).toByte())
+                        '?' -> buf.put(if (PythonStdlib.isTruthy(v)) 1.toByte() else 0.toByte())
                         'h', 'H' -> buf.putShort(PythonStdlib.toLong(v).toShort())
                         'i', 'I' -> buf.putInt(PythonStdlib.toLong(v).toInt())
                         'q', 'Q' -> buf.putLong(PythonStdlib.toLong(v))
@@ -1900,7 +1944,16 @@ object PythonExtendedStdlib {
             },
             "unpack" to PyBuiltin("unpack") { args, _ ->
                 val fmt = args.getOrNull(0)?.toString() ?: ""
-                val raw = args.getOrNull(1)?.toString()?.toByteArray(Charsets.ISO_8859_1) ?: ByteArray(0)
+                val needed = calcSizeBytes(fmt)
+                val rawArg = args.getOrNull(1)
+                val raw = when (rawArg) {
+                    is PyBytes -> rawArg.bytes
+                    is PyByteArray -> rawArg.toByteArray()
+                    else -> rawArg?.toString()?.toByteArray(Charsets.ISO_8859_1) ?: ByteArray(0)
+                }
+                if (raw.size.toLong() < needed) {
+                    throw PyInterpreterException("ValueError: unpack requires a buffer of $needed bytes (got ${raw.size})", 0, "ValueError")
+                }
                 val order = if (fmt.startsWith("<")) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN
                 val codes = fmt.filter { it !in setOf('<', '>', '!', '@', '=') }
                 val buf = ByteBuffer.wrap(raw).order(order)
@@ -1909,13 +1962,15 @@ object PythonExtendedStdlib {
                     val item: Any = when (code) {
                         'b' -> buf.get().toLong()
                         'B' -> (buf.get().toInt() and 0xFF).toLong()
+                        'c' -> PyBytes(byteArrayOf(buf.get()))
+                        '?' -> buf.get().toInt() != 0
                         'h' -> buf.short.toLong()
                         'H' -> (buf.short.toInt() and 0xFFFF).toLong()
                         'i', 'I' -> buf.int.toLong()
                         'q', 'Q' -> buf.long
                         'f' -> buf.float.toDouble()
                         'd' -> buf.double
-                        else -> 0L
+                        else -> continue
                     }
                     out.add(item)
                 }
@@ -1945,7 +2000,27 @@ object PythonExtendedStdlib {
                     fun runSql(sql: String, bindArgs: List<Any?>) {
                         val trimmed = sql.trim()
                         val bindStrings = bindArgs.map { it?.toString() }.toTypedArray()
-                        val upper = trimmed.uppercase()
+                        val stripped = trimmed
+                            .replace(Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL), " ")
+                            .replace(Regex("""--[^\n\r]*"""), " ")
+                            .replace(Regex("""\s+"""), " ")
+                            .trim()
+                        val upper = stripped.uppercase()
+                        if (upper.startsWith("ATTACH ") ||
+                            upper == "ATTACH" ||
+                            upper.startsWith("DETACH ") ||
+                            upper == "DETACH" ||
+                            Regex("""\bATTACH\s+DATABASE\b""").containsMatchIn(upper) ||
+                            Regex("""\bDETACH\s+DATABASE\b""").containsMatchIn(upper) ||
+                            Regex("""\bLOAD_EXTENSION\s*\(""").containsMatchIn(upper) ||
+                            Regex("""\bVACUUM\s+INTO\b""").containsMatchIn(upper)
+                        ) {
+                            throw PyInterpreterException(
+                                "PermissionError: ATTACH/DETACH/load_extension/VACUUM INTO SQL operations are disabled",
+                                0,
+                                "PermissionError"
+                            )
+                        }
                         if (upper.startsWith("SELECT") || upper.startsWith("PRAGMA")) {
                             val newRows = mutableListOf<PyTuple>()
                             db.rawQuery(trimmed, bindStrings).use { c ->

@@ -195,7 +195,7 @@ object PythonTurtleModule {
                 "circle" to PyBuiltin("circle") { args, _ ->
                     val radius = PythonStdlib.toDouble(args.getOrNull(0))
                     val extent = args.getOrNull(1)?.let { PythonStdlib.toDouble(it) } ?: 360.0
-                    val steps = args.getOrNull(2)?.let { PythonStdlib.toLong(it).toInt() }?.coerceAtLeast(1) ?: 36
+                    val steps = args.getOrNull(2)?.let { PythonStdlib.toLong(it).coerceIn(1L, 1024L).toInt() } ?: 36
                     val w = extent / steps
                     val l = 2.0 * radius * sin(Math.toRadians(w / 2.0))
                     st.headingDeg = normalizeAngle(st.headingDeg + w / 2.0)

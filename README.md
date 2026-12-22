@@ -50,6 +50,12 @@
 
 ---
 
+> [!IMPORTANT]
+> ### Major Security Update
+> PySlate has completed a comprehensive **three-pass security and stability hardening update** protecting users across extensions, Git credentials, cloud sync, package/app downloads, local storage, file imports, image decoding, and the built-in Python runtime. Key highlights include strict isolation of sideloaded extensions and pre-save hooks, automatic stripping and blocking of sensitive credentials and `.git` internals in Git and cloud sync, stricter HTTPS-only download and update verification with archive size/entry guards, safer image/archive/XML/SQLite handling, and stronger protection against crashes or freezes inside user scripts — all backed by expanded automated security regression tests.
+
+---
+
 ## Screenshots
 
 <p align="center">
@@ -121,6 +127,11 @@ PySlate checks for new versions automatically (**Settings → Updates**):
 
 ## What's New
 
+- **Big Security & Stability Hardening Update (3 Audit Passes)** — Major end-to-end hardening across the entire app:
+  - **Extensions & Hooks:** Blocked built-in extension ID spoofing, enforced folder-to-manifest ID matching, capped extension archive/snippet sizes, required HTTPS without downgrade redirects, and isolated pre-save hooks from `.git`, `.env`, credential files, and keystores.
+  - **Git & Cloud Sync:** Blocked unsafe Git remote schemes, required HTTPS when sending tokens, automatically stripped embedded credentials from remote URLs before storing or syncing, blocked `.git`/internal/traversal paths on cloud pull and conflict resolution, excluded `.env` variants, certificates, and key files from sync, and added pre-read, download, and file-count caps.
+  - **App Updater, PyPI & File Sharing:** Hardened updater URL validation and bounded API/notice responses, replaced automatic updater redirects with a manual HTTPS-only loop, enforced download size limits and package identity checks, restricted `FileProvider` and external `file://` intent access away from private app storage, and bounded ZIP/wheel/SAF imports and search/replace operations.
+  - **Python Runtime & Storage Safety:** Added decompression and file-read size caps (`zlib`, `gzip`, `zipfile`, `tarfile`, `filecmp`, `urllib`/`requests`), hardened XML (`ElementTree`, `plistlib`) and SQLite filtering, fixed `fnmatch` glob translation, added recursion/cycle/memory guards across expression evaluation, JSON, `ast.literal_eval`, `difflib`, `struct`, `numpy`, `pygame`/`PIL` image decoding, and `turtle.circle`, switched `tempfile.mkdtemp` to UUID-based names, sanitized persisted runtime package records, capped checkpoints, and hardened CI workflow environment handling.
 - **Expanded Python Parity & Niche Stdlib Suite (140+ Differential Tests)** — Verified against CPython across 40 core scripts and 100 niche stdlib parity tests, adding/fixing `graphlib`, `colorsys`, `binascii`, `shlex`, `configparser`, `tomllib`, `quopri`, `reprlib`, `array`, `calendar`, `posixpath`, `ntpath`, `stat`, `html.entities`, `xml.sax.saxutils`, `xml.dom.minidom`, `getopt`, `contextvars`, `builtins`, `__future__`, `ast.literal_eval`, `plistlib`, `tarfile`, `filecmp`, `sched`, `zoneinfo`, `timeit`, `token`, `copyreg`, docstring extraction (`inspect.getdoc`), `numbers` ABCs, `IntEnum`, `string.Template`, `base64` b16/b32, `urllib.parse`, `re.subn`/`finditer`, `itertools.pairwise`/`compress`/`chain.from_iterable`, `fractions.limit_denominator`, `ipaddress` networks, `uuid5`, `codecs` (`rot_13`/`hex`/`base64`), `difflib.SequenceMatcher`, `zipfile` (`BytesIO`), `operator.methodcaller`, `contextlib.closing`, `heapq`, and `textwrap.shorten`.
 - **Interactive Console `input()` & `sys.stdin` Support** — Blocking `input(prompt)` and `sys.stdin` reads now display a live inline prompt bar inside the terminal pane with empty-Enter submission and an `EOF` button for clean EOF handling.
 - **Responsive Window Scaling for Graphics Libraries** — `pygame`, `matplotlib`, `PIL.Image.show()`, `turtle`, and `tkinter` windows automatically aspect-fit to the available screen or split-pane viewport across phones, tablets, foldables, and orientation changes without clipping or distortion.

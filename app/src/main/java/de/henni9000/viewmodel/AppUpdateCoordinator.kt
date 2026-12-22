@@ -142,13 +142,15 @@ internal class AppUpdateCoordinator(
                         )
                     }
                     delay(420L)
-                    if (!apkInstaller.isValidApkArchive(apkFile)) {
+                    if (!apkInstaller.isValidApkArchive(apkFile) ||
+                        !AppUpdateDownloader.matchesInstalledPackageIfParseable(context, apkFile)
+                    ) {
                         apkFile.delete()
                         uiState.update {
                             it.copy(
                                 apkInstallState = ApkInstallState.Failed(
                                     versionTag = versionTag,
-                                    message = "Downloaded file is not a valid Android APK package.",
+                                    message = "Downloaded file is not a valid PySlate APK package.",
                                     apkUrl = apkUrl
                                 )
                             )
@@ -249,9 +251,10 @@ internal class AppUpdateCoordinator(
                             }
                         },
                         onFailure = { err ->
+                            if (err is CancellationException) throw err
                             val enqueuedId = enqueueApkUpdateDownload(context, apkUrl, versionTag)
                             if (enqueuedId != null) {
-                                val fallbackName = "PySlate-v${versionTag.removePrefix("v")}.apk"
+                                val fallbackName = AppUpdateDownloader.sanitizedPublicApkFileName(versionTag)
                                 uiState.update {
                                     it.copy(
                                         apkInstallState = ApkInstallState.SavedToDownloads(

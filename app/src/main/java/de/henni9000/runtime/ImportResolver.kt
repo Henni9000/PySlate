@@ -25,12 +25,36 @@ object ImportResolver {
     private val client = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(6, TimeUnit.SECONDS)
+        .followSslRedirects(false)
         .build()
 
     private val wheelDownloadClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .followSslRedirects(false)
         .build()
+
+    private const val MAX_WHEEL_ENTRIES = 4_000
+    private const val MAX_WHEEL_SINGLE_FILE_BYTES = 16L * 1024L * 1024L
+    private const val MAX_WHEEL_TOTAL_BYTES = 64L * 1024L * 1024L
+    private val PYPI_NAME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
+    private val PYPI_VERSION_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._+!-]*$")
+
+    fun isValidPypiName(name: String): Boolean {
+        val clean = name.trim()
+        return clean.isNotEmpty() &&
+            clean.length <= 128 &&
+            !clean.contains("..") &&
+            PYPI_NAME_REGEX.matches(clean)
+    }
+
+    fun isValidPypiVersion(version: String): Boolean {
+        val clean = version.trim()
+        return clean.isNotEmpty() &&
+            clean.length <= 64 &&
+            !clean.contains("..") &&
+            PYPI_VERSION_REGEX.matches(clean)
+    }
 
     val STDLIB_MODULES: Set<String> = setOf(
         "__future__", "abc", "android", "argparse", "array", "ast", "asyncio", "base64",
@@ -202,7 +226,7 @@ object ImportResolver {
         sitePackagesDir: File? = null
     ): InstalledPackage? = withContext(Dispatchers.IO) {
         val clean = packageName.trim()
-        if (clean.isBlank()) return@withContext null
+        if (!isValidPypiName(clean)) return@withContext null
         val url = "https://pypi.org/pypi/$clean/json"
         return@withContext runCatching {
             val req = Request.Builder().url(url).build()
@@ -261,16 +285,22 @@ object ImportResolver {
         val rootCanonical = targetDir.canonicalPath
         val allowedExtensions = setOf("py", "pyi", "txt", "json", "csv", "yaml", "yml", "md")
         var extractedCount = 0
+        var totalEntries = 0
+        var totalBytes = 0L
+        val buf = ByteArray(8192)
         ZipInputStream(zipStream.buffered()).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
+                if (++totalEntries > MAX_WHEEL_ENTRIES) {
+                    throw SecurityException("Wheel exceeds maximum entry count ($MAX_WHEEL_ENTRIES)")
+                }
                 val entryName = entry.name.replace('\\', '/')
                 val topDir = entryName.substringBefore('/')
                 val ext = entryName.substringAfterLast('.', "").lowercase()
                 val shouldSkip = entry.isDirectory ||
                     entryName.isBlank() ||
                     entryName.startsWith("/") ||
-                    entryName.contains("..") ||
+                    entryName.split('/').any { it == ".." } ||
                     topDir.endsWith(".dist-info") ||
                     topDir.endsWith(".data") ||
                     entryName.contains("__pycache__") ||
@@ -280,7 +310,19 @@ object ImportResolver {
                     val outCanonical = outFile.canonicalPath
                     if (outCanonical.startsWith(rootCanonical + File.separator)) {
                         outFile.parentFile?.mkdirs()
-                        outFile.outputStream().use { out -> zis.copyTo(out) }
+                        var singleBytes = 0L
+                        outFile.outputStream().use { out ->
+                            while (true) {
+                                val read = zis.read(buf)
+                                if (read <= 0) break
+                                singleBytes += read
+                                totalBytes += read
+                                if (singleBytes > MAX_WHEEL_SINGLE_FILE_BYTES || totalBytes > MAX_WHEEL_TOTAL_BYTES) {
+                                    throw SecurityException("Wheel exceeds maximum extracted size limit")
+                                }
+                                out.write(buf, 0, read)
+                            }
+                        }
                         extractedCount++
                     }
                 }
@@ -292,6 +334,7 @@ object ImportResolver {
     }
 
     private fun downloadAndExtractWheel(wheelUrl: String, sitePackagesDir: File) {
+        if (!wheelUrl.startsWith("https://", ignoreCase = true)) return
         val req = Request.Builder().url(wheelUrl).build()
         wheelDownloadClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return
@@ -311,7 +354,7 @@ object ImportResolver {
 
     suspend fun fetchPackageReleases(packageName: String): List<PackageReleaseItem> = withContext(Dispatchers.IO) {
         val clean = packageName.trim()
-        if (clean.isBlank()) return@withContext emptyList()
+        if (!isValidPypiName(clean)) return@withContext emptyList()
         val url = "https://pypi.org/pypi/$clean/json"
         return@withContext runCatching {
             val req = Request.Builder().url(url).build()
@@ -423,8 +466,10 @@ object ImportResolver {
         sitePackagesDir: File
     ): InstalledPackage? = withContext(Dispatchers.IO) {
         val clean = packageName.trim()
+        if (!isValidPypiName(clean)) return@withContext null
         val cleanVer = version.trim()
         val url = if (cleanVer.isNotBlank() && cleanVer != "latest") {
+            if (!isValidPypiVersion(cleanVer)) return@withContext null
             "https://pypi.org/pypi/$clean/$cleanVer/json"
         } else {
             "https://pypi.org/pypi/$clean/json"
@@ -478,7 +523,7 @@ object ImportResolver {
             } ?: return@runCatching null
 
             val (pkgInfo, wheelUrl, requiresDist) = parsed
-            if (!wheelUrl.isNullOrBlank()) {
+            if (!wheelUrl.isNullOrBlank() && wheelUrl.startsWith("https://", ignoreCase = true)) {
                 sitePackagesDir.mkdirs()
                 downloadAndExtractWheel(wheelUrl, sitePackagesDir)
             }
@@ -486,10 +531,13 @@ object ImportResolver {
             // Auto-resolve pure-python core dependencies if not yet present
             requiresDist.take(5).forEach { distSpec ->
                 val depName = distSpec.split(Regex("[^a-zA-Z0-9_-]"))[0].trim()
-                if (depName.isNotBlank() && !STDLIB_MODULES.contains(depName) && !BUILTIN_RUNTIME_MODULES.contains(depName)) {
+                if (isValidPypiName(depName) && !STDLIB_MODULES.contains(depName) && !BUILTIN_RUNTIME_MODULES.contains(depName)) {
+                    val siteCanon = sitePackagesDir.canonicalPath
                     val depFolder = File(sitePackagesDir, depName)
                     val depPy = File(sitePackagesDir, "$depName.py")
-                    if (!depFolder.isDirectory && !depPy.isFile) {
+                    if (depFolder.canonicalPath.startsWith(siteCanon + File.separator) &&
+                        !depFolder.isDirectory && !depPy.isFile
+                    ) {
                         runCatching { fetchPypiPackageDetails(depName, sitePackagesDir) }
                     }
                 }
@@ -521,8 +569,10 @@ object ImportResolver {
     }
 
     private fun fetchPypiMetadata(packageName: String): Pair<String, Boolean>? {
+        val clean = packageName.trim()
+        if (!isValidPypiName(clean)) return null
         return runCatching {
-            val req = Request.Builder().url("https://pypi.org/pypi/$packageName/json").build()
+            val req = Request.Builder().url("https://pypi.org/pypi/$clean/json").build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string() ?: return@use null

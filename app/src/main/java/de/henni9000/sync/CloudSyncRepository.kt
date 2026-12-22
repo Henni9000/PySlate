@@ -10,6 +10,7 @@ import de.henni9000.model.IdeSettings
 import de.henni9000.model.SyncConflict
 import de.henni9000.model.toFirestoreCreateMap
 import de.henni9000.model.toFirestoreUpdateMap
+import de.henni9000.git.GitRepositoryManager
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -155,6 +156,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                 .collection("projects").document(projectId)
             activePath = projectRef.path
 
+            val safeRemoteUrl = GitRepositoryManager.stripUrlCredentials(gitRemoteUrl).take(300)
             val (eligibleFiles, excludedCount) = collectSyncableFiles(projectDir)
             val projectSnap = projectRef.get().await()
             if (projectSnap.exists()) {
@@ -162,7 +164,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                     mapOf(
                         "name" to projectDir.name.take(80),
                         "pythonVersion" to pythonVersion.take(24),
-                        "gitRemoteUrl" to gitRemoteUrl.take(300),
+                        "gitRemoteUrl" to safeRemoteUrl,
                         "fileCount" to eligibleFiles.size.toLong(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -173,7 +175,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                         "userId" to uid,
                         "name" to projectDir.name.take(80),
                         "pythonVersion" to pythonVersion.take(24),
-                        "gitRemoteUrl" to gitRemoteUrl.take(300),
+                        "gitRemoteUrl" to safeRemoteUrl,
                         "fileCount" to eligibleFiles.size.toLong(),
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -192,9 +194,10 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
 
             // Upload local changes & detect conflicts
             for (file in eligibleFiles) {
+                if (file.length() > MAX_SYNC_FILE_BYTES) continue
                 val rel = file.relativeTo(projectDir).path.replace('\\', '/')
                 val content = file.readText()
-                if (content.length > 250_000) continue
+                if (content.length > MAX_SYNC_FILE_CHARS) continue
                 val localHash = sha256(content)
                 val remote = remoteDocs[rel]
                 val fileDocId = sanitizeId(rel)
@@ -245,9 +248,14 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
 
             // Pull cloud-only files down to local project
             val localRelPaths = eligibleFiles.map { it.relativeTo(projectDir).path.replace('\\', '/') }.toSet()
+            val projectCanon = projectDir.canonicalPath
             for ((rel, remoteFile) in remoteDocs) {
                 if (rel !in localRelPaths && remoteFile.relativePath.isNotBlank()) {
+                    if (!isSafeSyncRelativePath(rel)) continue
+                    if (remoteFile.content.length > MAX_SYNC_FILE_CHARS) continue
                     val target = File(projectDir, rel)
+                    val targetCanon = runCatching { target.canonicalPath }.getOrNull() ?: continue
+                    if (!targetCanon.startsWith(projectCanon + File.separator)) continue
                     target.parentFile?.mkdirs()
                     target.writeText(remoteFile.content)
                     syncedCount++
@@ -278,7 +286,15 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                 .collection("files").document(fileDocId)
             activePath = fileRef.path
 
+            if (!isSafeSyncRelativePath(conflict.relativePath)) {
+                return@withContext Result.failure(SecurityException("Disallowed sync file path: ${conflict.relativePath}"))
+            }
+            val projectCanon = projectDir.canonicalPath
             val localFile = File(projectDir, conflict.relativePath)
+            val localCanon = runCatching { localFile.canonicalPath }.getOrNull()
+            if (localCanon == null || !localCanon.startsWith(projectCanon + File.separator)) {
+                return@withContext Result.failure(SecurityException("Invalid conflict file path: ${conflict.relativePath}"))
+            }
             when (choice) {
                 ConflictResolutionChoice.KEEP_LOCAL -> {
                     fileRef.update(
@@ -290,14 +306,25 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                     ).await()
                 }
                 ConflictResolutionChoice.KEEP_CLOUD -> {
+                    if (conflict.cloudContent.length > MAX_SYNC_FILE_CHARS) {
+                        return@withContext Result.failure(IllegalArgumentException("Cloud file exceeds maximum sync size"))
+                    }
                     localFile.parentFile?.mkdirs()
                     localFile.writeText(conflict.cloudContent)
                 }
                 ConflictResolutionChoice.KEEP_BOTH -> {
+                    if (conflict.cloudContent.length > MAX_SYNC_FILE_CHARS) {
+                        return@withContext Result.failure(IllegalArgumentException("Cloud file exceeds maximum sync size"))
+                    }
+                    localFile.parentFile?.mkdirs()
                     val conflictCopy = File(
                         localFile.parentFile,
                         "${localFile.nameWithoutExtension}_cloud_copy.${localFile.extension.ifBlank { "py" }}"
                     )
+                    val copyCanon = runCatching { conflictCopy.canonicalPath }.getOrNull()
+                    if (copyCanon == null || !copyCanon.startsWith(projectCanon + File.separator)) {
+                        return@withContext Result.failure(SecurityException("Invalid conflict copy path"))
+                    }
                     conflictCopy.writeText(conflict.cloudContent)
                 }
             }
@@ -323,7 +350,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
             }
             .forEach { file ->
                 if (file.isFile) {
-                    if (isSyncableExtension(file.name)) {
+                    if (included.size < MAX_SYNC_FILES && isSyncableExtension(file.name)) {
                         included.add(file)
                     } else {
                         excluded++
@@ -335,6 +362,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
 
     private fun isSyncableExtension(name: String): Boolean {
         val lower = name.lowercase()
+        if (isSensitiveSyncFilename(lower)) return false
         if (lower.endsWith(".pyc") || lower.endsWith(".pyo") || lower.endsWith(".so") ||
             lower.endsWith(".whl") || lower.endsWith(".zip") || lower.endsWith(".tar.gz")
         ) return false
@@ -355,5 +383,39 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
     private fun sha256(text: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        private const val MAX_SYNC_FILES = 5_000
+        private const val MAX_SYNC_FILE_CHARS = 250_000
+        private const val MAX_SYNC_FILE_BYTES = 512L * 1024L
+
+        private val BLOCKED_SYNC_SEGMENTS = setOf(
+            ".git", "venv", ".venv", "__pycache__", ".pytest_cache", "..", "."
+        )
+        private val EXCLUDED_SENSITIVE_FILENAMES = setOf(
+            "google-services.json",
+            "credentials.json",
+            "service-account.json",
+            ".env"
+        )
+        private val EXCLUDED_SENSITIVE_SUFFIXES = listOf(
+            ".keystore", ".jks", ".pem", ".p12", ".pfx", ".key"
+        )
+
+        private fun isSensitiveSyncFilename(lowerName: String): Boolean {
+            return lowerName in EXCLUDED_SENSITIVE_FILENAMES ||
+                lowerName.startsWith(".env.") ||
+                EXCLUDED_SENSITIVE_SUFFIXES.any { lowerName.endsWith(it) }
+        }
+
+        fun isSafeSyncRelativePath(rawPath: String): Boolean {
+            val norm = rawPath.replace('\\', '/').trim()
+            if (norm.isBlank() || norm.startsWith("/") || norm.contains('\u0000')) return false
+            val segments = norm.split('/')
+            if (segments.any { it.isBlank() || it in BLOCKED_SYNC_SEGMENTS }) return false
+            val fileName = segments.last().lowercase()
+            return !isSensitiveSyncFilename(fileName)
+        }
     }
 }

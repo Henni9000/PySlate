@@ -22,6 +22,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -221,34 +222,38 @@ internal class ExecutionCoordinator(
         onDone()
     }
 
-    private fun snapshotWorkspaceFiles(root: File?): Map<String, Long> {
+    private fun snapshotWorkspaceFiles(root: File?): Map<String, Pair<Long, Long>> {
         if (root == null || !root.exists()) return emptyMap()
         return root.walkTopDown()
             .filter { f ->
                 val rel = f.relativeTo(root).path
                 f.isFile && !rel.startsWith(".git") && !rel.contains("__pycache__") && !rel.startsWith(".venv") && !rel.startsWith("venv")
             }
-            .associate { it.relativeTo(root).path.replace('\\', '/') to it.lastModified() }
+            .associate { it.relativeTo(root).path.replace('\\', '/') to (it.lastModified() to it.length()) }
     }
 
-    private suspend fun syncFilesAfterExecution(dir: File?, beforeSnapshot: Map<String, Long>) {
+    private suspend fun syncFilesAfterExecution(dir: File?, beforeSnapshot: Map<String, Pair<Long, Long>>) {
         if (dir == null || uiState.value.isSafWorkspace) return
         val afterSnapshot = snapshotWorkspaceFiles(dir)
-        val createdOrUpdated = afterSnapshot.filter { (path, mtime) ->
+        val createdOrUpdated = afterSnapshot.filter { (path, meta) ->
             val prev = beforeSnapshot[path]
-            prev == null || mtime > prev
+            prev == null || meta != prev
         }.keys.sorted()
 
         val tree = workspaceRepo.buildLocalTree(dir)
+        val updatedActiveTab: EditorTab? = null
+        var syncedActive: EditorTab? = updatedActiveTab
         uiState.update { cur ->
-            val refreshedTabs = cur.openTabs.map { tab ->
+            val refreshedTabs = cur.openTabs.mapIndexed { idx, tab ->
                 if (tab.relativePath in createdOrUpdated && !tab.isDirty) {
                     val file = File(tab.absolutePath)
                     if (file.exists() && file.isFile) {
                         val ext = file.extension.lowercase()
                         if (ext !in setOf("png", "jpg", "jpeg", "webp", "bmp")) {
                             val updatedText = runCatching { file.readText() }.getOrDefault(tab.content)
-                            tab.copy(content = updatedText, savedContent = updatedText)
+                            val updated = tab.copy(content = updatedText, savedContent = updatedText)
+                            if (idx == cur.activeTabIndex) syncedActive = updated
+                            updated
                         } else tab
                     } else tab
                 } else tab
@@ -261,6 +266,7 @@ internal class ExecutionCoordinator(
                 } else cur.snackbarMessage
             )
         }
+        syncedActive?.let { onScheduleTabAnalysis(it, true) }
         if (createdOrUpdated.isNotEmpty()) {
             appendTerminal("Workspace output: ${createdOrUpdated.joinToString(", ")}", isSystemInfo = true)
         }
@@ -296,6 +302,7 @@ internal class ExecutionCoordinator(
         val beforeSnapshot = snapshotWorkspaceFiles(state.activeProjectDir)
 
         activeRunJob = scope.launch {
+            val myJob = currentCoroutineContext()[Job]
             uiState.update {
                 it.copy(
                     isScriptRunning = true,
@@ -377,11 +384,13 @@ internal class ExecutionCoordinator(
             }
 
             syncFilesAfterExecution(state.activeProjectDir, beforeSnapshot)
-            uiState.update {
-                it.copy(
-                    isScriptRunning = false,
-                    debuggerState = it.debuggerState.copy(runState = DebugRunState.IDLE, pausedLine = null)
-                )
+            if (activeRunJob === myJob) {
+                uiState.update {
+                    it.copy(
+                        isScriptRunning = false,
+                        debuggerState = it.debuggerState.copy(runState = DebugRunState.IDLE, pausedLine = null)
+                    )
+                }
             }
         }
     }
@@ -436,9 +445,14 @@ internal class ExecutionCoordinator(
         val clean = expr.trim()
         if (clean.isEmpty()) return
         val interp = replInterpreter ?: return
-        val value = interp.evaluateWatchExpression(clean, uiState.value.debuggerState.locals)
-        uiState.update { cur ->
-            cur.copy(debuggerState = cur.debuggerState.copy(watches = cur.debuggerState.watches + (clean to value)))
+        val locals = uiState.value.debuggerState.locals
+        scope.launch {
+            val value = withContext(Dispatchers.IO) {
+                interp.evaluateWatchExpression(clean, locals)
+            }
+            uiState.update { cur ->
+                cur.copy(debuggerState = cur.debuggerState.copy(watches = cur.debuggerState.watches + (clean to value)))
+            }
         }
     }
 

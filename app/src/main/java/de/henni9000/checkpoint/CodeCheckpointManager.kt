@@ -19,8 +19,16 @@ class CodeCheckpointManager(private val context: Context) {
     private val checkpointsRoot: File = File(context.filesDir, "checkpoints").apply { mkdirs() }
 
     private fun getProjectDir(projectName: String): File {
-        val safeName = projectName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
-        return File(checkpointsRoot, safeName).apply { mkdirs() }
+        val safeName = projectName
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .replace(Regex("""\.{2,}"""), "_")
+            .trim('.')
+            .ifBlank { "default" }
+        val rootCanon = checkpointsRoot.canonicalFile
+        val candidate = File(rootCanon, safeName)
+        val candCanon = candidate.canonicalFile
+        val target = if (candCanon.parentFile == rootCanon) candCanon else File(rootCanon, "default")
+        return target.apply { mkdirs() }
     }
 
     private fun getIndexFile(projectName: String): File =
@@ -29,7 +37,7 @@ class CodeCheckpointManager(private val context: Context) {
     private fun computeHash(content: String): String {
         val md = MessageDigest.getInstance("SHA-256")
         val bytes = md.digest(content.toByteArray(Charsets.UTF_8))
-        return bytes.take(8).joinToString("") { "%02x".format(it) }
+        return bytes.take(8).joinToString("") { String.format(Locale.US, "%02x", it) }
     }
 
     suspend fun listCheckpoints(projectName: String): List<CodeCheckpoint> = withContext(Dispatchers.IO) {
@@ -74,7 +82,8 @@ class CodeCheckpointManager(private val context: Context) {
         targetRelativePath: String?,
         isManual: Boolean,
         fileSnapshots: Map<String, String>,
-        maxPerFile: Int = 40
+        maxPerFile: Int = 40,
+        notes: String = ""
     ): CodeCheckpoint = withContext(Dispatchers.IO) {
         val id = UUID.randomUUID().toString().take(12)
         val now = System.currentTimeMillis()
@@ -88,11 +97,13 @@ class CodeCheckpointManager(private val context: Context) {
         } else label
 
         val totalLines = fileSnapshots.values.sumOf { it.lines().size }
-        val summary = if (scope == CheckpointScope.FILE) {
+        val baseSummary = if (scope == CheckpointScope.FILE) {
             "${targetRelativePath?.substringAfterLast('/') ?: "file"} · $totalLines lines"
         } else {
             "${fileSnapshots.size} files · $totalLines total lines"
         }
+        val cleanNotes = notes.trim()
+        val summary = if (cleanNotes.isNotEmpty()) "$baseSummary · $cleanNotes" else baseSummary
 
         val newCp = CodeCheckpoint(
             id = id,
@@ -121,8 +132,8 @@ class CodeCheckpointManager(private val context: Context) {
 
         existing.add(0, newCp)
 
-        // Prune automatic checkpoints if exceeding limit per file
-        val manualList = existing.filter { it.isManual }
+        // Prune automatic and manual checkpoints to prevent unbounded checkpoints_index.json growth
+        val manualList = existing.filter { it.isManual }.take(MAX_MANUAL_CHECKPOINTS)
         val autoList = existing.filterNot { it.isManual }
         val prunedAuto = autoList.take(maxPerFile.coerceIn(10, 100))
         val combined = (manualList + prunedAuto).sortedByDescending { it.timestampEpoch }
@@ -136,19 +147,31 @@ class CodeCheckpointManager(private val context: Context) {
         checkpoints.forEach { cp ->
             val obj = JSONObject()
             obj.put("id", cp.id)
-            obj.put("label", cp.label)
+            obj.put("label", cp.label.take(200))
             obj.put("timestampEpoch", cp.timestampEpoch)
             obj.put("scope", cp.scope.name)
             obj.put("targetRelativePath", cp.targetRelativePath ?: "")
             obj.put("isManual", cp.isManual)
-            obj.put("changeSummary", cp.changeSummary)
+            obj.put("changeSummary", cp.changeSummary.take(400))
             val snapsObj = JSONObject()
-            cp.fileSnapshots.forEach { (k, v) -> snapsObj.put(k, v) }
+            var cpChars = 0
+            cp.fileSnapshots.forEach { (k, v) ->
+                if (v.length <= MAX_SNAPSHOT_CHARS && cpChars + v.length <= MAX_CHECKPOINT_TOTAL_CHARS) {
+                    snapsObj.put(k, v)
+                    cpChars += v.length
+                }
+            }
             obj.put("fileSnapshots", snapsObj)
             array.put(obj)
         }
+        val serialized = array.toString(2)
         val file = getIndexFile(projectName)
-        file.writeText(array.toString(2))
+        val tmpFile = File(file.parentFile, "${file.name}.tmp")
+        tmpFile.writeText(serialized)
+        if (!tmpFile.renameTo(file)) {
+            file.writeText(serialized)
+            tmpFile.delete()
+        }
     }
 
     suspend fun createCheckpoint(
@@ -163,16 +186,16 @@ class CodeCheckpointManager(private val context: Context) {
     ): CodeCheckpoint {
         val key = targetFileRelativePath ?: "file.py"
         val snapshots = mapOf(key to fileContent)
-        val cp = saveCheckpoint(
+        return saveCheckpoint(
             projectName = projectName,
             label = label,
             scope = scope,
             targetRelativePath = targetFileRelativePath,
             isManual = isManual,
             fileSnapshots = snapshots,
-            maxPerFile = maxRetention
+            maxPerFile = maxRetention,
+            notes = notes
         )
-        return if (notes.isNotBlank()) cp.copy(changeSummary = "${cp.changeSummary} · $notes") else cp
     }
 
     suspend fun getSnapshotContent(projectName: String, checkpointId: String): String? {
@@ -203,7 +226,6 @@ class CodeCheckpointManager(private val context: Context) {
         val currLines = current.lines()
         val out = mutableListOf<DiffLine>()
 
-        val max = maxOf(origLines.size, currLines.size)
         var i = 0
         var j = 0
         while (i < origLines.size || j < currLines.size) {
@@ -228,6 +250,12 @@ class CodeCheckpointManager(private val context: Context) {
             if (out.size > 800) break
         }
         return out
+    }
+
+    companion object {
+        const val MAX_MANUAL_CHECKPOINTS = 100
+        const val MAX_SNAPSHOT_CHARS = 1_000_000
+        const val MAX_CHECKPOINT_TOTAL_CHARS = 2_000_000
     }
 }
 

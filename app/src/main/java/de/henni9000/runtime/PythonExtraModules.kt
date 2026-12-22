@@ -527,12 +527,23 @@ object PythonExtraModules {
 
     private fun createTempfileModule(workspaceDir: File?, sandboxed: Boolean): PyModule = PyModule("tempfile", linkedMapOf(
         "gettempdir" to PyBuiltin("gettempdir") { _, _ ->
-            val base = if (sandboxed) workspaceDir ?: File("/tmp") else File(System.getProperty("java.io.tmpdir") ?: "/tmp")
+            val base = if (sandboxed) {
+                workspaceDir ?: throw PyInterpreterException("PermissionError: tempfile is unavailable without a workspace in sandboxed mode", 0, "PermissionError")
+            } else File(System.getProperty("java.io.tmpdir") ?: "/tmp")
             base.path
         },
         "mkdtemp" to PyBuiltin("mkdtemp") { _, _ ->
-            val base = if (sandboxed) workspaceDir ?: File("/tmp") else File(System.getProperty("java.io.tmpdir") ?: "/tmp")
-            val dir = File(base, "tmp_${System.currentTimeMillis()}_${(1000..9999).random()}")
+            val base = if (sandboxed) {
+                workspaceDir ?: throw PyInterpreterException("PermissionError: tempfile is unavailable without a workspace in sandboxed mode", 0, "PermissionError")
+            } else File(System.getProperty("java.io.tmpdir") ?: "/tmp")
+            var dir: File
+            var attempts = 0
+            do {
+                if (++attempts > 16) {
+                    throw PyInterpreterException("OSError: unable to create unique temporary directory", 0, "OSError")
+                }
+                dir = File(base, "tmp_${java.util.UUID.randomUUID().toString().replace("-", "").take(16)}")
+            } while (dir.exists())
             dir.mkdirs()
             dir.path
         }

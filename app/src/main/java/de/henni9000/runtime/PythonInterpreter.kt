@@ -86,7 +86,8 @@ class PythonInterpreter(
                 "TimeoutError"
             )
         }
-        if (sandboxedExtensionMode && callStack.size > MAX_SANDBOX_CALL_DEPTH) {
+        val depthLimit = if (sandboxedExtensionMode) MAX_SANDBOX_CALL_DEPTH else MAX_CALL_DEPTH
+        if (callStack.size > depthLimit) {
             throw PyInterpreterException(
                 "RecursionError: maximum recursion depth exceeded",
                 line,
@@ -1101,6 +1102,7 @@ class PythonInterpreter(
 
     companion object {
         const val MAX_SANDBOX_CALL_DEPTH = 64
+        const val MAX_CALL_DEPTH = 256
 
         val SANDBOX_ALLOWED_MODULES = setOf(
             "re",

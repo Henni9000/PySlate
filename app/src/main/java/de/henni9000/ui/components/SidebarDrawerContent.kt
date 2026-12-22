@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.semantics.Role
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.MergeType
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -49,7 +50,6 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material.icons.outlined.MergeType
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -192,7 +192,7 @@ fun SidebarDrawerContent(
                 onClick = { onSelectSection(SidebarSection.ENVIRONMENTS) }
             )
             SidebarRailIcon(
-                icon = Icons.Outlined.MergeType,
+                icon = Icons.AutoMirrored.Outlined.MergeType,
                 label = "Git",
                 selected = state.sidebarSection == SidebarSection.GIT,
                 testTag = "sidebar_tab_git",

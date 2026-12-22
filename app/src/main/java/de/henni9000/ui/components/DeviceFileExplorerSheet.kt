@@ -659,7 +659,7 @@ fun BinaryFileInspectDialog(
                             color = SlateMutedGray
                         )
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.Close, contentDescription = "Close", tint = SlateWhite)
                     }
                 }
